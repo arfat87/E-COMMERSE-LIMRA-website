@@ -298,9 +298,11 @@ export function getTableRoundInfo(order, allOrders = []) {
 
   // Extract explicit Parent Order ID
   let parentOrderId = null;
-  const parentMatch = notes.match(/\[PARENT_ORDER_ID:\s*([^\]|]+)\]/i);
+  const parentMatch = notes.match(/\[PARENT_ORDER(?:_ID)?:\s*([^\]|]+)\]/i);
   if (parentMatch) {
     parentOrderId = parentMatch[1].trim();
+  } else if (order.parent_order_id) {
+    parentOrderId = String(order.parent_order_id);
   } else if (order.consolidated_into_order_id) {
     parentOrderId = String(order.consolidated_into_order_id);
   }
