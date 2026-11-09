@@ -7263,6 +7263,17 @@ html, body {
   border-color: var(--pos-border-strong, #cbd5e1);
 }
 
+.online-card-highlight {
+  outline: 3px solid var(--adm-primary, #059669) !important;
+  box-shadow: 0 0 0 6px rgba(5, 150, 105, 0.25) !important;
+  animation: online-card-pulse 1.5s ease-in-out infinite alternate;
+}
+
+@keyframes online-card-pulse {
+  from { box-shadow: 0 0 0 4px rgba(5, 150, 105, 0.2); }
+  to { box-shadow: 0 0 0 8px rgba(5, 150, 105, 0.4); }
+}
+
 .online-order-card.status-pending {
   border-left: 5px solid #f59e0b;
 }

@@ -355,21 +355,24 @@ function renderNotifications() {
 
 // ── STRICT POS NOTIFICATION SYSTEM: DEDUPLICATION & ROUTING (pos/audio-alerts.js) ──
 setNotificationNavigationHandler((payload) => {
+  if (!payload) return;
+  // Explicit cashier click navigation: Navigate to dedicated ONLINE ORDER workspace (Phase 3)
+  switchPanel('online-orders');
   if (payload.type === 'website') {
-    if (payload.orderId) {
-      selectedOrderId = payload.orderId;
-      switchPanel('orders');
-      renderOrderDetail(payload.orderId);
-    }
-  } else {
-    if (typeof window !== 'undefined' && typeof window.tablesSubtab !== 'undefined') window.tablesSubtab = 'all';
-    tablesSubtab = 'all';
-    switchPanel('tables');
-    renderTablesPanel();
-    if (payload.orderId) {
-      selectedOrderId = payload.orderId;
-      renderOrderDetail(payload.orderId);
-    }
+    setOnlineSourceFilter('website');
+  } else if (payload.type === 'table_qr') {
+    setOnlineSourceFilter('table_qr');
+  }
+  if (payload.orderId) {
+    selectedOrderId = payload.orderId;
+    setTimeout(() => {
+      const targetCard = document.querySelector(`.online-order-card[data-order-id="${payload.orderId}"]`);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetCard.classList.add('online-card-highlight');
+        setTimeout(() => targetCard.classList.remove('online-card-highlight'), 3000);
+      }
+    }, 120);
   }
 });
 
@@ -1352,13 +1355,15 @@ function processNotificationsAndAlerts(incomingNotifs, currentAllOrders, newlyAr
   function addCandidate(order) {
     if (!order || !order.id) return;
     const strId = String(order.id);
+    const orderNum = order.order_number ? String(order.order_number) : null;
     if (candidateIds.has(strId)) return;
     if (cashierCreatedOrderIds.has(strId)) return; // Internal cashier-created POS order -> SUPPRESS
-    if (notifiedBusinessOrderIds.has(strId)) return; // Already notified -> SUPPRESS
+    if (notifiedBusinessOrderIds.has(strId) || (orderNum && notifiedBusinessOrderIds.has(orderNum))) return; // Already notified -> SUPPRESS
 
-    // Finished, delivered, closed, or cancelled orders do not generate new notifications
-    if (order.status === 'delivered' || order.status === 'completed' || order.status === 'closed' || order.status === 'cancelled') {
+    // Only pending orders represent new unacknowledged online orders
+    if (order.status !== 'pending') {
       notifiedBusinessOrderIds.add(strId);
+      if (orderNum) notifiedBusinessOrderIds.add(orderNum);
       return;
     }
 
@@ -1393,15 +1398,21 @@ function processNotificationsAndAlerts(incomingNotifs, currentAllOrders, newlyAr
   // Process ONLY the two allowed business notification types
   candidates.forEach(order => {
     const strId = String(order.id);
-    if (notifiedBusinessOrderIds.has(strId)) return;
+    const orderNum = order.order_number ? String(order.order_number) : null;
+    if (notifiedBusinessOrderIds.has(strId) || (orderNum && notifiedBusinessOrderIds.has(orderNum))) return;
     notifiedBusinessOrderIds.add(strId);
+    if (orderNum) {
+      notifiedBusinessOrderIds.add(orderNum);
+    }
     knownOrderIds.add(strId);
 
     const meta = parseNotesMetadata(order.notes, order);
-    const roundInfo = getOrderRoundInfo(order, currentAllOrders);
-    const isTable = order.order_type === 'table' || meta.type === 'table' || Boolean(order.table_number || meta.tableNumber);
-    const tableNum = order.table_number || meta.tableNumber || '—';
+    const roundInfo = getTableRoundInfo(order, currentAllOrders);
+    const src = getOrderSource(order, { cashierCreatedOrderIds });
+    const isTable = src === ORDER_SOURCES.TABLE_QR || order.order_type === 'table' || meta.type === 'table' || Boolean(order.table_number || meta.tableNumber);
+    const tableNum = order.table_number || meta.tableNumber || roundInfo.tableNumber || '—';
     const roundNum = meta.roundNumber || roundInfo.roundNumber || 1;
+    const tableZone = roundInfo.tableZone ? (roundInfo.tableZone.charAt(0).toUpperCase() + roundInfo.tableZone.slice(1).toLowerCase()) : (Number(tableNum) > 9 ? 'Outdoor' : 'Indoor');
 
     if (isTable) {
       // ════════════════════════════════════════════════════════════════
@@ -1409,13 +1420,16 @@ function processNotificationsAndAlerts(incomingNotifs, currentAllOrders, newlyAr
       // ════════════════════════════════════════════════════════════════
       const orderItemsList = (orderItems || []).filter(i => String(i.order_id) === strId);
       const itemsCount = orderItemsList.reduce((sum, i) => sum + (Number(i.quantity) || 1), 0) || 1;
-      const orderNum = `#ORD-${formatDailyOrderNumber(order)}`;
+      const formattedOrderNum = `#ORD-${formatDailyOrderNumber(order)}`;
 
       showBusinessNotification({
         type: 'table_qr',
         orderId: order.id,
-        orderNumber: orderNum,
+        orderNumber: formattedOrderNum,
         tableNumber: `Table ${tableNum}`,
+        tableZone: tableZone,
+        roundNumber: roundNum,
+        roundLabel: `Round ${roundNum}`,
         itemCount: itemsCount,
         amount: Number(order.total_amount || 0),
         order
@@ -1428,16 +1442,17 @@ function processNotificationsAndAlerts(incomingNotifs, currentAllOrders, newlyAr
       lastTableOrder = order;
     } else {
       // ════════════════════════════════════════════════════════════════
-      // TYPE 1: NEW WEBSITE ORDER RECEIVED (Delivery / Takeaway)
+      // TYPE 1: NEW WEBSITE ORDER RECEIVED (Delivery / Pickup)
       // ════════════════════════════════════════════════════════════════
-      const orderNum = `#ORD-${formatDailyOrderNumber(order)}`;
+      const formattedOrderNum = `#ORD-${formatDailyOrderNumber(order)}`;
       const customerName = order.customer_name || 'Online Customer';
-      const orderTypeStr = (meta.type === 'delivery' || order.order_type === 'delivery') ? 'Delivery' : 'Takeaway';
+      const isPickup = src === ORDER_SOURCES.WEBSITE_PICKUP || meta.type === 'pickup' || order.order_type === 'pickup';
+      const orderTypeStr = isPickup ? 'Pickup' : 'Delivery';
 
       showBusinessNotification({
         type: 'website',
         orderId: order.id,
-        orderNumber: orderNum,
+        orderNumber: formattedOrderNum,
         customerName: customerName,
         orderType: orderTypeStr,
         amount: Number(order.total_amount || 0),
@@ -1446,21 +1461,25 @@ function processNotificationsAndAlerts(incomingNotifs, currentAllOrders, newlyAr
 
       chimeNeeded = true;
 
-      // Trigger incoming order prompt modal if pending
-      try {
-        if (order.status === 'pending') {
-          triggerIncomingOrderPrompt(order);
-        }
-      } catch (promptErr) {
-        console.error('[Incoming Order] Prompt failed:', promptErr);
-      }
+      // Phase 3: Automatic incoming-order modal prompt decommissioned.
+      // Notifications are non-blocking floating toasts only (no modal overlay, no focus theft).
+      // Cashiers triage, accept, and manage orders directly in the Online Orders workspace.
     }
   });
 
-  if (hasTableEvent && lastTableRound >= 2) {
-    playTableRoundChime(lastTableRound, lastTableNum, lastTableOrder);
-  } else if (chimeNeeded) {
-    playNotificationChime();
+  // Sound chime handling with mute protection
+  if (!isOnlineSoundMuted) {
+    if (hasTableEvent && lastTableRound >= 2) {
+      playTableRoundChime(lastTableRound, lastTableNum, lastTableOrder);
+    } else if (chimeNeeded) {
+      playNotificationChime();
+    }
+  }
+
+  // Synchronize Online Orders badges & refresh grid if currently viewing Online Orders panel
+  updateOnlineOrdersBadges();
+  if (activePanel === 'online-orders') {
+    renderOnlineOrdersPanel();
   }
 }
 

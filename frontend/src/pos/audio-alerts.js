@@ -269,7 +269,25 @@ export function getTableRoundFallbackAudioElement(roundNumber = 2) {
   return _tableRoundAudioEl;
 }
 
+export function isAudioAlertMuted() {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      return localStorage.getItem('limra_online_sound_muted') === 'true';
+    }
+  } catch (e) {}
+  return false;
+}
+
+export function setAudioAlertMuted(muted) {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('limra_online_sound_muted', muted ? 'true' : 'false');
+    }
+  } catch (e) {}
+}
+
 export async function playTableRoundChime(roundNumber = 2, tableNumber = '—', order = null, isTest = false) {
+  if (!isTest && isAudioAlertMuted()) return;
   const roundNum = Number(roundNumber) || 2;
   const tNum = String(tableNumber || '—');
 
@@ -345,6 +363,8 @@ export async function playTableRoundChime(roundNumber = 2, tableNumber = '—', 
 
 // ── Standard Chime ────────────────────────────────────────────────────
 export async function playNotificationChime(isTest = false, meta = null) {
+  if (!isTest && isAudioAlertMuted()) return;
+
   if (meta && meta.isTable && meta.roundNumber >= 2) {
     return playTableRoundChime(meta.roundNumber, meta.tableNumber, meta.order, isTest);
   }
@@ -510,7 +530,7 @@ export function showBusinessNotification(payload) {
 
   const isWebsite = payload.type === 'website';
   const notif = document.createElement('div');
-  notif.className = `pos-business-notif ${isWebsite ? 'pos-business-notif-website' : 'pos-business-notif-table'} transition-all duration-500 translate-x-80 opacity-0`;
+  notif.className = `pos-business-notif ${isWebsite ? 'pos-business-notif-website' : 'pos-business-notif-table'} transition-all duration-500 translate-x-80 opacity-0 pointer-events-auto`;
   notif.setAttribute('role', 'alert');
   notif.setAttribute('data-order-id', String(payload.orderId || ''));
   notif.setAttribute('data-notif-type', payload.type);
@@ -547,11 +567,17 @@ export function showBusinessNotification(payload) {
     `;
   } else {
     const tableStr = escapeHtml(payload.tableNumber || 'Table —');
+    const zoneStr = escapeHtml(payload.tableZone || payload.zone || (parseInt(String(tableStr).replace(/\D/g, ''), 10) > 9 ? 'Outdoor' : 'Indoor'));
+    const roundStr = escapeHtml(payload.roundLabel || (payload.roundNumber ? `Round ${payload.roundNumber}` : 'Round 1'));
     const itemsStr = `${payload.itemCount || 1} ${payload.itemCount === 1 ? 'item' : 'items'}`;
     detailsHtml = `
       <div class="pos-notif-row">
         <span class="pos-notif-label">Table Number:</span>
-        <span class="pos-notif-value" style="color:#2563eb; font-weight:800;">${tableStr}</span>
+        <span class="pos-notif-value" style="color:#2563eb; font-weight:800;">${tableStr} (${zoneStr})</span>
+      </div>
+      <div class="pos-notif-row">
+        <span class="pos-notif-label">Session Round:</span>
+        <span class="pos-notif-value" style="color:#d97706; font-weight:700;">${roundStr}</span>
       </div>
       <div class="pos-notif-row">
         <span class="pos-notif-label">Order Number:</span>
@@ -580,7 +606,7 @@ export function showBusinessNotification(payload) {
       ${detailsHtml}
     </div>
     <div class="pos-notif-footer-hint">
-      <span>👆 Click to open ${isWebsite ? 'order' : 'table'}</span>
+      <span>👆 Click to open in Online Orders</span>
     </div>
   `;
 
@@ -612,7 +638,7 @@ export function showBusinessNotification(payload) {
 
   setTimeout(() => {
     if (notif.parentNode) closeNotif();
-  }, 10000);
+  }, 8000);
 
   posEvents.emit('notification:business', payload);
   return notif;
