@@ -5958,16 +5958,224 @@ export function initOnlineOrdersModule() {
   // Refresh button
   const refreshBtn = $('online-orders-refresh-btn');
   if (refreshBtn) {
-    refreshBtn.addEventListener('click', () => {
-      renderOnlineOrdersPanel();
-      showAdminToast('Online orders refreshed', 'info');
+    refreshBtn.addEventListener('click', async () => {
+      refreshBtn.disabled = true;
+      try {
+        await refreshDashboard(true);
+        renderOnlineOrdersPanel();
+        showAdminToast('Online orders refreshed from server', 'info');
+      } catch (err) {
+        showAdminToast('Failed to refresh online orders: ' + err.message, 'error');
+      } finally {
+        refreshBtn.disabled = false;
+      }
     });
   }
 
   updateOnlineSoundToggleUI();
   updateOnlineOrdersBadges();
+  updateOnlineRealtimeConnectionStatus(isOnlineRealtimeConnected ? 'connected' : 'offline');
 }
 window.initOnlineOrdersModule = initOnlineOrdersModule;
+
+// ═════════════════════════════════════════════════════════════════
+// ONLINE ORDERS REALTIME DISPATCH & SYNC ENGINE (PHASE 4)
+// ═════════════════════════════════════════════════════════════════
+
+let isOnlineRealtimeConnected = true;
+
+export function updateOnlineRealtimeConnectionStatus(status = 'connected') {
+  const badge = $('online-orders-realtime-badge');
+  if (!badge) return;
+
+  if (status === 'connected' || status === 'SUBSCRIBED') {
+    isOnlineRealtimeConnected = true;
+    badge.style.background = '#ecfdf5';
+    badge.style.color = '#059669';
+    badge.style.borderColor = '#a7f3d0';
+    badge.innerHTML = `
+      <span class="adm-pulse-dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;"></span>
+      Live Connected
+    `;
+  } else if (status === 'connecting' || status === 'reconnecting') {
+    badge.style.background = '#eff6ff';
+    badge.style.color = '#2563eb';
+    badge.style.borderColor = '#bfdbfe';
+    badge.innerHTML = `
+      <span class="adm-pulse-dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#3b82f6;"></span>
+      Reconnecting...
+    `;
+  } else {
+    isOnlineRealtimeConnected = false;
+    badge.style.background = '#fef2f2';
+    badge.style.color = '#ef4444';
+    badge.style.borderColor = '#fca5a5';
+    badge.innerHTML = `
+      <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#ef4444;"></span>
+      Offline (Polling)
+    `;
+  }
+}
+window.updateOnlineRealtimeConnectionStatus = updateOnlineRealtimeConnectionStatus;
+
+export async function handleRealtimeOrderEvent(payload) {
+  if (!payload || !payload.eventType) return;
+  const eventType = payload.eventType.toUpperCase();
+  const newRecord = payload.new;
+  const oldRecord = payload.old;
+
+  console.log(`[Realtime Online Orders] Order ${eventType} event received:`, newRecord?.id || oldRecord?.id);
+
+  if (eventType === 'INSERT' && newRecord && newRecord.id) {
+    const strId = String(newRecord.id);
+
+    // Merge into memory
+    const existingIdx = (orders || []).findIndex(o => String(o.id) === strId);
+    if (existingIdx !== -1) {
+      orders[existingIdx] = { ...orders[existingIdx], ...newRecord };
+    } else {
+      orders.unshift(newRecord);
+    }
+
+    if (typeof window !== 'undefined') window.orders = orders;
+    if (typeof posState !== 'undefined' && typeof posState.setOrders === 'function') {
+      posState.setOrders(orders);
+    }
+
+    // Reconcile order items if missing
+    let items = getItemsForOrder(strId);
+    if (!items || items.length === 0) {
+      try {
+        await ensureOrderItemsLoaded([strId], { force: true });
+      } catch (itemErr) {
+        console.warn('[Realtime Online Orders] Failed to fetch items for new order:', itemErr);
+      }
+    }
+
+    persistOrdersCache();
+    updateSidebarBadges();
+    updateOnlineOrdersBadges();
+
+    // Trigger non-blocking visual toast & chime for external orders
+    if (isExternalOrder(newRecord)) {
+      processNotificationsAndAlerts([], orders, [newRecord], false);
+    }
+
+    // If currently on Online Orders panel, refresh grid; otherwise mark dirty without switching panels
+    if (getActivePanelId() === 'online-orders') {
+      renderOnlineOrdersPanel();
+    } else {
+      dirtyPanels.add('online-orders');
+    }
+  } else if (eventType === 'UPDATE' && newRecord && newRecord.id) {
+    const strId = String(newRecord.id);
+    const existingIdx = (orders || []).findIndex(o => String(o.id) === strId);
+    if (existingIdx !== -1) {
+      orders[existingIdx] = { ...orders[existingIdx], ...newRecord };
+    } else {
+      orders.unshift(newRecord);
+    }
+
+    if (typeof window !== 'undefined') window.orders = orders;
+    if (typeof posState !== 'undefined' && typeof posState.setOrders === 'function') {
+      posState.setOrders(orders);
+    }
+
+    persistOrdersCache();
+    updateSidebarBadges();
+    updateOnlineOrdersBadges();
+
+    if (getActivePanelId() === 'online-orders') {
+      renderOnlineOrdersPanel();
+    } else {
+      dirtyPanels.add('online-orders');
+    }
+  } else if (eventType === 'DELETE' && oldRecord && oldRecord.id) {
+    const strId = String(oldRecord.id);
+    orders = orders.filter(o => String(o.id) !== strId);
+    if (typeof window !== 'undefined') window.orders = orders;
+    if (typeof posState !== 'undefined' && typeof posState.setOrders === 'function') {
+      posState.setOrders(orders);
+    }
+
+    persistOrdersCache();
+    updateSidebarBadges();
+    updateOnlineOrdersBadges();
+
+    if (getActivePanelId() === 'online-orders') {
+      renderOnlineOrdersPanel();
+    } else {
+      dirtyPanels.add('online-orders');
+    }
+  }
+}
+window.handleRealtimeOrderEvent = handleRealtimeOrderEvent;
+
+export async function handleRealtimeOrderItemEvent(payload) {
+  if (!payload || !payload.eventType) return;
+  const eventType = payload.eventType.toUpperCase();
+  const newItem = payload.new;
+  const oldItem = payload.old;
+
+  console.log(`[Realtime Online Orders] OrderItem ${eventType} event received:`, newItem?.id || oldItem?.id);
+
+  if (eventType === 'INSERT' && newItem && newItem.id) {
+    const strId = String(newItem.id);
+    const existingIdx = (orderItems || []).findIndex(i => String(i.id) === strId);
+    if (existingIdx !== -1) {
+      orderItems[existingIdx] = { ...orderItems[existingIdx], ...newItem };
+    } else {
+      orderItems.push(newItem);
+    }
+    if (newItem.order_id) {
+      loadedItemOrderIds.add(String(newItem.order_id));
+    }
+    persistOrdersCache();
+
+    if (getActivePanelId() === 'online-orders') {
+      renderOnlineOrdersPanel();
+    }
+  } else if (eventType === 'UPDATE' && newItem && newItem.id) {
+    const strId = String(newItem.id);
+    const existingIdx = (orderItems || []).findIndex(i => String(i.id) === strId);
+    if (existingIdx !== -1) {
+      orderItems[existingIdx] = { ...orderItems[existingIdx], ...newItem };
+    } else {
+      orderItems.push(newItem);
+    }
+    persistOrdersCache();
+
+    if (getActivePanelId() === 'online-orders') {
+      renderOnlineOrdersPanel();
+    }
+  } else if (eventType === 'DELETE' && oldItem && oldItem.id) {
+    const strId = String(oldItem.id);
+    orderItems = orderItems.filter(i => String(i.id) !== strId);
+    persistOrdersCache();
+
+    if (getActivePanelId() === 'online-orders') {
+      renderOnlineOrdersPanel();
+    }
+  }
+}
+window.handleRealtimeOrderItemEvent = handleRealtimeOrderItemEvent;
+
+export function initOrdersRealtime() {
+  if (typeof initAdminRealtime === 'function') {
+    return initAdminRealtime();
+  }
+}
+window.initOrdersRealtime = initOrdersRealtime;
+
+export function initAdminChannels() {
+  return initOrdersRealtime();
+}
+window.initAdminChannels = initAdminChannels;
+
+export async function fetchNewOrdersDelta() {
+  return await refreshDashboard(false);
+}
+window.fetchNewOrdersDelta = fetchNewOrdersDelta;
 
 function isOrderDetailDrawerOpen() {
   const detailEl = $('billing-detail-view');
@@ -14910,12 +15118,22 @@ function initDashboardUI() {
       const channelName = `limra-admin-realtime-${Date.now()}`;
       adminRealtimeSubscription = client
         .channel(channelName)
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, (payload) => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, async (payload) => {
           console.log('[Realtime] Instant order event:', payload.eventType);
+          try {
+            await handleRealtimeOrderEvent(payload);
+          } catch (e) {
+            console.warn('[Realtime] handleRealtimeOrderEvent error:', e);
+          }
           scheduleRealtimeRefresh();
         })
-        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, (payload) => {
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'order_items' }, async (payload) => {
           console.log('[Realtime] Instant order_items event:', payload.eventType);
+          try {
+            await handleRealtimeOrderItemEvent(payload);
+          } catch (e) {
+            console.warn('[Realtime] handleRealtimeOrderItemEvent error:', e);
+          }
           scheduleRealtimeRefresh();
         })
         .on('postgres_changes', { event: '*', schema: 'public', table: 'notifications' }, (payload) => {
@@ -14929,19 +15147,23 @@ function initDashboardUI() {
         .subscribe((status, err) => {
           console.log('[Realtime] Admin live event stream status:', status, err || '');
           if (status === 'SUBSCRIBED') {
+            updateOnlineRealtimeConnectionStatus('connected');
             // Reconcile committed database state upon initial connect or reconnect
             scheduleRealtimeRefresh(50);
           } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+            updateOnlineRealtimeConnectionStatus('offline');
             console.warn(`[Realtime] Subscription interrupted (${status}), scheduling reconnect in 5s...`);
             adminRealtimeSubscription = null;
             if (realtimeReconnectTimer) clearTimeout(realtimeReconnectTimer);
             realtimeReconnectTimer = setTimeout(() => {
               realtimeReconnectTimer = null;
+              updateOnlineRealtimeConnectionStatus('reconnecting');
               initAdminRealtime();
             }, 5000);
           }
         });
     } catch (err) {
+      updateOnlineRealtimeConnectionStatus('offline');
       console.warn('[Realtime] Setup error, relying on adaptive heartbeat:', err);
     }
   }
@@ -14949,11 +15171,17 @@ function initDashboardUI() {
   if (typeof window !== 'undefined') {
     window.addEventListener('online', () => {
       console.log('[Network] Browser back online. Triggering immediate realtime reconnect, outbox sync, and dashboard refresh...');
+      updateOnlineRealtimeConnectionStatus('connecting');
       initAdminRealtime();
       refreshDashboard(true);
       if (typeof offlineSync !== 'undefined' && offlineSync && typeof offlineSync.triggerSync === 'function') {
         offlineSync.triggerSync();
       }
+    });
+
+    window.addEventListener('offline', () => {
+      console.log('[Network] Browser offline. Switching status indicator to offline...');
+      updateOnlineRealtimeConnectionStatus('offline');
     });
   }
 
