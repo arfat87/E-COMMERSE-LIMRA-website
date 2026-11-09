@@ -1105,14 +1105,30 @@ function redirectToLogin() {
 let currentAdminUser = null;
 
 const ROLE_WORKSPACE_PERMISSIONS = {
-  owner: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
-  admin: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
-  manager: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
-  cashier: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods'],
+  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
+  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
+  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
+  cashier: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods'],
   kitchen: ['kitchen'],
-  waiter: ['tables', 'orders', 'kitchen'],
-  captain: ['tables', 'orders', 'kitchen']
+  waiter: ['tables', 'kitchen'],
+  captain: ['tables', 'kitchen']
 };
+
+export function canStaffPerformOnlineAction(action, userRole = null) {
+  const role = normalizeStaffRole(userRole || currentAdminUser?.role || 'owner');
+  if (role === 'owner' || role === 'admin' || role === 'manager') return true;
+  if (role === 'cashier') {
+    return ['view', 'accept', 'reject', 'print_kot', 'mark_ready', 'open_billing'].includes(action);
+  }
+  if (role === 'kitchen') {
+    return ['view', 'print_kot', 'mark_ready'].includes(action);
+  }
+  if (role === 'waiter' || role === 'captain') {
+    return ['view', 'print_kot'].includes(action);
+  }
+  return false;
+}
+window.canStaffPerformOnlineAction = canStaffPerformOnlineAction;
 
 function normalizeStaffRole(role) {
   if (!role) return 'cashier';
@@ -5373,6 +5389,566 @@ async function loadAndRenderPaymentHistory(orderId) {
     container.innerHTML = '<p class="text-xs text-red-500 italic">Failed to load payment logs.</p>';
   }
 }
+
+// ═════════════════════════════════════════════════════════════════
+// ONLINE ORDERS MODULE CONTROLLER (Website & Table QR Orders)
+// ═════════════════════════════════════════════════════════════════
+
+let onlineSourceFilter = 'all'; // 'all' | 'website' | 'table_qr'
+let onlineStatusFilter = 'all'; // 'all' | 'pending' | 'preparing' | 'ready' | 'completed' | 'cancelled'
+let onlineSearchQuery = '';
+let isOnlineSoundMuted = false;
+
+try {
+  isOnlineSoundMuted = localStorage.getItem('limra_online_sound_muted') === 'true';
+} catch (e) {}
+
+export function getOnlineOrdersFilterState() {
+  return {
+    source: onlineSourceFilter,
+    status: onlineStatusFilter,
+    search: onlineSearchQuery,
+    isSoundMuted: isOnlineSoundMuted
+  };
+}
+window.getOnlineOrdersFilterState = getOnlineOrdersFilterState;
+
+export function setOnlineSourceFilter(source) {
+  onlineSourceFilter = source || 'all';
+  document.querySelectorAll('#online-source-filter-pills .adm-filter-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-source') === onlineSourceFilter);
+  });
+  renderOnlineOrdersPanel();
+}
+window.setOnlineSourceFilter = setOnlineSourceFilter;
+
+export function setOnlineStatusFilter(status) {
+  onlineStatusFilter = status || 'all';
+  document.querySelectorAll('#online-status-filter-pills .adm-filter-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-status') === onlineStatusFilter);
+  });
+  renderOnlineOrdersPanel();
+}
+window.setOnlineStatusFilter = setOnlineStatusFilter;
+
+export function setOnlineSearchQuery(query) {
+  onlineSearchQuery = String(query || '').toLowerCase().trim();
+  const clearBtn = $('online-orders-search-clear');
+  if (clearBtn) clearBtn.style.display = onlineSearchQuery ? 'inline-block' : 'none';
+  renderOnlineOrdersPanel();
+}
+window.setOnlineSearchQuery = setOnlineSearchQuery;
+
+export function toggleOnlineOrdersSound() {
+  isOnlineSoundMuted = !isOnlineSoundMuted;
+  try {
+    localStorage.setItem('limra_online_sound_muted', isOnlineSoundMuted ? 'true' : 'false');
+  } catch (e) {}
+  updateOnlineSoundToggleUI();
+  showAdminToast(isOnlineSoundMuted ? 'Online order sound alerts muted 🔕' : 'Online order sound alerts enabled 🔔', 'info');
+}
+window.toggleOnlineOrdersSound = toggleOnlineOrdersSound;
+
+function updateOnlineSoundToggleUI() {
+  const icon = $('online-sound-icon');
+  const label = $('online-sound-label');
+  const btn = $('online-sound-toggle-btn');
+  if (icon) icon.textContent = isOnlineSoundMuted ? '🔕' : '🔔';
+  if (label) label.textContent = isOnlineSoundMuted ? 'Sound Muted' : 'Sound On';
+  if (btn) {
+    btn.style.color = isOnlineSoundMuted ? '#ef4444' : '#059669';
+    btn.style.borderColor = isOnlineSoundMuted ? '#fca5a5' : '#a7f3d0';
+    btn.style.background = isOnlineSoundMuted ? '#fef2f2' : '#ecfdf5';
+  }
+}
+
+export function updateOnlineOrdersBadges() {
+  const externalOrders = (orders || []).filter(o => isExternalOrder(o));
+  const pendingOrders = externalOrders.filter(o => o.status === 'pending');
+  const pendingCount = pendingOrders.length;
+
+  const onlineBadge = $('pending-online-badge');
+  if (onlineBadge) {
+    if (pendingCount > 0) {
+      onlineBadge.textContent = pendingCount;
+      onlineBadge.classList.remove('adm-hidden');
+      onlineBadge.style.display = 'inline-block';
+    } else {
+      onlineBadge.classList.add('adm-hidden');
+      onlineBadge.style.display = 'none';
+    }
+  }
+
+  // Update KPI counters
+  const websiteOrders = externalOrders.filter(o => {
+    const s = getOrderSource(o);
+    return s === ORDER_SOURCES.WEBSITE_DELIVERY || s === ORDER_SOURCES.WEBSITE_PICKUP;
+  });
+  const tableOrders = externalOrders.filter(o => getOrderSource(o) === ORDER_SOURCES.TABLE_QR);
+  const completedOrders = externalOrders.filter(o => o.status === 'delivered' || o.status === 'completed');
+
+  if ($('online-kpi-pending')) $('online-kpi-pending').textContent = `${pendingCount} Order${pendingCount === 1 ? '' : 's'}`;
+  if ($('online-kpi-website')) $('online-kpi-website').textContent = `${websiteOrders.length} Order${websiteOrders.length === 1 ? '' : 's'}`;
+  if ($('online-kpi-table')) $('online-kpi-table').textContent = `${tableOrders.length} Order${tableOrders.length === 1 ? '' : 's'}`;
+  if ($('online-kpi-completed')) $('online-kpi-completed').textContent = `${completedOrders.length} Order${completedOrders.length === 1 ? '' : 's'}`;
+
+  // Update Pill counters
+  if ($('count-source-all')) $('count-source-all').textContent = externalOrders.length;
+  if ($('count-source-website')) $('count-source-website').textContent = websiteOrders.length;
+  if ($('count-source-table')) $('count-source-table').textContent = tableOrders.length;
+
+  if ($('count-status-all')) $('count-status-all').textContent = externalOrders.length;
+  if ($('count-status-pending')) $('count-status-pending').textContent = pendingCount;
+  if ($('count-status-preparing')) $('count-status-preparing').textContent = externalOrders.filter(o => o.status === 'confirmed' || o.status === 'preparing').length;
+  if ($('count-status-ready')) $('count-status-ready').textContent = externalOrders.filter(o => o.status === 'ready').length;
+  if ($('count-status-completed')) $('count-status-completed').textContent = completedOrders.length;
+  if ($('count-status-cancelled')) $('count-status-cancelled').textContent = externalOrders.filter(o => o.status === 'cancelled').length;
+}
+window.updateOnlineOrdersBadges = updateOnlineOrdersBadges;
+
+function renderOnlineOrderCardHtml(order) {
+  const src = getOrderSource(order);
+  const badgeMeta = SOURCE_BADGES[src] || SOURCE_BADGES.unknown;
+  const roundInfo = getTableRoundInfo(order, orders);
+  const items = (getItemsForOrder(order.id) || []).filter(isFoodDishItem);
+  const parsed = parseNotesMetadata(order.notes, order);
+  const elapsed = timeSince(order.created_at || new Date().toISOString());
+  const orderNumStr = formatDailyOrderNumber(order);
+
+  const isPaid = order.payment_status === 'paid' || String(order.notes || '').includes('PAID');
+  const payBadge = isPaid
+    ? `<span class="adm-badge" style="background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;font-weight:700;">🟢 Paid</span>`
+    : `<span class="adm-badge" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-weight:700;">🟡 Unpaid</span>`;
+
+  // Status Badge
+  let statusBadgeColor = '#64748b';
+  let statusBadgeBg = '#f1f5f9';
+  let statusLabel = order.status ? (order.status.charAt(0).toUpperCase() + order.status.slice(1)) : 'Unknown';
+  if (order.status === 'pending') {
+    statusBadgeColor = '#b45309'; statusBadgeBg = '#fef3c7'; statusLabel = '⏳ Pending Review';
+  } else if (order.status === 'confirmed' || order.status === 'preparing') {
+    statusBadgeColor = '#0369a1'; statusBadgeBg = '#e0f2fe'; statusLabel = '👨‍🍳 Preparing';
+  } else if (order.status === 'ready') {
+    statusBadgeColor = '#047857'; statusBadgeBg = '#d1fae5'; statusLabel = '🔔 Ready';
+  } else if (order.status === 'delivered' || order.status === 'completed') {
+    statusBadgeColor = '#334155'; statusBadgeBg = '#e2e8f0'; statusLabel = '✅ Delivered';
+  } else if (order.status === 'cancelled') {
+    statusBadgeColor = '#b91c1c'; statusBadgeBg = '#fee2e2'; statusLabel = '❌ Cancelled';
+  }
+
+  // Location / Destination Info
+  let destinationHtml = '';
+  if (src === ORDER_SOURCES.WEBSITE_DELIVERY) {
+    const addr = parsed.address || 'Address on file';
+    const area = parsed.area ? ` (${parsed.area})` : '';
+    const dist = parsed.distance ? ` · ${parsed.distance}` : '';
+    destinationHtml = `
+      <div class="online-card-dest" title="Delivery Destination">
+        <span style="font-weight:700;color:#059669;">📍 Delivery:</span> ${escapeHtml(addr)}${escapeHtml(area)}${escapeHtml(dist)}
+      </div>`;
+  } else if (src === ORDER_SOURCES.WEBSITE_PICKUP) {
+    destinationHtml = `
+      <div class="online-card-dest" style="background:#eef2ff;border-color:#e0e7ff;" title="Self Pickup">
+        <span style="font-weight:700;color:#4f46e5;">🥡 Pickup:</span> Customer pickup at Limra Restaurant counter
+      </div>`;
+  } else if (src === ORDER_SOURCES.TABLE_QR) {
+    const tNum = roundInfo.tableNumber ? `Table ${roundInfo.tableNumber}` : 'Dine-in Table';
+    const zoneStr = roundInfo.tableZone ? roundInfo.tableZone.toUpperCase() : 'INDOOR';
+    const roundTag = roundInfo.isSubsequentRound ? ` · <span style="color:#d97706;font-weight:700;">Round ${roundInfo.roundNumber}</span>` : ' · Round 1';
+    destinationHtml = `
+      <div class="online-card-dest" style="background:#fffbeb;border-color:#fef3c7;" title="Table Dining Session">
+        <span style="font-weight:700;color:#b45309;">🍽️ Dine-in:</span> ${escapeHtml(tNum)} (${escapeHtml(zoneStr)})${roundTag}
+      </div>`;
+  }
+
+  // Special instructions note
+  let notesHtml = '';
+  if (parsed.customNote) {
+    notesHtml = `
+      <div class="online-card-notes" title="Customer Instructions">
+        <strong>📝 Note:</strong> ${escapeHtml(parsed.customNote)}
+      </div>`;
+  }
+
+  // Items list HTML
+  let itemsHtml = '';
+  if (items.length === 0) {
+    itemsHtml = `<div style="font-size:0.8rem;color:var(--adm-muted);font-style:italic;">No line items loaded.</div>`;
+  } else {
+    itemsHtml = items.map(i => {
+      const parsedItem = parseItemNameAndNotes(i.item_name || i.name);
+      const name = parsedItem.name || i.item_name || i.name;
+      const qty = Math.max(1, Number(i.quantity || i.qty || 1));
+      const lineTotal = Number(i.line_total || (i.unit_price * qty) || (i.price * qty) || 0);
+      return `
+        <div class="online-card-item-row">
+          <span style="color:var(--pos-text-primary);font-weight:600;">
+            <span class="online-card-item-qty">${qty}×</span> ${escapeHtml(name)}
+          </span>
+          <span style="font-weight:700;color:var(--pos-text-secondary);font-variant-numeric:tabular-nums;">₹${lineTotal.toFixed(0)}</span>
+        </div>`;
+    }).join('');
+  }
+
+  // Action Buttons
+  let actionsHtml = '';
+  if (order.status === 'pending') {
+    actionsHtml = `
+      <button type="button" class="adm-btn adm-btn-primary adm-btn-sm" style="background:#059669;border-color:#059669;font-weight:700;" onclick="handleAcceptOnlineOrder('${order.id}')" title="Accept order and print KOT">
+        ✓ Accept &amp; KOT
+      </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" style="color:#ef4444;border-color:#fca5a5;font-weight:600;" onclick="handleRejectOnlineOrder('${order.id}')" title="Reject / cancel order">
+        ✕ Reject
+      </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')" title="View details drawer">
+        👁️ Details
+      </button>`;
+  } else if (order.status === 'confirmed' || order.status === 'preparing') {
+    actionsHtml = `
+      <button type="button" class="adm-btn adm-btn-sm" style="background:#0891b2;color:#fff;border-color:#0891b2;font-weight:700;" onclick="handleMarkOnlineOrderReady('${order.id}')" title="Mark food ready">
+        🔔 Mark Ready
+      </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" title="Reprint Kitchen KOT">
+        🖨️ KOT
+      </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
+        👁️ Details
+      </button>`;
+  } else if (order.status === 'ready') {
+    actionsHtml = `
+      <button type="button" class="adm-btn adm-btn-sm" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;" onclick="handleCompleteOnlineOrder('${order.id}')" title="Mark order delivered or served">
+        ✓ Mark Delivered
+      </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
+        👁️ Details
+      </button>`;
+  } else {
+    actionsHtml = `
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
+        👁️ Details
+      </button>`;
+  }
+
+  const custName = order.customer_name || (src === ORDER_SOURCES.TABLE_QR ? `Table ${roundInfo.tableNumber || 'Guest'}` : 'Online Customer');
+  const custPhone = order.customer_phone ? escapeHtml(order.customer_phone) : '—';
+  const totalAmt = Number(order.total_amount || 0);
+
+  return `
+    <div class="online-order-card status-${order.status || 'unknown'}" id="online-card-${order.id}" data-order-id="${order.id}">
+      <div class="online-card-head">
+        <div style="display:flex;align-items:center;gap:0.4rem;">
+          <span class="online-card-num">#ORD-${orderNumStr}</span>
+          <span class="online-card-source-badge" style="background:${badgeMeta.bg};color:${badgeMeta.color};border-color:${badgeMeta.border};">
+            ${badgeMeta.icon} ${badgeMeta.label}
+          </span>
+        </div>
+        <div style="display:flex;align-items:center;gap:0.35rem;">
+          <span class="adm-badge" style="background:${statusBadgeBg};color:${statusBadgeColor};font-weight:700;font-size:0.75rem;">
+            ${statusLabel}
+          </span>
+          <span style="font-size:0.75rem;color:var(--adm-muted);font-weight:600;" title="Order Time: ${fmtDate(order.created_at)}">
+            ${elapsed}
+          </span>
+        </div>
+      </div>
+
+      <div class="online-card-body">
+        <div class="online-card-cust">
+          <div>
+            <div class="online-card-cust-name">${escapeHtml(custName)}</div>
+            <div class="online-card-cust-phone">📞 <a href="tel:${custPhone}" style="color:inherit;text-decoration:none;">${custPhone}</a></div>
+          </div>
+          <div>${payBadge}</div>
+        </div>
+
+        ${destinationHtml}
+
+        <div class="online-card-items-list">
+          ${itemsHtml}
+        </div>
+
+        ${notesHtml}
+      </div>
+
+      <div class="online-card-foot">
+        <div>
+          <div style="font-size:0.75rem;color:var(--adm-muted);text-transform:uppercase;font-weight:600;">Total Bill</div>
+          <div class="online-card-price">₹${totalAmt.toFixed(2)}</div>
+        </div>
+        <div class="online-card-actions">
+          ${actionsHtml}
+        </div>
+      </div>
+    </div>`;
+}
+
+export function renderOnlineOrdersPanel() {
+  const grid = $('online-orders-grid');
+  const emptyBox = $('online-orders-empty');
+  if (!grid) return;
+
+  // Always keep sidebar and KPI badges synchronized
+  updateOnlineOrdersBadges();
+  updateOnlineSoundToggleUI();
+
+  // 1. Filter all external orders
+  let list = (orders || []).filter(o => isExternalOrder(o));
+
+  // 2. Channel Filter
+  if (onlineSourceFilter === 'website') {
+    list = list.filter(o => {
+      const src = getOrderSource(o);
+      return src === ORDER_SOURCES.WEBSITE_DELIVERY || src === ORDER_SOURCES.WEBSITE_PICKUP;
+    });
+  } else if (onlineSourceFilter === 'table_qr') {
+    list = list.filter(o => getOrderSource(o) === ORDER_SOURCES.TABLE_QR);
+  }
+
+  // 3. Status Filter
+  if (onlineStatusFilter === 'pending') {
+    list = list.filter(o => o.status === 'pending');
+  } else if (onlineStatusFilter === 'preparing') {
+    list = list.filter(o => o.status === 'confirmed' || o.status === 'preparing');
+  } else if (onlineStatusFilter === 'ready') {
+    list = list.filter(o => o.status === 'ready');
+  } else if (onlineStatusFilter === 'completed') {
+    list = list.filter(o => o.status === 'delivered' || o.status === 'completed');
+  } else if (onlineStatusFilter === 'cancelled') {
+    list = list.filter(o => o.status === 'cancelled');
+  }
+
+  // 4. Search Filter
+  if (onlineSearchQuery) {
+    const q = onlineSearchQuery;
+    list = list.filter(o => {
+      const orderNum = String(o.order_number || '');
+      const custName = String(o.customer_name || '').toLowerCase();
+      const custPhone = String(o.customer_phone || '').toLowerCase();
+      const tableNum = String(o.table_number || '');
+      const notes = String(o.notes || '').toLowerCase();
+      return (
+        orderNum.includes(q) ||
+        custName.includes(q) ||
+        custPhone.includes(q) ||
+        tableNum === q ||
+        notes.includes(q)
+      );
+    });
+  }
+
+  // 5. Sorting: Pending orders first, then chronologically newest first
+  list.sort((a, b) => {
+    if (a.status === 'pending' && b.status !== 'pending') return -1;
+    if (b.status === 'pending' && a.status !== 'pending') return 1;
+    return new Date(b.created_at || 0) - new Date(a.created_at || 0);
+  });
+
+  // 6. Handle Empty State
+  if (list.length === 0) {
+    grid.innerHTML = '';
+    if (emptyBox) {
+      emptyBox.style.display = 'block';
+      const emptyTitle = $('online-orders-empty-title');
+      const emptyDesc = $('online-orders-empty-desc');
+      if (onlineSearchQuery) {
+        if (emptyTitle) emptyTitle.textContent = 'No Matching Orders Found';
+        if (emptyDesc) emptyDesc.textContent = `No online orders match the query "${onlineSearchQuery}". Try clearing your search.`;
+      } else if (onlineStatusFilter !== 'all' || onlineSourceFilter !== 'all') {
+        if (emptyTitle) emptyTitle.textContent = 'No Orders in this Filter';
+        if (emptyDesc) emptyDesc.textContent = 'There are no online orders currently matching your selected filter criteria.';
+      } else {
+        if (emptyTitle) emptyTitle.textContent = 'No Online Orders Yet';
+        if (emptyDesc) emptyDesc.textContent = 'Incoming orders from the customer website or table QR codes will appear here automatically in realtime.';
+      }
+    }
+    return;
+  }
+
+  if (emptyBox) emptyBox.style.display = 'none';
+
+  // 7. Render Order Cards
+  grid.innerHTML = list.map(order => renderOnlineOrderCardHtml(order)).join('');
+}
+window.renderOnlineOrdersPanel = renderOnlineOrdersPanel;
+
+// ── Action Handlers for Online Orders ──────────────────────────────────────────
+
+export async function handleAcceptOnlineOrder(orderId) {
+  if (!canStaffPerformOnlineAction('accept')) {
+    showAdminToast('Permission Denied: Your staff role is not authorized to accept orders.', 'error');
+    return;
+  }
+  const order = (orders || []).find(o => String(o.id) === String(orderId));
+  if (!order) {
+    showAdminToast('Order not found.', 'error');
+    return;
+  }
+
+  try {
+    await updateOrderStatus(order.id, 'preparing');
+    order.status = 'preparing';
+    order.ticket_status = 'OPEN';
+
+    let items = getItemsForOrder(order.id);
+    if (!items || !items.length) {
+      const { data: dbItems } = await insforge.database.from('order_items').select('*').eq('order_id', order.id);
+      if (dbItems) items = dbItems;
+    }
+
+    try {
+      await printKOT(order, items);
+      showAdminToast(`Order #${formatDailyOrderNumber(order)} accepted! KOT sent to kitchen. 🍳`, 'success');
+    } catch (printErr) {
+      console.warn('[Online Orders] KOT print error:', printErr);
+      showAdminToast(`Order #${formatDailyOrderNumber(order)} accepted! (Printer offline - check print queue)`, 'info');
+    }
+
+    await markOrderNotificationsRead(order.id);
+    renderAll();
+  } catch (err) {
+    showAdminToast('Failed to accept order: ' + err.message, 'error');
+  }
+}
+window.handleAcceptOnlineOrder = handleAcceptOnlineOrder;
+
+export async function handleRejectOnlineOrder(orderId) {
+  if (!canStaffPerformOnlineAction('reject')) {
+    showAdminToast('Permission Denied: Your staff role is not authorized to reject orders.', 'error');
+    return;
+  }
+  const order = (orders || []).find(o => String(o.id) === String(orderId));
+  if (!order) {
+    showAdminToast('Order not found.', 'error');
+    return;
+  }
+
+  const reason = prompt(`Enter cancellation reason for Order #${formatDailyOrderNumber(order)}:`, 'Item unavailable');
+  if (reason === null) return; // User cancelled prompt
+
+  try {
+    await cancelOrderRecord(order);
+    order.status = 'cancelled';
+    order.ticket_status = 'CANCELLED';
+    if (order.notes) {
+      order.notes = `${order.notes} [CANCEL_REASON: ${reason}]`.trim();
+    } else {
+      order.notes = `[CANCEL_REASON: ${reason}]`;
+    }
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} rejected / cancelled.`, 'info');
+    renderAll();
+  } catch (err) {
+    showAdminToast('Failed to cancel order: ' + err.message, 'error');
+  }
+}
+window.handleRejectOnlineOrder = handleRejectOnlineOrder;
+
+export async function handleMarkOnlineOrderReady(orderId) {
+  if (!canStaffPerformOnlineAction('mark_ready')) {
+    showAdminToast('Permission Denied: Your staff role is not authorized to update order status.', 'error');
+    return;
+  }
+  const order = (orders || []).find(o => String(o.id) === String(orderId));
+  if (!order) {
+    showAdminToast('Order not found.', 'error');
+    return;
+  }
+
+  try {
+    await updateOrderStatus(order.id, 'ready');
+    order.status = 'ready';
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} marked Ready for Dispatch! 🔔`, 'success');
+    renderAll();
+  } catch (err) {
+    showAdminToast('Failed to mark ready: ' + err.message, 'error');
+  }
+}
+window.handleMarkOnlineOrderReady = handleMarkOnlineOrderReady;
+
+export async function handleCompleteOnlineOrder(orderId) {
+  const order = (orders || []).find(o => String(o.id) === String(orderId));
+  if (!order) {
+    showAdminToast('Order not found.', 'error');
+    return;
+  }
+
+  try {
+    await updateOrderStatus(order.id, 'delivered');
+    order.status = 'delivered';
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} completed / delivered! ✅`, 'success');
+    renderAll();
+  } catch (err) {
+    showAdminToast('Failed to complete order: ' + err.message, 'error');
+  }
+}
+window.handleCompleteOnlineOrder = handleCompleteOnlineOrder;
+
+export async function handleReprintOnlineKOT(orderId) {
+  const order = (orders || []).find(o => String(o.id) === String(orderId));
+  if (!order) {
+    showAdminToast('Order not found.', 'error');
+    return;
+  }
+  const items = getItemsForOrder(order.id);
+  try {
+    await printKOT(order, items);
+    showAdminToast(`Reprinted KOT for Order #${formatDailyOrderNumber(order)} 🖨️`, 'success');
+  } catch (err) {
+    showAdminToast('Failed to reprint KOT: ' + err.message, 'error');
+  }
+}
+window.handleReprintOnlineKOT = handleReprintOnlineKOT;
+
+export function initOnlineOrdersModule() {
+  // Source channel filter pills
+  document.querySelectorAll('#online-source-filter-pills .adm-filter-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setOnlineSourceFilter(btn.getAttribute('data-source'));
+    });
+  });
+
+  // Status filter pills
+  document.querySelectorAll('#online-status-filter-pills .adm-filter-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setOnlineStatusFilter(btn.getAttribute('data-status'));
+    });
+  });
+
+  // Realtime search input
+  const searchInput = $('online-orders-search');
+  if (searchInput) {
+    searchInput.addEventListener('input', (e) => {
+      setOnlineSearchQuery(e.target.value);
+    });
+  }
+
+  // Clear search button
+  const clearSearchBtn = $('online-orders-search-clear');
+  if (clearSearchBtn) {
+    clearSearchBtn.addEventListener('click', () => {
+      if (searchInput) searchInput.value = '';
+      setOnlineSearchQuery('');
+    });
+  }
+
+  // Sound toggle button
+  const soundBtn = $('online-sound-toggle-btn');
+  if (soundBtn) {
+    soundBtn.addEventListener('click', toggleOnlineOrdersSound);
+  }
+
+  // Refresh button
+  const refreshBtn = $('online-orders-refresh-btn');
+  if (refreshBtn) {
+    refreshBtn.addEventListener('click', () => {
+      renderOnlineOrdersPanel();
+      showAdminToast('Online orders refreshed', 'info');
+    });
+  }
+
+  updateOnlineSoundToggleUI();
+  updateOnlineOrdersBadges();
+}
+window.initOnlineOrdersModule = initOnlineOrdersModule;
 
 function isOrderDetailDrawerOpen() {
   const detailEl = $('billing-detail-view');
@@ -11833,6 +12409,7 @@ const dirtyPanels = new Set();
 const ALL_RENDERABLE_PANELS = [
   'dashboard',
   'orders',
+  'online-orders',
   'order-detail',
   'tables',
   'kitchen',
@@ -11891,6 +12468,7 @@ function updateSidebarBadges() {
     }
   }
 
+  updateOnlineOrdersBadges();
   updateKitchenBadges();
 }
 
@@ -11906,11 +12484,12 @@ export function switchPanel(panelId, pushHistory = true) {
     return;
   }
 
-  // 9 Consolidated Workspaces Parent Mapping
+  // 10 Consolidated Workspaces Parent Mapping
   const workspaceMap = {
     'dashboard': 'dashboard',
     'order-detail': 'order-detail',
     'orders': 'orders',
+    'online-orders': 'online-orders',
     'hold-orders': 'orders',
     'closed-orders': 'orders',
     'tables': 'tables',
@@ -12004,6 +12583,7 @@ export function switchPanel(panelId, pushHistory = true) {
     renderOrdersTable();
     renderBillingTotalBills();
   }
+  if (panelId === 'online-orders') renderOnlineOrdersPanel();
   if (panelId === 'order-detail') {
     const wasAlreadyMounted = posBillingMounted;
     renderOrderDetailPicker();
@@ -13716,6 +14296,9 @@ function renderActivePanel(activePanelId) {
       renderOrdersTable();
       renderBillingTotalBills();
       break;
+    case 'online-orders':
+      renderOnlineOrdersPanel();
+      break;
     case 'order-detail':
       renderOrderDetailPicker();
       renderBillingQuickCards();
@@ -14163,6 +14746,7 @@ function initDashboardUI() {
   $('orders-export-csv-btn')?.addEventListener('click', exportOrdersListCSV);
   $('orders-search')?.addEventListener('input', () => { ordersPage = 1; renderOrdersTable(); });
   $('hold-orders-search')?.addEventListener('input', renderHoldOrdersPanel);
+  initOnlineOrdersModule();
   $('customers-search')?.addEventListener('input', renderCustomers);
   $('analysis-search')?.addEventListener('input', renderCustomerAnalysis);
   $('analysis-date-filter')?.addEventListener('change', renderCustomerAnalysis);

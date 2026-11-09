@@ -98,6 +98,13 @@
         <span class="adm-nav-label">POS Billing</span>
       </button>
 
+      <!-- 2B. ONLINE ORDER: Dedicated Website & Table QR Orders -->
+      <button data-panel="online-orders" class="adm-nav-item" data-tooltip="Online Orders" title="Online Orders (Website Delivery, Pickup &amp; Table QR)" aria-label="Online Orders">
+        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg></span>
+        <span class="adm-nav-label">Online Order</span>
+        <span id="pending-online-badge" class="adm-nav-badge adm-hidden" style="background:#10b981;color:#fff;" title="Pending Online Orders">0</span>
+      </button>
+
       <!-- 3. Orders Hub (Live, Hold, Closed) -->
       <button data-panel="orders" class="adm-nav-item" data-tooltip="Orders Hub" title="Orders Hub (Live, Hold, Closed)" aria-label="Orders Hub">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg></span>
@@ -626,6 +633,150 @@
               <h3 class="adm-card-title">Bookings &amp; Parties This Month</h3>
             </div>
             <div class="adm-chart"><canvas id="chart-bookings"></canvas></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ONLINE ORDER: Dedicated Website & Table QR Orders Workspace -->
+      <section id="panel-online-orders" class="adm-panel">
+        <div class="adm-page-head">
+          <div>
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+              <h1 class="adm-page-title" style="margin:0;">⚡ Online Orders &amp; QR Dispatch</h1>
+              <span id="online-orders-realtime-badge" class="adm-badge" style="background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;display:inline-flex;align-items:center;gap:0.35rem;font-size:0.75rem;padding:0.25rem 0.6rem;border-radius:9999px;font-weight:600;">
+                <span class="adm-pulse-dot" style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;"></span>
+                Live Connected
+              </span>
+            </div>
+            <p class="adm-page-sub">Centralized workspace for Customer Website Orders (Delivery &amp; Pickup) and Table QR Dining Orders</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+            <!-- Sound Toggle Button -->
+            <button type="button" id="online-sound-toggle-btn" class="adm-btn adm-btn-outline" style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:600;" title="Toggle sound alerts for incoming orders">
+              <span id="online-sound-icon">🔔</span>
+              <span id="online-sound-label">Sound On</span>
+            </button>
+            <!-- Refresh Orders Button -->
+            <button type="button" id="online-orders-refresh-btn" class="adm-btn adm-btn-outline" style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:600;" title="Refresh orders list">
+              <span>🔄</span> Refresh
+            </button>
+          </div>
+        </div>
+
+        <!-- 1. Executive KPI Stat Cards -->
+        <div class="adm-stats" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));margin-bottom:1.25rem;">
+          <div class="adm-stat" style="border-left:4px solid #f59e0b;">
+            <div>
+              <p class="adm-stat-label">Pending Action</p>
+              <p class="adm-stat-value" id="online-kpi-pending" style="color:#d97706;">0 Orders</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Needs review or acceptance</p>
+            </div>
+            <div class="adm-stat-icon amber" style="background:#fffbeb;color:#d97706;">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #059669;">
+            <div>
+              <p class="adm-stat-label">Website Online Orders</p>
+              <p class="adm-stat-value" id="online-kpi-website" style="color:#059669;">0 Orders</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Delivery &amp; Self-Pickup</p>
+            </div>
+            <div class="adm-stat-icon emerald" style="background:#ecfdf5;color:#059669;">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #6366f1;">
+            <div>
+              <p class="adm-stat-label">Table QR Dining Orders</p>
+              <p class="adm-stat-value" id="online-kpi-table" style="color:#4f46e5;">0 Orders</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Tables 1–19 Multi-Rounds</p>
+            </div>
+            <div class="adm-stat-icon indigo" style="background:#eef2ff;color:#6366f1;">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M3 14h18M10 3v18M14 3v18"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #10b981;">
+            <div>
+              <p class="adm-stat-label">Completed Today</p>
+              <p class="adm-stat-value" id="online-kpi-completed" style="color:#10b981;">0 Orders</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Fulfilled &amp; Delivered</p>
+            </div>
+            <div class="adm-stat-icon green" style="background:#ecfdf5;color:#10b981;">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. Dual Filter Rail: Channel / Source Filters & Order Status Filters -->
+        <div class="adm-card" style="padding:1rem 1.25rem;margin-bottom:1.25rem;">
+          <div style="display:flex;flex-direction:column;gap:0.85rem;">
+            <!-- Row A: Source Channel Filter Pills -->
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span style="font-size:0.8rem;font-weight:700;color:var(--adm-muted);text-transform:uppercase;letter-spacing:0.05em;min-width:65px;">Channel:</span>
+              <div class="adm-filter-pills" id="online-source-filter-pills" style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="adm-filter-pill active" data-source="all">
+                  🌐 All Channels <span class="adm-pill-count" id="count-source-all">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-source="website">
+                  🚗 Website Orders <span class="adm-pill-count" id="count-source-website">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-source="table_qr">
+                  🍽️ Table QR Orders <span class="adm-pill-count" id="count-source-table">0</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Row B: Status Filter Pills -->
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span style="font-size:0.8rem;font-weight:700;color:var(--adm-muted);text-transform:uppercase;letter-spacing:0.05em;min-width:65px;">Status:</span>
+              <div class="adm-filter-pills" id="online-status-filter-pills" style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="adm-filter-pill active" data-status="all">
+                  All Statuses <span class="adm-pill-count" id="count-status-all">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-status="pending" style="color:#d97706;">
+                  ⏳ Pending Review <span class="adm-pill-count" id="count-status-pending" style="background:#fef3c7;color:#b45309;">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-status="preparing">
+                  👨‍🍳 Preparing / KDS <span class="adm-pill-count" id="count-status-preparing">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-status="ready">
+                  🔔 Ready for Dispatch <span class="adm-pill-count" id="count-status-ready">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-status="completed">
+                  ✅ Completed Today <span class="adm-pill-count" id="count-status-completed">0</span>
+                </button>
+                <button type="button" class="adm-filter-pill" data-status="cancelled">
+                  ❌ Cancelled <span class="adm-pill-count" id="count-status-cancelled">0</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Row C: Instant Realtime Search & Date Range Indicator -->
+            <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-top:0.25rem;">
+              <div style="position:relative;flex:1;min-width:260px;">
+                <input type="text" id="online-orders-search" class="adm-input" placeholder="🔍 Search order #, customer name, phone, table number..." style="padding-left:1rem;width:100%;height:38px;font-size:0.85rem;" autocomplete="off">
+              </div>
+              <button type="button" id="online-orders-search-clear" class="adm-btn adm-btn-outline adm-btn-sm" style="display:none;padding:0.4rem 0.75rem;" title="Clear search query">
+                ✕ Clear
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Orders Grid Container -->
+        <div id="online-orders-container" style="min-height:300px;position:relative;">
+          <div id="online-orders-grid" class="online-orders-grid">
+            <!-- Dynamically populated via renderOnlineOrdersPanel() -->
+          </div>
+
+          <!-- Empty State -->
+          <div id="online-orders-empty" style="display:none;text-align:center;padding:4rem 1.5rem;background:#fff;border-radius:12px;border:1px dashed var(--pos-border-subtle, #e2e8f0);margin-top:1rem;">
+            <div style="font-size:3rem;margin-bottom:0.75rem;">📦</div>
+            <h3 style="font-size:1.15rem;font-weight:700;color:var(--pos-text-primary, #0f172a);margin-bottom:0.35rem;" id="online-orders-empty-title">No Online Orders Found</h3>
+            <p style="font-size:0.875rem;color:var(--pos-text-muted, #64748b);max-width:420px;margin:0 auto;" id="online-orders-empty-desc">New incoming orders from the customer website or table QR codes will automatically appear here in realtime.</p>
           </div>
         </div>
       </section>
