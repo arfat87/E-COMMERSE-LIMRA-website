@@ -85,7 +85,8 @@ const TEST_STEPS = [
   { name: "41. Online Order Source Classification & Lifecycle Foundation", cmd: "node backend/tests/online-order-source-classification.test.mjs" },
   { name: "42. Online Order Sidebar Navigation & Dashboard UI (Phase 2)", cmd: "node backend/tests/online-orders-ui-dashboard.test.mjs" },
   { name: "43. Non-Blocking Notifications & Popup Decommissioning (Phase 3)", cmd: "node --test backend/tests/non-blocking-notifications-phase3.test.mjs" },
-  { name: "44. Realtime Online Order Engine & Dynamic Dispatch (Phase 4)", cmd: "node --test backend/tests/realtime-online-orders-engine-phase4.test.mjs" }
+  { name: "44. Realtime Online Order Engine & Dynamic Dispatch (Phase 4)", cmd: "node --test backend/tests/realtime-online-orders-engine-phase4.test.mjs" },
+  { name: "45. Order Management Actions & POS Workstation Integration (Phase 5)", cmd: "node --test backend/tests/order-management-actions-phase5.test.mjs" }
 ];
 
 let allPassed = true;

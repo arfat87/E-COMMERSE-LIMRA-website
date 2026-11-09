@@ -1121,7 +1121,7 @@ export function canStaffPerformOnlineAction(action, userRole = null) {
   const role = normalizeStaffRole(userRole || currentAdminUser?.role || 'owner');
   if (role === 'owner' || role === 'admin' || role === 'manager') return true;
   if (role === 'cashier') {
-    return ['view', 'accept', 'reject', 'print_kot', 'mark_ready', 'open_billing'].includes(action);
+    return ['view', 'accept', 'reject', 'print_kot', 'mark_ready', 'open_billing', 'deliver', 'complete'].includes(action);
   }
   if (role === 'kitchen') {
     return ['view', 'print_kot', 'mark_ready'].includes(action);
@@ -5534,10 +5534,7 @@ function renderOnlineOrderCardHtml(order) {
   const elapsed = timeSince(order.created_at || new Date().toISOString());
   const orderNumStr = formatDailyOrderNumber(order);
 
-  const isPaid = order.payment_status === 'paid' || String(order.notes || '').includes('PAID');
-  const payBadge = isPaid
-    ? `<span class="adm-badge" style="background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;font-weight:700;">🟢 Paid</span>`
-    : `<span class="adm-badge" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-weight:700;">🟡 Unpaid</span>`;
+  const { badgeHtml: payBadge } = getOnlineOrderPaymentBadge(order);
 
   // Status Badge
   let statusBadgeColor = '#64748b';
@@ -5619,6 +5616,9 @@ function renderOnlineOrderCardHtml(order) {
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" style="color:#ef4444;border-color:#fca5a5;font-weight:600;" onclick="handleRejectOnlineOrder('${order.id}')" title="Reject / cancel order">
         ✕ Reject
       </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
+        🛒 POS
+      </button>
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')" title="View details drawer">
         👁️ Details
       </button>`;
@@ -5630,6 +5630,9 @@ function renderOnlineOrderCardHtml(order) {
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" title="Reprint Kitchen KOT">
         🖨️ KOT
       </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
+        🛒 POS
+      </button>
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
         👁️ Details
       </button>`;
@@ -5638,11 +5641,17 @@ function renderOnlineOrderCardHtml(order) {
       <button type="button" class="adm-btn adm-btn-sm" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;" onclick="handleCompleteOnlineOrder('${order.id}')" title="Mark order delivered or served">
         ✓ Mark Delivered
       </button>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
+        🛒 POS
+      </button>
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
         👁️ Details
       </button>`;
   } else {
     actionsHtml = `
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="View / Settle in POS billing">
+        🛒 POS
+      </button>
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
         👁️ Details
       </button>`;
@@ -5790,7 +5799,63 @@ export function renderOnlineOrdersPanel() {
 }
 window.renderOnlineOrdersPanel = renderOnlineOrdersPanel;
 
-// ── Action Handlers for Online Orders ──────────────────────────────────────────
+// ── Action Handlers & Helpers for Online Orders (Phase 5) ─────────────────────
+
+export const inFlightOnlineActionIds = new Set();
+window.inFlightOnlineActionIds = inFlightOnlineActionIds;
+
+export function getOnlineOrderPaymentBadge(order) {
+  const payMethod = String(order?.payment_method || '').toLowerCase().trim();
+  const notesStr = String(order?.notes || '').toLowerCase();
+  const isPaid = order?.payment_status === 'paid' || notesStr.includes('paid');
+
+  if (isPaid) {
+    if (payMethod.includes('razorpay') || notesStr.includes('razorpay')) {
+      return {
+        badgeHtml: `<span class="adm-badge" style="background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;font-weight:700;">🟢 Paid Online (Razorpay)</span>`,
+        type: 'paid_razorpay',
+        label: 'Paid Online (Razorpay)'
+      };
+    }
+    if (payMethod.includes('upi') || notesStr.includes('upi')) {
+      return {
+        badgeHtml: `<span class="adm-badge" style="background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;font-weight:700;">🟢 Paid (UPI)</span>`,
+        type: 'paid_upi',
+        label: 'Paid (UPI)'
+      };
+    }
+    return {
+      badgeHtml: `<span class="adm-badge" style="background:#ecfdf5;color:#059669;border:1px solid #a7f3d0;font-weight:700;">🟢 Paid (Cash/Verified)</span>`,
+      type: 'paid_verified',
+      label: 'Paid (Cash/Verified)'
+    };
+  }
+
+  // Unpaid cases
+  if (payMethod === 'cod' || notesStr.includes('cod') || notesStr.includes('cash on delivery')) {
+    return {
+      badgeHtml: `<span class="adm-badge" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-weight:700;">🟡 Cash on Delivery</span>`,
+      type: 'cod',
+      label: 'Cash on Delivery'
+    };
+  }
+
+  const src = getOrderSource(order);
+  if (src === ORDER_SOURCES.WEBSITE_DELIVERY && (payMethod === 'cash' || !payMethod)) {
+    return {
+      badgeHtml: `<span class="adm-badge" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-weight:700;">🟡 Cash on Delivery</span>`,
+      type: 'cod',
+      label: 'Cash on Delivery'
+    };
+  }
+
+  return {
+    badgeHtml: `<span class="adm-badge" style="background:#fffbeb;color:#b45309;border:1px solid #fde68a;font-weight:700;">🟡 Unpaid</span>`,
+    type: 'unpaid',
+    label: 'Unpaid'
+  };
+}
+window.getOnlineOrderPaymentBadge = getOnlineOrderPaymentBadge;
 
 export async function handleAcceptOnlineOrder(orderId) {
   if (!canStaffPerformOnlineAction('accept')) {
@@ -5802,6 +5867,16 @@ export async function handleAcceptOnlineOrder(orderId) {
     showAdminToast('Order not found.', 'error');
     return;
   }
+  if (order.status !== 'pending') {
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} has already been ${order.status}.`, 'info');
+    return;
+  }
+
+  if (inFlightOnlineActionIds.has(String(orderId))) {
+    console.warn(`[Online Orders] Action already in flight for order ${orderId}. Debouncing.`);
+    return;
+  }
+  inFlightOnlineActionIds.add(String(orderId));
 
   try {
     await updateOrderStatus(order.id, 'preparing');
@@ -5814,8 +5889,11 @@ export async function handleAcceptOnlineOrder(orderId) {
       if (dbItems) items = dbItems;
     }
 
+    const roundInfo = getTableRoundInfo(order, orders);
+    const roundNumber = roundInfo.roundNumber || 1;
+
     try {
-      await printKOT(order, items);
+      await printKOT(order, items, { isReprint: false, roundNumber });
       showAdminToast(`Order #${formatDailyOrderNumber(order)} accepted! KOT sent to kitchen. 🍳`, 'success');
     } catch (printErr) {
       console.warn('[Online Orders] KOT print error:', printErr);
@@ -5825,7 +5903,10 @@ export async function handleAcceptOnlineOrder(orderId) {
     await markOrderNotificationsRead(order.id);
     renderAll();
   } catch (err) {
+    console.error('[Online Orders] Failed to accept order:', err);
     showAdminToast('Failed to accept order: ' + err.message, 'error');
+  } finally {
+    inFlightOnlineActionIds.delete(String(orderId));
   }
 }
 window.handleAcceptOnlineOrder = handleAcceptOnlineOrder;
@@ -5841,22 +5922,60 @@ export async function handleRejectOnlineOrder(orderId) {
     return;
   }
 
-  const reason = prompt(`Enter cancellation reason for Order #${formatDailyOrderNumber(order)}:`, 'Item unavailable');
+  // Guard against rejecting already delivered, completed, paid or cancelled orders
+  if (order.status === 'delivered' || order.status === 'completed' || isOrderPaidOrClosed(order)) {
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} is already completed/closed and cannot be rejected.`, 'error');
+    return;
+  }
+  if (order.status === 'cancelled') {
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} is already cancelled.`, 'info');
+    return;
+  }
+
+  const orderNumStr = formatDailyOrderNumber(order);
+  const confirmed = confirm(`Are you sure you want to reject and cancel Order #${orderNumStr}?`);
+  if (!confirmed) return;
+
+  const reason = prompt(`Enter cancellation reason for Order #${orderNumStr}:`, 'Item unavailable');
   if (reason === null) return; // User cancelled prompt
 
+  const cleanReason = String(reason || 'Item unavailable').trim() || 'Item unavailable';
+
+  if (inFlightOnlineActionIds.has(String(orderId))) {
+    console.warn(`[Online Orders] Action already in flight for order ${orderId}. Debouncing.`);
+    return;
+  }
+  inFlightOnlineActionIds.add(String(orderId));
+
   try {
+    const existingNotes = String(order.notes || '').trim();
+    const updatedNotes = existingNotes
+      ? `${existingNotes} [CANCEL_REASON: ${cleanReason}]`
+      : `[CANCEL_REASON: ${cleanReason}]`;
+    order.notes = updatedNotes;
+
     await cancelOrderRecord(order);
     order.status = 'cancelled';
     order.ticket_status = 'CANCELLED';
-    if (order.notes) {
-      order.notes = `${order.notes} [CANCEL_REASON: ${reason}]`.trim();
-    } else {
-      order.notes = `[CANCEL_REASON: ${reason}]`;
+
+    // Persist notes with cancellation reason
+    try {
+      await insforge.database
+        .from('orders')
+        .update({ notes: updatedNotes, updated_at: new Date().toISOString() })
+        .eq('id', order.id);
+    } catch (noteErr) {
+      console.warn('[Online Orders] Could not persist cancel reason in notes:', noteErr);
     }
-    showAdminToast(`Order #${formatDailyOrderNumber(order)} rejected / cancelled.`, 'info');
+
+    await markOrderNotificationsRead(order.id);
+    showAdminToast(`Order #${orderNumStr} rejected and cancelled.`, 'info');
     renderAll();
   } catch (err) {
+    console.error('[Online Orders] Failed to cancel order:', err);
     showAdminToast('Failed to cancel order: ' + err.message, 'error');
+  } finally {
+    inFlightOnlineActionIds.delete(String(orderId));
   }
 }
 window.handleRejectOnlineOrder = handleRejectOnlineOrder;
@@ -5872,50 +5991,144 @@ export async function handleMarkOnlineOrderReady(orderId) {
     return;
   }
 
+  if (order.status === 'ready') {
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} is already marked Ready.`, 'info');
+    return;
+  }
+  if (order.status === 'delivered' || order.status === 'completed') {
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} is already delivered/completed.`, 'warning');
+    return;
+  }
+  if (order.status === 'cancelled') {
+    showAdminToast(`Cannot mark cancelled Order #${formatDailyOrderNumber(order)} as ready.`, 'error');
+    return;
+  }
+  if (!['pending', 'confirmed', 'preparing'].includes(order.status)) {
+    showAdminToast(`Invalid status transition from "${order.status}" to ready.`, 'error');
+    return;
+  }
+
+  if (inFlightOnlineActionIds.has(String(orderId))) {
+    console.warn(`[Online Orders] Action already in flight for order ${orderId}. Debouncing.`);
+    return;
+  }
+  inFlightOnlineActionIds.add(String(orderId));
+
   try {
     await updateOrderStatus(order.id, 'ready');
     order.status = 'ready';
     showAdminToast(`Order #${formatDailyOrderNumber(order)} marked Ready for Dispatch! 🔔`, 'success');
     renderAll();
   } catch (err) {
+    console.error('[Online Orders] Failed to mark ready:', err);
     showAdminToast('Failed to mark ready: ' + err.message, 'error');
+  } finally {
+    inFlightOnlineActionIds.delete(String(orderId));
   }
 }
 window.handleMarkOnlineOrderReady = handleMarkOnlineOrderReady;
 
 export async function handleCompleteOnlineOrder(orderId) {
+  if (!canStaffPerformOnlineAction('deliver')) {
+    showAdminToast('Permission Denied: Your staff role is not authorized to mark orders delivered.', 'error');
+    return;
+  }
   const order = (orders || []).find(o => String(o.id) === String(orderId));
   if (!order) {
     showAdminToast('Order not found.', 'error');
     return;
   }
+  if (order.status === 'delivered' || order.status === 'completed') {
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} is already delivered/completed.`, 'info');
+    return;
+  }
+  if (order.status === 'cancelled') {
+    showAdminToast('Cannot complete a cancelled order.', 'error');
+    return;
+  }
+
+  if (inFlightOnlineActionIds.has(String(orderId))) {
+    console.warn(`[Online Orders] Action already in flight for order ${orderId}. Debouncing.`);
+    return;
+  }
+  inFlightOnlineActionIds.add(String(orderId));
 
   try {
     await updateOrderStatus(order.id, 'delivered');
     order.status = 'delivered';
+    order.ticket_status = 'CLOSED';
     showAdminToast(`Order #${formatDailyOrderNumber(order)} completed / delivered! ✅`, 'success');
     renderAll();
   } catch (err) {
+    console.error('[Online Orders] Failed to complete order:', err);
     showAdminToast('Failed to complete order: ' + err.message, 'error');
+  } finally {
+    inFlightOnlineActionIds.delete(String(orderId));
   }
 }
 window.handleCompleteOnlineOrder = handleCompleteOnlineOrder;
 
 export async function handleReprintOnlineKOT(orderId) {
+  if (!canStaffPerformOnlineAction('print_kot')) {
+    showAdminToast('Permission Denied: Your staff role is not authorized to print KOT.', 'error');
+    return;
+  }
   const order = (orders || []).find(o => String(o.id) === String(orderId));
   if (!order) {
     showAdminToast('Order not found.', 'error');
     return;
   }
-  const items = getItemsForOrder(order.id);
+  const actionKey = `kot:${orderId}`;
+  if (inFlightOnlineActionIds.has(actionKey)) {
+    console.warn(`[Online Orders] KOT reprint already in flight for order ${orderId}. Debouncing.`);
+    return;
+  }
+  inFlightOnlineActionIds.add(actionKey);
+
   try {
-    await printKOT(order, items);
+    const items = getItemsForOrder(order.id);
+    const roundInfo = getTableRoundInfo(order, orders);
+    const roundNumber = roundInfo.roundNumber || 1;
+    await printKOT(order, items, { isReprint: true, roundNumber });
     showAdminToast(`Reprinted KOT for Order #${formatDailyOrderNumber(order)} 🖨️`, 'success');
   } catch (err) {
+    console.error('[Online Orders] Failed to reprint KOT:', err);
     showAdminToast('Failed to reprint KOT: ' + err.message, 'error');
+  } finally {
+    inFlightOnlineActionIds.delete(actionKey);
   }
 }
 window.handleReprintOnlineKOT = handleReprintOnlineKOT;
+
+export async function handleOpenOnlineOrderInPos(orderId) {
+  if (!canStaffPerformOnlineAction('open_billing')) {
+    showAdminToast('Permission Denied: Your staff role is not authorized to edit billing.', 'error');
+    return;
+  }
+  const order = (orders || []).find(o => String(o.id) === String(orderId));
+  if (!order) {
+    showAdminToast('Order not found.', 'error');
+    return;
+  }
+
+  const actionKey = `pos:${orderId}`;
+  if (inFlightOnlineActionIds.has(actionKey)) {
+    console.warn(`[Online Orders] Open in POS already in flight for order ${orderId}. Debouncing.`);
+    return;
+  }
+  inFlightOnlineActionIds.add(actionKey);
+
+  try {
+    loadOrderIntoPos(order);
+    showAdminToast(`Order #${formatDailyOrderNumber(order)} loaded into POS workstation. 🛒`, 'info');
+  } catch (err) {
+    console.error('[Online Orders] Failed to open in POS:', err);
+    showAdminToast('Failed to load order into POS: ' + err.message, 'error');
+  } finally {
+    setTimeout(() => inFlightOnlineActionIds.delete(actionKey), 500);
+  }
+}
+window.handleOpenOnlineOrderInPos = handleOpenOnlineOrderInPos;
 
 export function initOnlineOrdersModule() {
   // Source channel filter pills
