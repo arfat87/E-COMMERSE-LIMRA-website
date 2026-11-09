@@ -87,7 +87,8 @@ const TEST_STEPS = [
   { name: "43. Non-Blocking Notifications & Popup Decommissioning (Phase 3)", cmd: "node --test backend/tests/non-blocking-notifications-phase3.test.mjs" },
   { name: "44. Realtime Online Order Engine & Dynamic Dispatch (Phase 4)", cmd: "node --test backend/tests/realtime-online-orders-engine-phase4.test.mjs" },
   { name: "45. Order Management Actions & POS Workstation Integration (Phase 5)", cmd: "node --test backend/tests/order-management-actions-phase5.test.mjs" },
-  { name: "46. Order Detail Drawer & Advanced Management (Phase 6)", cmd: "node --test backend/tests/order-detail-drawer-phase6.test.mjs" }
+  { name: "46. Order Detail Drawer & Advanced Management (Phase 6)", cmd: "node --test backend/tests/order-detail-drawer-phase6.test.mjs" },
+  { name: "47. Online Orders Security, Permissions & Offline Safety (Phase 7)", cmd: "node --test backend/tests/online-orders-security-phase7.test.mjs" }
 ];
 
 let allPassed = true;

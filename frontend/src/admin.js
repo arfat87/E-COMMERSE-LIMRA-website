@@ -1136,13 +1136,14 @@ window.canStaffPerformOnlineAction = canStaffPerformOnlineAction;
 function normalizeStaffRole(role) {
   if (!role) return 'cashier';
   const r = String(role).toLowerCase().trim();
+  if (r === 'anonymous' || r === 'customer' || r === 'guest' || r === 'public') return 'anonymous';
   if (r.includes('owner')) return 'owner';
   if (r.includes('manager')) return 'manager';
   if (r.includes('chef') || r.includes('kitchen') || r.includes('cook')) return 'kitchen';
   if (r.includes('waiter') || r.includes('captain') || r.includes('service')) return 'waiter';
   if (r.includes('cashier') || r.includes('billing')) return 'cashier';
   if (r.includes('admin')) return 'admin';
-  return 'cashier';
+  return 'anonymous';
 }
 
 function hasStaffPermission(workspaceOrAction, userRole = null) {
@@ -5618,52 +5619,78 @@ function renderOnlineOrderCardHtml(order) {
     }).join('');
   }
 
+  // RBAC checks for action buttons
+  const canAccept = canStaffPerformOnlineAction('accept');
+  const canReject = canStaffPerformOnlineAction('reject');
+  const canMarkReady = canStaffPerformOnlineAction('mark_ready');
+  const canPrintKot = canStaffPerformOnlineAction('print_kot');
+  const canOpenBilling = canStaffPerformOnlineAction('open_billing');
+  const canDeliver = canStaffPerformOnlineAction('deliver');
+
   // Action Buttons
   let actionsHtml = '';
   if (order.status === 'pending') {
     actionsHtml = `
-      <button type="button" class="adm-btn adm-btn-primary adm-btn-sm" style="background:#059669;border-color:#059669;font-weight:700;" onclick="handleAcceptOnlineOrder('${order.id}')" title="Accept order and print KOT">
-        ✓ Accept &amp; KOT
-      </button>
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" style="color:#ef4444;border-color:#fca5a5;font-weight:600;" onclick="handleRejectOnlineOrder('${order.id}')" title="Reject / cancel order">
-        ✕ Reject
-      </button>
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
-        🛒 POS
-      </button>
+      ${canAccept ? `
+        <button type="button" class="adm-btn adm-btn-primary adm-btn-sm" style="background:#059669;border-color:#059669;font-weight:700;" onclick="handleAcceptOnlineOrder('${order.id}')" title="Accept order and print KOT">
+          ✓ Accept &amp; KOT
+        </button>
+      ` : ''}
+      ${canReject ? `
+        <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" style="color:#ef4444;border-color:#fca5a5;font-weight:600;" onclick="handleRejectOnlineOrder('${order.id}')" title="Reject / cancel order">
+          ✕ Reject
+        </button>
+      ` : ''}
+      ${canOpenBilling ? `
+        <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
+          🛒 POS
+        </button>
+      ` : ''}
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')" title="View details drawer">
         👁️ Details
       </button>`;
   } else if (order.status === 'confirmed' || order.status === 'preparing') {
     actionsHtml = `
-      <button type="button" class="adm-btn adm-btn-sm" style="background:#0891b2;color:#fff;border-color:#0891b2;font-weight:700;" onclick="handleMarkOnlineOrderReady('${order.id}')" title="Mark food ready">
-        🔔 Mark Ready
-      </button>
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" title="Reprint Kitchen KOT">
-        🖨️ KOT
-      </button>
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
-        🛒 POS
-      </button>
+      ${canMarkReady ? `
+        <button type="button" class="adm-btn adm-btn-sm" style="background:#0891b2;color:#fff;border-color:#0891b2;font-weight:700;" onclick="handleMarkOnlineOrderReady('${order.id}')" title="Mark food ready">
+          🔔 Mark Ready
+        </button>
+      ` : ''}
+      ${canPrintKot ? `
+        <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" title="Reprint Kitchen KOT">
+          🖨️ KOT
+        </button>
+      ` : ''}
+      ${canOpenBilling ? `
+        <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
+          🛒 POS
+        </button>
+      ` : ''}
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
         👁️ Details
       </button>`;
   } else if (order.status === 'ready') {
     actionsHtml = `
-      <button type="button" class="adm-btn adm-btn-sm" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;" onclick="handleCompleteOnlineOrder('${order.id}')" title="Mark order delivered or served">
-        ✓ Mark Delivered
-      </button>
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
-        🛒 POS
-      </button>
+      ${canDeliver ? `
+        <button type="button" class="adm-btn adm-btn-sm" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;" onclick="handleCompleteOnlineOrder('${order.id}')" title="Mark order delivered or served">
+          ✓ Mark Delivered
+        </button>
+      ` : ''}
+      ${canOpenBilling ? `
+        <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="Open and edit in POS billing">
+          🛒 POS
+        </button>
+      ` : ''}
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
         👁️ Details
       </button>`;
   } else {
     actionsHtml = `
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="View / Settle in POS billing">
-        🛒 POS
-      </button>
+      ${canOpenBilling ? `
+        <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleOpenOnlineOrderInPos('${order.id}')" title="View / Settle in POS billing">
+          🛒 POS
+        </button>
+      ` : ''}
       <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openOrderDetailDrawer('${order.id}')">
         👁️ Details
       </button>`;
@@ -6913,32 +6940,49 @@ async function renderOrderDetail(orderId) {
         <div class="adm-card">
           <h3 class="adm-card-title">Order Actions</h3>
           <div class="adm-action-row" style="flex-wrap:wrap;gap:.45rem;">
-            <!-- 🛒 1-Click Load into POS Billing Workstation -->
-            <button type="button" class="adm-btn adm-btn-primary adm-btn-sm btn-detail-create-pos-bill" onclick="handleOpenOnlineOrderInPos('${order.id}')" style="background:#6366f1;border-color:#6366f1;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Open and edit in POS billing workstation">
-              <span>🛒</span> Load into POS Billing
-            </button>
-            <!-- 🖨️ Reprint KOT -->
-            <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" style="background:#fff3e0;border-color:#f59e0b;color:#b45309;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Reprint Kitchen KOT">
-              <span>🖨️</span> Reprint KOT
-            </button>
-            ${order.status === 'pending' ? `
-              <button type="button" class="adm-btn adm-btn-sm accept-order" onclick="handleAcceptOnlineOrder('${order.id}')" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;">
-                ✓ Accept &amp; KOT
-              </button>
-              <button type="button" class="adm-btn adm-btn-outline adm-btn-sm reject-order" onclick="handleRejectOnlineOrder('${order.id}')" style="color:#ef4444;border-color:#fca5a5;font-weight:600;">
-                ✕ Reject
-              </button>
-            ` : ''}
-            ${order.status === 'confirmed' || order.status === 'preparing' ? `
-              <button type="button" class="adm-btn adm-btn-sm ready-order" onclick="handleMarkOnlineOrderReady('${order.id}')" style="background:#0891b2;color:#fff;border-color:#0891b2;font-weight:700;">
-                🔔 Mark Ready
-              </button>
-            ` : ''}
-            ${order.status === 'ready' ? `
-              <button type="button" class="adm-btn adm-btn-sm deliver-order" onclick="handleCompleteOnlineOrder('${order.id}')" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;">
-                ✓ Mark Delivered
-              </button>
-            ` : ''}
+            ${(() => {
+              const canAccept = canStaffPerformOnlineAction('accept');
+              const canReject = canStaffPerformOnlineAction('reject');
+              const canMarkReady = canStaffPerformOnlineAction('mark_ready');
+              const canPrintKot = canStaffPerformOnlineAction('print_kot');
+              const canOpenBilling = canStaffPerformOnlineAction('open_billing');
+              const canDeliver = canStaffPerformOnlineAction('deliver');
+
+              return `
+                ${canOpenBilling ? `
+                  <!-- 🛒 1-Click Load into POS Billing Workstation -->
+                  <button type="button" class="adm-btn adm-btn-primary adm-btn-sm btn-detail-create-pos-bill" onclick="handleOpenOnlineOrderInPos('${order.id}')" style="background:#6366f1;border-color:#6366f1;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Open and edit in POS billing workstation">
+                    <span>🛒</span> Load into POS Billing
+                  </button>
+                ` : ''}
+                ${canPrintKot ? `
+                  <!-- 🖨️ Reprint KOT -->
+                  <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" style="background:#fff3e0;border-color:#f59e0b;color:#b45309;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Reprint Kitchen KOT">
+                    <span>🖨️</span> Reprint KOT
+                  </button>
+                ` : ''}
+                ${order.status === 'pending' && canAccept ? `
+                  <button type="button" class="adm-btn adm-btn-sm accept-order" onclick="handleAcceptOnlineOrder('${order.id}')" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;">
+                    ✓ Accept &amp; KOT
+                  </button>
+                ` : ''}
+                ${order.status === 'pending' && canReject ? `
+                  <button type="button" class="adm-btn adm-btn-outline adm-btn-sm reject-order" onclick="handleRejectOnlineOrder('${order.id}')" style="color:#ef4444;border-color:#fca5a5;font-weight:600;">
+                    ✕ Reject
+                  </button>
+                ` : ''}
+                ${(order.status === 'confirmed' || order.status === 'preparing') && canMarkReady ? `
+                  <button type="button" class="adm-btn adm-btn-sm ready-order" onclick="handleMarkOnlineOrderReady('${order.id}')" style="background:#0891b2;color:#fff;border-color:#0891b2;font-weight:700;">
+                    🔔 Mark Ready
+                  </button>
+                ` : ''}
+                ${order.status === 'ready' && canDeliver ? `
+                  <button type="button" class="adm-btn adm-btn-sm deliver-order" onclick="handleCompleteOnlineOrder('${order.id}')" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;">
+                    ✓ Mark Delivered
+                  </button>
+                ` : ''}
+              `;
+            })()}
             <!-- ✏️ Edit Closed / Settled Order -->
             ${(order.status === 'delivered' || order.status === 'completed' || order.status === 'closed' || order.status === 'cancelled' || order.payment_status === 'paid') ? `
               <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openClosedOrderEditModal('${order.id}')" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Edit and correct dishes or bill for this closed order">
