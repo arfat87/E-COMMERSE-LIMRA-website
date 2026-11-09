@@ -81,7 +81,8 @@ const TEST_STEPS = [
   { name: "37. POS Hold → Close + Bill Dual Visibility & Payment Lifecycle Repair", cmd: "node --test backend/tests/hold-bill-close-lifecycle.test.mjs" },
   { name: "38. Phase 3 Close & Settle Historical Orders Repair", cmd: "node --test backend/tests/close-orders-repair-phase3.test.mjs" },
   { name: "39. Phase 4 Offline Sync Failed Queue Recovery & Reconciliation", cmd: "node --test backend/tests/offline-sync-recovery-phase4.test.mjs" },
-  { name: "40. Targeted Auto-Redirect Removal & Navigation State Preservation", cmd: "node --test backend/tests/workflow-navigation-state.test.mjs" }
+  { name: "40. Targeted Auto-Redirect Removal & Navigation State Preservation", cmd: "node --test backend/tests/workflow-navigation-state.test.mjs" },
+  { name: "41. Online Order Source Classification & Lifecycle Foundation", cmd: "node backend/tests/online-order-source-classification.test.mjs" }
 ];
 
 let allPassed = true;

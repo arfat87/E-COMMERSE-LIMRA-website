@@ -1,0 +1,7 @@
+/**
+ * LIMRA RESTAURANT POS & ONLINE ORDER MODULE
+ * CANONICAL ORDER SOURCE IDENTIFICATION & LIFECYCLE ENGINE (BACKEND RE-EXPORT)
+ */
+
+export * from '../../frontend/src/lib/order-source.js';
+

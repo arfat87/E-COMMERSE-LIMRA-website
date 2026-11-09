@@ -228,6 +228,9 @@ export async function saveOrder({
 
   const isOnlinePayment = paymentMethod === "online" || (paymentStatus === "paid" && txnRef);
 
+  const sourceTag = "[SOURCE: website]";
+  const taggedNotes = notes ? (notes.includes("[SOURCE:") ? notes : `${sourceTag} ${notes}`.trim()) : sourceTag;
+
   // If client is currently offline
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     if (isOnlinePayment) {
@@ -237,7 +240,7 @@ export async function saveOrder({
       customerName,
       customerPhone,
       items,
-      notes,
+      notes: taggedNotes,
       latitude,
       longitude,
       landmark,
@@ -272,7 +275,7 @@ export async function saveOrder({
     const result = await supabase.rpc("place_order", {
       p_customer_name: (customerName || "Customer").trim(),
       p_customer_phone: (customerPhone || "").trim(),
-      p_notes: notes ? notes.trim() : "",
+      p_notes: taggedNotes,
       p_items: p_items,
       p_latitude: latitude,
       p_longitude: longitude,
@@ -311,7 +314,7 @@ export async function saveOrder({
         customerName,
         customerPhone,
         items: p_items,
-        notes,
+        notes: taggedNotes,
         latitude,
         longitude,
         landmark,
@@ -374,6 +377,9 @@ export async function saveTableRound({
 
   const cleanKey = idempotencyKey ? String(idempotencyKey).trim() : null;
 
+  const sourceTag = "[SOURCE: table_qr]";
+  const taggedNotes = notes ? (notes.includes("[SOURCE:") ? notes : `${sourceTag} ${notes}`.trim()) : sourceTag;
+
   // If client is currently offline
   if (typeof navigator !== "undefined" && !navigator.onLine) {
     return offlineSync.enqueueTableRound({
@@ -382,7 +388,7 @@ export async function saveTableRound({
       customerPhone: (customerPhone || "").trim(),
       tableZone,
       roundNumber: Number(roundNumber) || 1,
-      notes: notes ? notes.trim() : "",
+      notes: taggedNotes,
       items,
       idempotencyKey: cleanKey
     });
@@ -406,7 +412,7 @@ export async function saveTableRound({
       p_customer_phone: (customerPhone || "").trim(),
       p_table_zone: tableZone,
       p_round_number: Number(roundNumber) || 1,
-      p_notes: notes ? notes.trim() : "",
+      p_notes: taggedNotes,
       p_items: p_items,
       p_idempotency_key: cleanKey
     });
@@ -428,7 +434,7 @@ export async function saveTableRound({
           p_customer_phone: (customerPhone || "").trim(),
           p_table_zone: tableZone,
           p_round_number: Number(roundNumber) || 1,
-          p_notes: notes ? notes.trim() : "",
+          p_notes: taggedNotes,
           p_items: p_items,
           p_idempotency_key: cleanKey
         }

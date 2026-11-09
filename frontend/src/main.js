@@ -3669,6 +3669,7 @@ document.addEventListener('DOMContentLoaded', () => {
           landmark: landmark,
           deliveryNotes: deliveryNotes,
           locationVerified: locationVerified,
+          orderType: isDelivery ? 'delivery' : 'pickup',
           paymentMethod: finalPaymentMethod,
           paymentStatus: finalPaymentStatus,
           txnRef: utrVal

@@ -44,6 +44,34 @@ import * as posDomainSettingsStaff from './pos/settings-staff.js';
 import * as posDomainWorkstation from './pos/workstation.js';
 import * as posDomainTablesBilling from './pos/tables-billing.js';
 import * as posUtils from './pos/pos-utils.js';
+import {
+  getOrderSource,
+  isExternalOrder,
+  getTableRoundInfo,
+  getOrderDisplayGroup,
+  ORDER_SOURCES,
+  SOURCE_LABELS,
+  SOURCE_BADGES,
+  ORDER_STATUSES as CANONICAL_ORDER_STATUSES,
+  TICKET_STATUSES,
+  PAYMENT_STATUSES,
+  VALID_ORDER_STATUS_TRANSITIONS,
+  canTransitionOrderStatus
+} from './lib/order-source.js';
+
+// Expose order source & lifecycle helpers globally
+window.getOrderSource = getOrderSource;
+window.isExternalOrder = isExternalOrder;
+window.getTableRoundInfo = getTableRoundInfo;
+window.getOrderDisplayGroup = getOrderDisplayGroup;
+window.ORDER_SOURCES = ORDER_SOURCES;
+window.SOURCE_LABELS = SOURCE_LABELS;
+window.SOURCE_BADGES = SOURCE_BADGES;
+window.CANONICAL_ORDER_STATUSES = CANONICAL_ORDER_STATUSES;
+window.TICKET_STATUSES = TICKET_STATUSES;
+window.PAYMENT_STATUSES = PAYMENT_STATUSES;
+window.VALID_ORDER_STATUS_TRANSITIONS = VALID_ORDER_STATUS_TRANSITIONS;
+window.canTransitionOrderStatus = canTransitionOrderStatus;
 
 // Category aliases to support group categories, legacy keys, and multi-category filters in Admin
 export const categoryAliases = {
@@ -516,6 +544,7 @@ function parseNotesMetadata(notes, order = null) {
   result.paymentMode = result.payment || (order ? (order.payment_method || order.payment_mode) : '') || 'cash';
   
   let cleanNote = notes
+    .replace(/\[SOURCE:[^\]]+\]/gi, '')
     .replace(/\[EMAIL:[^\]]+\]/gi, '')
     .replace(/\[ROUND:[^\]]+\]/gi, '')
     .replace(/\[PARENT_ORDER_ID:[^\]]+\]/gi, '')
@@ -540,6 +569,7 @@ function parseNotesMetadata(notes, order = null) {
     .trim();
     
   result.customNote = cleanNote;
+  result.source = getOrderSource(order || { notes, order_type: result.type, table_number: result.tableNumber }, { cashierCreatedOrderIds });
 
   if (order) {
     if (order.discount_pct !== undefined && order.discount_pct !== null && Number(order.discount_pct) > 0) {
@@ -19560,10 +19590,10 @@ async function buildOrderFromPos(action) {
   const notes = $('pos-notes')?.value?.trim() || '';
   const t = getPosCartTotals();
 
-  let notesStr = '';
-  if (posOrderType === 'table') notesStr = `[TABLE: ${tableNum}]`;
-  else if (posOrderType === 'delivery') notesStr = `[DELIVERY] Place: ${selectedPlaceName || 'N/A'} | Address: ${fullDeliveryAddress} | Delivery charge: ₹${t.deliveryFee.toFixed(2)} [DELIVERY_FEE: ${t.deliveryFee}]`;
-  else notesStr = '[SELF PICKUP]';
+  let notesStr = '[SOURCE: pos]';
+  if (posOrderType === 'table') notesStr += ` [TABLE: ${tableNum}]`;
+  else if (posOrderType === 'delivery') notesStr += ` [DELIVERY] Place: ${selectedPlaceName || 'N/A'} | Address: ${fullDeliveryAddress} | Delivery charge: ₹${t.deliveryFee.toFixed(2)} [DELIVERY_FEE: ${t.deliveryFee}]`;
+  else notesStr += ' [SELF PICKUP]';
 
   if (action === 'bill') {
     notesStr += ` [FINAL_BILL] [BILLED_UNPAID]`;
