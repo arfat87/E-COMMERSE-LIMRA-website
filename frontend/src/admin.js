@@ -5413,10 +5413,12 @@ async function loadAndRenderPaymentHistory(orderId) {
 // ONLINE ORDERS MODULE CONTROLLER (Website & Table QR Orders)
 // ═════════════════════════════════════════════════════════════════
 
-let onlineSourceFilter = 'all'; // 'all' | 'website' | 'table_qr'
-let onlineStatusFilter = 'all'; // 'all' | 'pending' | 'preparing' | 'ready' | 'completed' | 'cancelled'
-let onlineSearchQuery = '';
-let isOnlineSoundMuted = false;
+export let onlineSourceFilter = 'all'; // 'all' | 'website' | 'table_qr'
+export let onlineStatusFilter = 'all'; // 'all' | 'pending' | 'preparing' | 'ready' | 'completed' | 'cancelled'
+export let onlineDateFilter = 'all'; // 'all' | 'today' | 'yesterday'
+export let onlineSearchQuery = '';
+export let isOnlineSoundMuted = false;
+window.onlineDateFilter = onlineDateFilter;
 
 try {
   isOnlineSoundMuted = localStorage.getItem('limra_online_sound_muted') === 'true';
@@ -5426,6 +5428,7 @@ export function getOnlineOrdersFilterState() {
   return {
     source: onlineSourceFilter,
     status: onlineStatusFilter,
+    date: onlineDateFilter,
     search: onlineSearchQuery,
     isSoundMuted: isOnlineSoundMuted
   };
@@ -5449,6 +5452,15 @@ export function setOnlineStatusFilter(status) {
   renderOnlineOrdersPanel();
 }
 window.setOnlineStatusFilter = setOnlineStatusFilter;
+
+export function setOnlineDateFilter(filter) {
+  onlineDateFilter = filter || 'all';
+  document.querySelectorAll('#online-date-filter-pills .adm-filter-pill').forEach(btn => {
+    btn.classList.toggle('active', btn.getAttribute('data-date') === onlineDateFilter);
+  });
+  renderOnlineOrdersPanel();
+}
+window.setOnlineDateFilter = setOnlineDateFilter;
 
 export function setOnlineSearchQuery(query) {
   onlineSearchQuery = String(query || '').toLowerCase().trim();
@@ -5743,6 +5755,17 @@ export function renderOnlineOrdersPanel() {
     list = list.filter(o => o.status === 'delivered' || o.status === 'completed');
   } else if (onlineStatusFilter === 'cancelled') {
     list = list.filter(o => o.status === 'cancelled');
+  }
+
+  // 3b. Date Range Filter
+  if (onlineDateFilter === 'today') {
+    const todayStr = new Date().toDateString();
+    list = list.filter(o => o.created_at && new Date(o.created_at).toDateString() === todayStr);
+  } else if (onlineDateFilter === 'yesterday') {
+    const yest = new Date();
+    yest.setDate(yest.getDate() - 1);
+    const yestStr = yest.toDateString();
+    list = list.filter(o => o.created_at && new Date(o.created_at).toDateString() === yestStr);
   }
 
   // 4. Search Filter
@@ -6086,6 +6109,7 @@ export async function handleReprintOnlineKOT(orderId) {
   inFlightOnlineActionIds.add(actionKey);
 
   try {
+    await ensureOrderItemsLoaded([order.id]);
     const items = getItemsForOrder(order.id);
     const roundInfo = getTableRoundInfo(order, orders);
     const roundNumber = roundInfo.roundNumber || 1;
@@ -6145,6 +6169,13 @@ export function initOnlineOrdersModule() {
     });
   });
 
+  // Date filter pills
+  document.querySelectorAll('#online-date-filter-pills .adm-filter-pill').forEach(btn => {
+    btn.addEventListener('click', () => {
+      setOnlineDateFilter(btn.getAttribute('data-date'));
+    });
+  });
+
   // Realtime search input
   const searchInput = $('online-orders-search');
   if (searchInput) {
@@ -6166,6 +6197,18 @@ export function initOnlineOrdersModule() {
   const soundBtn = $('online-sound-toggle-btn');
   if (soundBtn) {
     soundBtn.addEventListener('click', toggleOnlineOrdersSound);
+  }
+
+  // Delegated click on order card to open detail drawer
+  const grid = $('online-orders-grid');
+  if (grid) {
+    grid.addEventListener('click', (e) => {
+      if (e.target.closest('button, a, input, select, textarea')) return;
+      const card = e.target.closest('.online-order-card');
+      if (card && card.dataset.orderId) {
+        openOrderDetailDrawer(card.dataset.orderId);
+      }
+    });
   }
 
   // Refresh button
@@ -6502,11 +6545,20 @@ async function renderOrderDetail(orderId) {
   }
 
   selectedOrderId = order.id;
-  const roundInfo = getOrderRoundInfo(order);
-  const roundText = roundInfo.isTable && roundInfo.roundNumber ? ` (Round ${roundInfo.roundNumber})` : '';
+  const roundInfo = getTableRoundInfo(order, orders);
+  const src = getOrderSource(order);
+  const badgeMeta = SOURCE_BADGES[src] || SOURCE_BADGES.unknown;
+  const payBadgeObj = getOnlineOrderPaymentBadge(order);
+
+  const parsedMeta = parseNotesMetadata(order.notes, order);
+  const isTable = src === ORDER_SOURCES.TABLE_QR || parsedMeta.type === 'table' || order.order_type === 'table';
+  const isDelivery = src === ORDER_SOURCES.WEBSITE_DELIVERY || parsedMeta.type === 'delivery' || order.order_type === 'delivery';
+  const isPickup = src === ORDER_SOURCES.WEBSITE_PICKUP || parsedMeta.type === 'pickup' || order.order_type === 'pickup';
+
+  const roundText = (isTable && roundInfo.roundNumber) ? ` (Round ${roundInfo.roundNumber})` : '';
   $('order-detail-title').textContent = `Order #${formatDailyOrderNumber(order)}${roundText}`;
-  $('order-detail-sub').textContent = `Placed ${fmtDate(order.created_at)}`;
-  const isTable = order.order_type === 'table' || (order.notes && order.notes.includes('[TABLE:'));
+  $('order-detail-sub').textContent = `${badgeMeta.icon} ${badgeMeta.label} · Placed ${fmtDate(order.created_at)} (${timeSince(order.created_at)})`;
+
   const DINEIN_STATUS_LABEL = {
     hold: '⏸️ On Hold',
     pending: 'Pending',
@@ -6537,18 +6589,25 @@ async function renderOrderDetail(orderId) {
 
   const itemsHtml = items.length === 0
     ? '<tr><td colspan="4" class="adm-empty">No line items recorded for this order</td></tr>'
-    : items.map(i => `
-        <tr style="cursor:default">
-          <td>${escapeHtml(i.item_name)}${i.menu_item_id ? `<br><span class="adm-info-muted">Menu ID: ${i.menu_item_id}</span>` : ''}</td>
-          <td>${i.quantity}</td>
-          <td>${fmtMoney(i.unit_price)}</td>
-          <td>${fmtMoney(i.line_total)}</td>
-        </tr>
-      `).join('');
+    : items.map(i => {
+        const parsedItem = parseItemNameAndNotes(i.item_name || i.name);
+        const name = parsedItem.name || i.item_name || i.name;
+        const notes = i.notes || parsedItem.notes || '';
+        return `
+          <tr style="cursor:default">
+            <td>
+              <strong>${escapeHtml(name)}</strong>
+              ${i.menu_item_id ? `<br><span class="adm-info-muted" style="font-size:0.75rem;">Menu ID: ${i.menu_item_id}</span>` : ''}
+              ${notes ? `<br><span style="font-size:0.75rem;color:#b45309;background:#fef3c7;padding:1px 6px;border-radius:4px;">📝 ${escapeHtml(notes)}</span>` : ''}
+            </td>
+            <td><strong>${i.quantity}</strong></td>
+            <td>${fmtMoney(i.unit_price)}</td>
+            <td><strong>${fmtMoney(i.line_total)}</strong></td>
+          </tr>
+        `;
+      }).join('');
 
-  const parsedMeta = parseNotesMetadata(order.notes, order);
 
-  let promoMsg = '';
   try {
     const { data: promoList } = await insforge.database
       .from('coupons')
@@ -6583,48 +6642,103 @@ async function renderOrderDetail(orderId) {
       <div class="adm-detail-col">
         <div class="adm-card">
           <div class="adm-customer-card">
-            <div class="adm-customer-avatar">${initials(order.customer_name)}</div>
-            <div>
-              <p class="adm-customer-name">${escapeHtml(order.customer_name)}</p>
-              <span class="adm-pill confirmed">${parsedMeta.type === 'delivery' ? '🚗 Delivery' : (parsedMeta.type === 'table' ? `🍽️ Table ${parsedMeta.tableNumber}` : '🥡 Pickup')}</span>
-              <p class="adm-customer-phone"><a href="tel:${order.customer_phone}">${escapeHtml(order.customer_phone)}</a></p>
+            <div class="adm-customer-avatar">${initials(order.customer_name || 'Guest')}</div>
+            <div style="flex:1;">
+              <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.35rem;">
+                <p class="adm-customer-name" style="margin:0;">${escapeHtml(order.customer_name || (isTable ? `Table ${roundInfo.tableNumber || 'Guest'}` : 'Online Customer'))}</p>
+                <span class="adm-pill confirmed" style="font-size:0.75rem;">${isDelivery ? '🚗 Delivery' : (isTable ? `🍽️ Table ${roundInfo.tableNumber || parsedMeta.tableNumber || '—'}` : '🥡 Pickup')}</span>
+              </div>
+              <p class="adm-customer-phone" style="margin:0.25rem 0 0 0;">
+                📞 <a href="tel:${order.customer_phone || ''}" style="color:inherit;text-decoration:none;font-weight:600;">${escapeHtml(order.customer_phone || '—')}</a>
+              </p>
               ${parsedMeta.email ? `<span class="adm-email-badge">${escapeHtml(parsedMeta.email)}</span>` : ''}
             </div>
           </div>
         </div>
 
         <div class="adm-card">
-          <h3 class="adm-card-title">Order Information</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem;">
+            <h3 class="adm-card-title" style="margin:0;">Order Information</h3>
+            <span class="online-card-source-badge" style="background:${badgeMeta.bg};color:${badgeMeta.color};border:1px solid ${badgeMeta.border};font-size:0.75rem;padding:2px 8px;border-radius:9999px;font-weight:700;">
+              ${badgeMeta.icon} ${badgeMeta.label}
+            </span>
+          </div>
           <div class="adm-info-grid">
-            <div class="adm-info-item"><label>Order Number</label><p>#${order.order_number}</p></div>
-            <div class="adm-info-item"><label>Status</label><p>${statusPill(order.status, parsedMeta.type === 'table')}</p></div>
-            <div class="adm-info-item"><label>Total Amount</label><p style="color:var(--adm-green)">${fmtMoney(order.total_amount)}</p></div>
-            <div class="adm-info-item"><label>Payment Method</label><p class="font-semibold text-slate-800">${parsedMeta.payment ? parsedMeta.payment.toUpperCase() : (parsedMeta.type === 'table' ? 'Pay at Restaurant' : 'COD')}</p></div>
-            <div class="adm-info-item"><label>Payment Status</label><p>${paymentStatusPill(order.payment_status || 'unpaid')}</p></div>
-            <div class="adm-info-item"><label>Items Count</label><p>${items.length} item(s) · ${items.reduce((s, i) => s + i.quantity, 0)} qty</p></div>
-            <div class="adm-info-item"><label>Placed At</label><p>${fmtDate(order.created_at)}</p></div>
-            <div class="adm-info-item"><label>Last Updated</label><p>${fmtDate(order.updated_at)}</p></div>
-            <div class="adm-info-item" style="grid-column:1/-1"><label>Order ID</label><p class="adm-info-muted">${order.id}</p></div>
+            <div class="adm-info-item"><label>Order Number</label><p class="font-bold">#ORD-${formatDailyOrderNumber(order)}</p></div>
+            <div class="adm-info-item"><label>Status</label><p>${statusPill(order.status, isTable)}</p></div>
+            <div class="adm-info-item"><label>Total Amount</label><p style="color:var(--adm-green);font-weight:700;font-size:1.05rem;">${fmtMoney(order.total_amount)}</p></div>
+            <div class="adm-info-item"><label>Payment Status</label><p>${payBadgeObj.badgeHtml}</p></div>
+            <div class="adm-info-item"><label>Order Type</label><p class="font-semibold text-slate-800 capitalize">${isTable ? 'Dine-In Table QR' : (isDelivery ? 'Website Delivery' : 'Website Pickup')}</p></div>
+            <div class="adm-info-item"><label>Placed At</label><p>${fmtDate(order.created_at)} <span style="font-size:0.75rem;color:var(--adm-muted);">(${timeSince(order.created_at)})</span></p></div>
+            <div class="adm-info-item" style="grid-column:1/-1">
+              <label>Order UUID</label>
+              <div style="display:flex;align-items:center;gap:0.5rem;">
+                <code style="font-family:monospace;font-size:0.75rem;background:#f1f5f9;padding:2px 6px;border-radius:4px;color:#475569;">${order.id}</code>
+                <button type="button" class="adm-btn adm-btn-outline adm-btn-xs" onclick="navigator.clipboard.writeText('${order.id}');showAdminToast('Order UUID copied to clipboard!', 'info');" style="padding:1px 6px;font-size:0.75rem;">Copy</button>
+              </div>
+            </div>
           </div>
           ${parsedMeta.customNote ? `
-            <div class="adm-detail-section">
-              <p class="adm-detail-section-title">Customer Instructions</p>
-              <div class="adm-note-box">${escapeHtml(parsedMeta.customNote)}</div>
+            <div class="adm-detail-section" style="margin-top:0.75rem;">
+              <p class="adm-detail-section-title" style="font-weight:700;font-size:0.8rem;color:var(--adm-muted);margin-bottom:0.25rem;">📝 Customer Instructions</p>
+              <div class="adm-note-box" style="background:#fffbeb;border:1px solid #fef3c7;padding:0.6rem;border-radius:6px;font-size:0.85rem;color:#b45309;">${escapeHtml(parsedMeta.customNote)}</div>
             </div>
           ` : ''}
         </div>
 
-        ${parsedMeta.type === 'table' ? `
-          <div class="adm-card" style="border: 2px solid var(--adm-green); background: rgba(0, 176, 116, 0.02);">
-            <div class="flex items-center justify-between mb-3" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem;">
-              <h3 class="adm-card-title" style="margin:0; color:var(--adm-green)">🪑 Dine-in Table Info</h3>
-              <span class="adm-pill confirmed">Table ${parsedMeta.tableNumber}</span>
+        ${isTable ? `
+          <div class="adm-card" style="border: 2px solid #6366f1; background: #f5f3ff;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.75rem;">
+              <h3 class="adm-card-title" style="margin:0; color:#4f46e5;">🍽️ Dine-in Table Session</h3>
+              <span class="adm-pill confirmed" style="background:#e0e7ff;color:#4338ca;font-weight:700;">Table ${roundInfo.tableNumber || order.table_number || '—'} (${roundInfo.tableZone ? roundInfo.tableZone.toUpperCase() : 'INDOOR'})</span>
             </div>
             <div class="adm-info-grid">
-              <div class="adm-info-item"><label>Table Number</label><p class="text-sm font-bold">Table ${parsedMeta.tableNumber}</p></div>
-              <div class="adm-info-item"><label>Zone / Section</label><p class="text-sm font-bold capitalize">${order.table_zone || 'Indoor'}</p></div>
-              <div class="adm-info-item"><label>Order Type</label><p class="text-sm font-semibold">Dine-In Self-Order</p></div>
+              <div class="adm-info-item"><label>Table Number</label><p class="font-bold">Table ${roundInfo.tableNumber || order.table_number || '—'}</p></div>
+              <div class="adm-info-item"><label>Section / Zone</label><p class="font-bold uppercase">${roundInfo.tableZone || order.table_zone || 'INDOOR'}</p></div>
+              <div class="adm-info-item"><label>Current Round</label><p class="font-bold" style="color:#d97706;">Round ${roundInfo.roundNumber || 1}</p></div>
+              <div class="adm-info-item"><label>Parent Order</label><p class="adm-info-muted">${roundInfo.parentOrderId ? `#ORD-${roundInfo.parentOrderId}` : 'Round 1 (Initial)'}</p></div>
             </div>
+            ${(() => {
+              const tNum = String(roundInfo.tableNumber || order.table_number || '');
+              const sessionRounds = (orders || []).filter(o => {
+                if (getOrderSource(o) !== ORDER_SOURCES.TABLE_QR) return false;
+                const r = getTableRoundInfo(o, orders);
+                if (String(r.tableNumber) !== tNum) return false;
+                const targetParent = roundInfo.parentOrderId || order.id;
+                const oParent = r.parentOrderId || o.id;
+                return targetParent === oParent || o.id === targetParent || o.parent_order_id === targetParent;
+              }).sort((a, b) => new Date(a.created_at || 0) - new Date(b.created_at || 0));
+
+              if (sessionRounds.length <= 1) return '';
+              return `
+                <div style="margin-top:0.85rem;border-top:1px solid #c7d2fe;padding-top:0.65rem;">
+                  <div style="font-size:0.75rem;font-weight:700;color:#4338ca;text-transform:uppercase;margin-bottom:0.4rem;">
+                    All Rounds in this Session (${sessionRounds.length})
+                  </div>
+                  <div style="display:flex;flex-direction:column;gap:0.35rem;">
+                    ${sessionRounds.map(sr => {
+                      const srRound = getTableRoundInfo(sr, orders);
+                      const isCurrent = sr.id === order.id;
+                      const srAmt = Number(sr.total_amount || 0).toFixed(0);
+                      return `
+                        <div style="display:flex;align-items:center;justify-content:space-between;padding:0.35rem 0.6rem;background:${isCurrent ? '#ede9fe' : '#ffffff'};border-radius:6px;border:1px solid ${isCurrent ? '#8b5cf6' : '#e2e8f0'};font-size:0.8rem;">
+                          <div>
+                            <span style="font-weight:700;color:${isCurrent ? '#7c3aed' : '#334155'};">Round ${srRound.roundNumber}:</span>
+                            #ORD-${formatDailyOrderNumber(sr)} · ₹${srAmt}
+                            <span style="color:var(--adm-muted);">(${sr.status})</span>
+                          </div>
+                          ${isCurrent ? '<span style="font-size:0.75rem;font-weight:700;color:#7c3aed;">CURRENT</span>' : `
+                            <button type="button" class="adm-btn adm-btn-outline adm-btn-xs" onclick="renderOrderDetail('${sr.id}')" style="padding:2px 8px;font-size:0.75rem;">
+                              Inspect 👁️
+                            </button>
+                          `}
+                        </div>
+                      `;
+                    }).join('')}
+                  </div>
+                </div>
+              `;
+            })()}
           </div>
         ` : ''}
 
@@ -6739,50 +6853,56 @@ async function renderOrderDetail(orderId) {
                 <td><strong>${fmtMoney(itemsSubtotal)}</strong></td>
               </tr>
               ${(() => {
-                const s = getBillSettings();
-                const isDelivery = order.order_type === 'delivery' || parsedMeta.type === 'delivery';
-                const delCharge = isDelivery ? Math.max(0, Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0)) : 0;
-                const discPct = parsedMeta.discountPct || 0;
-                const discAmt = parsedMeta.discountAmt || 0;
-                const cgstRate = parsedMeta.cgstRate ?? s.cgstRate;
-                const sgstRate = parsedMeta.sgstRate ?? s.sgstRate;
-                const billing = calculateOrderBilling({
-                  items,
-                  deliveryFee: delCharge,
-                  discountPct,
-                  discountAmt,
-                  cgstRate,
-                  sgstRate
-                });
-                const calcGrand = billing.grandTotal;
-                const cgstAmt = billing.cgstAmount;
-                const sgstAmt = billing.sgstAmount;
-                const finalDiscAmt = billing.discountAmount;
+                const sub = Number(order.subtotal ?? itemsSubtotal ?? 0);
+                const disc = Number(order.discount_amount ?? parsedMeta.discountAmt ?? 0);
+                const taxable = Math.max(0, sub - disc);
+                const cgst = Number(order.cgst ?? (taxable * 0.025));
+                const sgst = Number(order.sgst ?? (taxable * 0.025));
+                const pkg = Number(order.packaging_fee ?? 0);
+                const del = Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0);
+                const round = Number(order.round_off ?? 0);
+                const grand = Number(order.total_amount ?? (taxable + cgst + sgst + pkg + del + round));
 
                 return `
-                  ${finalDiscAmt > 0 ? `
+                  ${disc > 0 ? `
                     <tr style="cursor:default;color:#ef4444;">
-                      <td colspan="3" class="adm-table-total-label">Discount ${discPct > 0 ? `(${discPct}%)` : ''}</td>
-                      <td><strong>-${fmtMoney(finalDiscAmt)}</strong></td>
+                      <td colspan="3" class="adm-table-total-label">Discount ${parsedMeta.discountPct ? `(${parsedMeta.discountPct}%)` : ''}</td>
+                      <td><strong>-${fmtMoney(disc)}</strong></td>
                     </tr>
                   ` : ''}
                   <tr style="cursor:default;font-size:0.8rem;color:#64748b;">
-                    <td colspan="3" class="adm-table-total-label">CGST (${cgstRate}%)</td>
-                    <td><span>${fmtMoney(cgstAmt)}</span></td>
+                    <td colspan="3" class="adm-table-total-label">Taxable Amount</td>
+                    <td><span>${fmtMoney(taxable)}</span></td>
                   </tr>
                   <tr style="cursor:default;font-size:0.8rem;color:#64748b;">
-                    <td colspan="3" class="adm-table-total-label">SGST (${sgstRate}%)</td>
-                    <td><span>${fmtMoney(sgstAmt)}</span></td>
+                    <td colspan="3" class="adm-table-total-label">CGST (2.5%)</td>
+                    <td><span>${fmtMoney(cgst)}</span></td>
                   </tr>
-                  ${delCharge > 0 ? `
+                  <tr style="cursor:default;font-size:0.8rem;color:#64748b;">
+                    <td colspan="3" class="adm-table-total-label">SGST (2.5%)</td>
+                    <td><span>${fmtMoney(sgst)}</span></td>
+                  </tr>
+                  ${pkg > 0 ? `
                     <tr style="cursor:default;font-size:0.8rem;color:#64748b;">
-                      <td colspan="3" class="adm-table-total-label">Delivery Charge</td>
-                      <td><span>${fmtMoney(delCharge)}</span></td>
+                      <td colspan="3" class="adm-table-total-label">Packaging Fee</td>
+                      <td><span>${fmtMoney(pkg)}</span></td>
+                    </tr>
+                  ` : ''}
+                  ${del > 0 ? `
+                    <tr style="cursor:default;font-size:0.8rem;color:#64748b;">
+                      <td colspan="3" class="adm-table-total-label">Delivery Fee</td>
+                      <td><span>${fmtMoney(del)}</span></td>
+                    </tr>
+                  ` : ''}
+                  ${round !== 0 ? `
+                    <tr style="cursor:default;font-size:0.8rem;color:#64748b;">
+                      <td colspan="3" class="adm-table-total-label">Round Off</td>
+                      <td><span>${round > 0 ? '+' : ''}${fmtMoney(round)}</span></td>
                     </tr>
                   ` : ''}
                   <tr style="cursor:default;background:#e6f7f1">
                     <td colspan="3" class="adm-table-total-label">Grand Total</td>
-                    <td><strong class="adm-grand-total">${fmtMoney(calcGrand || order.total_amount)}</strong></td>
+                    <td><strong class="adm-grand-total">${fmtMoney(grand)}</strong></td>
                   </tr>
                 `;
               })()}
@@ -6791,34 +6911,40 @@ async function renderOrderDetail(orderId) {
         </div>
 
         <div class="adm-card">
-          <h3 class="adm-card-title">Quick Actions</h3>
+          <h3 class="adm-card-title">Order Actions</h3>
           <div class="adm-action-row" style="flex-wrap:wrap;gap:.45rem;">
-            <!-- 🧾 1-Click Load into POS Billing -->
-            <button type="button" class="adm-btn adm-btn-primary adm-btn-sm btn-detail-create-pos-bill" style="background:#6366f1;border-color:#6366f1;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;">
-              <span>🧾</span> Load &amp; Create POS Bill
+            <!-- 🛒 1-Click Load into POS Billing Workstation -->
+            <button type="button" class="adm-btn adm-btn-primary adm-btn-sm btn-detail-create-pos-bill" onclick="handleOpenOnlineOrderInPos('${order.id}')" style="background:#6366f1;border-color:#6366f1;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Open and edit in POS billing workstation">
+              <span>🛒</span> Load into POS Billing
             </button>
+            <!-- 🖨️ Reprint KOT -->
+            <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="handleReprintOnlineKOT('${order.id}')" style="background:#fff3e0;border-color:#f59e0b;color:#b45309;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Reprint Kitchen KOT">
+              <span>🖨️</span> Reprint KOT
+            </button>
+            ${order.status === 'pending' ? `
+              <button type="button" class="adm-btn adm-btn-sm accept-order" onclick="handleAcceptOnlineOrder('${order.id}')" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;">
+                ✓ Accept &amp; KOT
+              </button>
+              <button type="button" class="adm-btn adm-btn-outline adm-btn-sm reject-order" onclick="handleRejectOnlineOrder('${order.id}')" style="color:#ef4444;border-color:#fca5a5;font-weight:600;">
+                ✕ Reject
+              </button>
+            ` : ''}
+            ${order.status === 'confirmed' || order.status === 'preparing' ? `
+              <button type="button" class="adm-btn adm-btn-sm ready-order" onclick="handleMarkOnlineOrderReady('${order.id}')" style="background:#0891b2;color:#fff;border-color:#0891b2;font-weight:700;">
+                🔔 Mark Ready
+              </button>
+            ` : ''}
+            ${order.status === 'ready' ? `
+              <button type="button" class="adm-btn adm-btn-sm deliver-order" onclick="handleCompleteOnlineOrder('${order.id}')" style="background:#059669;color:#fff;border-color:#059669;font-weight:700;">
+                ✓ Mark Delivered
+              </button>
+            ` : ''}
             <!-- ✏️ Edit Closed / Settled Order -->
             ${(order.status === 'delivered' || order.status === 'completed' || order.status === 'closed' || order.status === 'cancelled' || order.payment_status === 'paid') ? `
               <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" onclick="openClosedOrderEditModal('${order.id}')" style="background:#eef2ff;color:#4f46e5;border-color:#c7d2fe;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Edit and correct dishes or bill for this closed order">
                 <span>✏️</span> Edit Order / Items
               </button>
             ` : ''}
-            ${parsedMeta.type === 'table' ? `
-              ${(order.payment_status || 'unpaid') === 'unpaid' 
-                ? `<button type="button" class="adm-btn adm-btn-success adm-btn-sm mark-paid-btn">💵 Mark As Paid</button>` 
-                : `<button type="button" class="adm-btn adm-btn-outline adm-btn-sm mark-unpaid-btn" style="border-color:#ff5b5b; color:#ff5b5b; padding:0.4rem 0.8rem; font-weight:600; cursor:pointer;">↩ Mark Unpaid</button>`
-              }
-            ` : `
-              ${order.status === 'pending' ? `
-                <button type="button" class="adm-btn adm-btn-primary adm-btn-sm accept-order" style="background:#10b981;border-color:#10b981;font-weight:700;">✅ Accept &amp; Print KOT</button>
-                <button type="button" class="adm-btn adm-btn-danger adm-btn-sm reject-order" style="background:#ef4444;border-color:#ef4444;font-weight:700;">✕ Reject</button>
-              ` : ''}
-              ${order.status === 'confirmed' ? `<button type="button" class="adm-btn adm-btn-primary adm-btn-sm prep-order">👨‍🍳 Start Preparing</button>` : ''}
-              ${order.status === 'preparing' ? `<button type="button" class="adm-btn adm-btn-primary adm-btn-sm ready-order">✓ Mark Ready</button>` : ''}
-              ${order.status === 'ready' ? `<button type="button" class="adm-btn adm-btn-primary adm-btn-sm deliver-order">✓ Mark Delivered</button>` : ''}
-              ${order.status !== 'cancelled' && order.status !== 'delivered' && order.status !== 'pending' ? `<button type="button" class="adm-btn adm-btn-danger adm-btn-sm cancel-order">✕ Cancel</button>` : ''}
-              ${(order.payment_status || 'unpaid') === 'unpaid' ? `<button type="button" class="adm-btn adm-btn-success adm-btn-sm mark-paid-btn">💵 Mark As Paid</button>` : ''}
-            `}
             <!-- 🗑️ PERMANENT DELETE BUTTON FOR ANY ORDER -->
             <button type="button" class="adm-btn adm-btn-outline adm-btn-sm detail-delete-order-btn" style="background:#fef2f2;color:#ef4444;border-color:#fca5a5;font-weight:700;display:inline-flex;align-items:center;gap:.35rem;" title="Permanently delete this order from database">
               <span>🗑️</span> Delete Order
@@ -23694,7 +23820,10 @@ function initBillingPanel() {
     const order = orders.find(o => o.id === selectedOrderId);
     if (!order) return;
     const items = getItemsForOrder(order.id);
-    await printKOT(order, items, { isReprint: true });
+    const roundInfo = getTableRoundInfo(order, orders);
+    const roundNumber = roundInfo.roundNumber || 1;
+    await printKOT(order, items, { isReprint: true, roundNumber });
+    showAdminToast(`Reprinted KOT for Order #${formatDailyOrderNumber(order)} 🖨️`, 'success');
   });
 }
 

@@ -754,7 +754,23 @@
               </div>
             </div>
 
-            <!-- Row C: Instant Realtime Search & Date Range Indicator -->
+            <!-- Row C: Date Range Filter Pills -->
+            <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+              <span style="font-size:0.8rem;font-weight:700;color:var(--adm-muted);text-transform:uppercase;letter-spacing:0.05em;min-width:65px;">Date:</span>
+              <div class="adm-filter-pills" id="online-date-filter-pills" style="display:flex;gap:0.4rem;flex-wrap:wrap;">
+                <button type="button" class="adm-filter-pill active" data-date="all">
+                  📅 All Time
+                </button>
+                <button type="button" class="adm-filter-pill" data-date="today">
+                  📅 Today
+                </button>
+                <button type="button" class="adm-filter-pill" data-date="yesterday">
+                  📅 Yesterday
+                </button>
+              </div>
+            </div>
+
+            <!-- Row D: Instant Realtime Search -->
             <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;margin-top:0.25rem;">
               <div style="position:relative;flex:1;min-width:260px;">
                 <input type="text" id="online-orders-search" class="adm-input" placeholder="🔍 Search order #, customer name, phone, table number..." style="padding-left:1rem;width:100%;height:38px;font-size:0.85rem;" autocomplete="off">
@@ -1944,33 +1960,6 @@
 
           </div>
         </div>
-
-        <!-- ORDER DETAIL SLIDE-OVER DRAWER (Independent overlay — does not close or reset active POS workstation) -->
-        <div id="billing-detail-drawer-backdrop" class="pos-order-detail-backdrop" style="display:none;" aria-hidden="true"></div>
-        <aside id="billing-detail-view" class="pos-order-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="order-detail-title" aria-hidden="true" style="display:none;">
-          <div class="pos-order-detail-drawer-head">
-            <div class="pos-order-detail-drawer-title-group">
-              <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
-                <button type="button" id="billing-detail-back-btn" class="adm-btn adm-btn-outline adm-btn-sm">← Back to POS</button>
-                <button type="button" id="billing-detail-orders-btn" class="adm-btn adm-btn-outline adm-btn-sm">📦 View Order List</button>
-                <h2 class="adm-page-title" id="order-detail-title" style="font-size:1.15rem;margin:0;">Order Detail</h2>
-              </div>
-              <p class="adm-page-sub" id="order-detail-sub" style="margin:.2rem 0 0 0;">View order items, payment status, and reprint options</p>
-            </div>
-            <div class="pos-order-detail-drawer-actions">
-              <select id="order-detail-status" class="adm-select adm-hidden"></select>
-              <button type="button" id="billing-print-btn" class="adm-btn adm-btn-outline adm-btn-sm">🖨️ Print Bill</button>
-              <button type="button" id="billing-print-kot-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="background:#fff3e0;border-color:#f59e0b;color:#b45309;">🗒️ Print KOT</button>
-              <button type="button" id="billing-detail-close-btn" class="pos-order-detail-close-btn" title="Close Order Detail Drawer (Esc)" aria-label="Close Order Detail Drawer">✕</button>
-            </div>
-          </div>
-          <!-- Hidden backward-compat: JS wires listeners to these IDs from other panels -->
-          <select id="order-detail-picker" class="adm-hidden" aria-hidden="true"></select>
-          <button id="print-receipt-btn" class="adm-hidden" aria-hidden="true"></button>
-          <div id="order-detail-content" class="pos-order-detail-drawer-body">
-            <div class="adm-card adm-empty">Choose an order from the dropdown above or click <strong>+ Create New Bill</strong> to create one</div>
-          </div>
-        </aside>
       </section>
 
       <!-- Regular Customers & Loyalty Hub -->
@@ -6880,6 +6869,33 @@
     </form>
   </div>
 </div>
+
+<!-- ORDER DETAIL SLIDE-OVER DRAWER (Independent overlay across all POS panels) -->
+<div id="billing-detail-drawer-backdrop" class="pos-order-detail-backdrop" style="display:none;" aria-hidden="true"></div>
+<aside id="billing-detail-view" class="pos-order-detail-drawer" role="dialog" aria-modal="true" aria-labelledby="order-detail-title" aria-hidden="true" style="display:none;">
+  <div class="pos-order-detail-drawer-head">
+    <div class="pos-order-detail-drawer-title-group">
+      <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+        <button type="button" id="billing-detail-back-btn" class="adm-btn adm-btn-outline adm-btn-sm">✕ Close</button>
+        <button type="button" id="billing-detail-orders-btn" class="adm-btn adm-btn-outline adm-btn-sm">📦 View Order List</button>
+        <h2 class="adm-page-title" id="order-detail-title" style="font-size:1.15rem;margin:0;">Order Detail</h2>
+      </div>
+      <p class="adm-page-sub" id="order-detail-sub" style="margin:.2rem 0 0 0;">View order items, payment status, and reprint options</p>
+    </div>
+    <div class="pos-order-detail-drawer-actions">
+      <select id="order-detail-status" class="adm-select adm-hidden"></select>
+      <button type="button" id="billing-print-btn" class="adm-btn adm-btn-outline adm-btn-sm">🖨️ Print Bill</button>
+      <button type="button" id="billing-print-kot-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="background:#fff3e0;border-color:#f59e0b;color:#b45309;">🗒️ Print KOT</button>
+      <button type="button" id="billing-detail-close-btn" class="pos-order-detail-close-btn" title="Close Order Detail Drawer (Esc)" aria-label="Close Order Detail Drawer">✕</button>
+    </div>
+  </div>
+  <!-- Hidden backward-compat: JS wires listeners to these IDs from other panels -->
+  <select id="order-detail-picker" class="adm-hidden" aria-hidden="true"></select>
+  <button id="print-receipt-btn" class="adm-hidden" aria-hidden="true"></button>
+  <div id="order-detail-content" class="pos-order-detail-drawer-body">
+    <div class="adm-card adm-empty">Choose an order from the dropdown above or click <strong>+ Create New Bill</strong> to create one</div>
+  </div>
+</aside>
 
 <!-- Toast Container for Stock Operations -->
 <div id="toast-container" style="position:fixed;bottom:1.5rem;right:1.5rem;z-index:999999;display:flex;flex-direction:column;gap:0.5rem;pointer-events:none;"></div>
