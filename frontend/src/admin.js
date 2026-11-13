@@ -1500,113 +1500,23 @@ window.closeIncomingOrderModal = closeIncomingOrderModal;
 export async function triggerIncomingOrderPrompt(order) {
   if (!order) return;
   // If order is already settled, delivered or cancelled, ignore
-  if (order.status === 'delivered' || order.status === 'completed' || order.status === 'closed' || order.status === 'cancelled' || order.status === 'preparing') {
+  if (order.status === 'delivered' || order.status === 'completed' || order.status === 'closed' || order.status === 'cancelled') {
     return;
   }
   currentIncomingOrder = order;
 
-  // Sound notification
-  try { playNewOrderSound(); } catch(e) {}
-
-  const modal = $('adm-incoming-order-modal');
-  if (!modal) return;
-
-  const parsed = parseNotesMetadata(order.notes, order);
-  const isDelivery = parsed.type === 'delivery' || order.order_type === 'delivery';
-
-  if ($('incoming-order-modal-title')) {
-    $('incoming-order-modal-title').textContent = `🔔 New Online Order #${formatDailyOrderNumber(order)}!`;
-  }
-  if ($('incoming-order-cust-name')) {
-    $('incoming-order-cust-name').textContent = order.customer_name || 'Customer';
-  }
-  if ($('incoming-order-cust-phone')) {
-    $('incoming-order-cust-phone').textContent = order.customer_phone || '—';
-  }
-  if ($('incoming-order-type-badge')) {
-    $('incoming-order-type-badge').textContent = isDelivery ? '🚗 Home Delivery' : '🥡 Takeaway Pickup';
-    $('incoming-order-type-badge').style.background = isDelivery ? '#ecfdf5' : '#eef2ff';
-    $('incoming-order-type-badge').style.color = isDelivery ? '#059669' : '#4f46e5';
-  }
-  if ($('incoming-order-time')) {
-    $('incoming-order-time').textContent = timeSince(order.created_at || new Date().toISOString());
-  }
-
-  // Address
-  const addrBox = $('incoming-order-address-box');
-  const addrText = $('incoming-order-address-text');
-  if (addrBox && addrText) {
-    if (parsed.address) {
-      addrText.textContent = ` ${parsed.address} ${parsed.area ? `(${parsed.area})` : ''}`;
-      addrBox.style.display = 'block';
-    } else {
-      addrBox.style.display = 'none';
-    }
-  }
-
-  // Instructions / Notes
-  const notesBox = $('incoming-order-notes-box');
-  const notesText = $('incoming-order-notes-text');
-  if (notesBox && notesText) {
-    if (parsed.customNote) {
-      notesText.textContent = ` ${parsed.customNote}`;
-      notesBox.style.display = 'block';
-    } else {
-      notesBox.style.display = 'none';
-    }
-  }
-
-  // Payment method
-  if ($('incoming-order-payment-method')) {
-    const isPaid = order.payment_status === 'paid' || parsed.paymentStatus === 'paid';
-    $('incoming-order-payment-method').textContent = isPaid ? '✅ Paid Online' : '💵 Cash on Delivery';
-  }
-
-  // Total
-  if ($('incoming-order-total-amt')) {
-    $('incoming-order-total-amt').textContent = fmtMoney(order.total_amount || 0);
-  }
-
-  // Items List
-  let rawItems = getItemsForOrder(order.id);
-  if (!rawItems || rawItems.length === 0) {
-    try {
-      const { data: dbItems } = await insforge.database.from('order_items').select('*').eq('order_id', order.id);
-      if (dbItems && dbItems.length > 0) {
-        rawItems = dbItems;
-        for (const dbi of dbItems) {
-          if (!orderItems.some(x => x.id === dbi.id)) orderItems.push(dbi);
-        }
+  // Phase 1 Decommissioning: No intrusive popup modal.
+  // Seamlessly navigate to the centralized Online Orders workspace and highlight the order card.
+  switchPanel('online-orders');
+  if (order.id) {
+    selectedOrderId = order.id;
+    setTimeout(() => {
+      const targetCard = document.querySelector(`.online-order-card[data-order-id="${order.id}"]`);
+      if (targetCard) {
+        targetCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        targetCard.classList.add('online-card-highlight');
       }
-    } catch(err) { console.warn('[Incoming Prompt] DB items fetch error:', err); }
-  }
-
-  const items = consolidateOrderItems(rawItems || []);
-  if ($('incoming-order-items-count')) {
-    $('incoming-order-items-count').textContent = items.length;
-  }
-  const itemsContainer = $('incoming-order-items-list');
-  if (itemsContainer) {
-    if (items.length === 0) {
-      itemsContainer.innerHTML = '<div style="font-size:.8rem;color:var(--adm-muted);text-align:center;padding:.5rem 0;">No items loaded yet.</div>';
-    } else {
-      itemsContainer.innerHTML = items.map(i => `
-        <div style="display:flex;justify-content:space-between;align-items:center;padding:3px 0;border-bottom:1px dashed #f1f5f9;font-size:.85rem;">
-          <span style="font-weight:700;color:#1e293b;">${i.quantity}× ${escapeHtml(i.item_name || i.name)}</span>
-          <span style="font-weight:700;color:#059669;">₹${Number(i.line_total || (i.price * i.quantity) || 0).toFixed(0)}</span>
-        </div>
-      `).join('');
-    }
-  }
-
-  // Non-blocking display & focus preservation
-  const activeEl = document.activeElement;
-  modal.classList.add('open');
-  modal.style.display = 'block';
-
-  // Explicitly ensure keyboard focus remains on cashier's active typing element
-  if (activeEl && typeof activeEl.focus === 'function' && document.body.contains(activeEl)) {
-    try { activeEl.focus(); } catch (e) {}
+    }, 150);
   }
 }
 window.triggerIncomingOrderPrompt = triggerIncomingOrderPrompt;
