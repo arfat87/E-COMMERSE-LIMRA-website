@@ -262,4 +262,10 @@ describe('LIMRA POS Professional Upgrade Suite (9 Requirements)', () => {
     const contentPosMatch = adminCss.match(/body\.pos-mode-active\s+\.adm-content\s*\{([^}]*)\}/);
     assert.ok(contentPosMatch && contentPosMatch[1].includes('100vh !important'), 'POS content must expand to full 100vh height');
   });
+
+  it('Phase 6: Hold Add Items modal includes Compact ON/OFF toggle and photo dish tiles', () => {
+    assert.ok(adminHtml.includes('id="hold-modal-tile-mode-btn"'), 'Hold Add Items modal must have Compact toggle button');
+    assert.ok(adminJs.includes('setHoldModalTileMode') && adminJs.includes('limra_hold_tile_mode'), 'Hold Add Items modal persists and toggles compact/photo dish mode');
+    assert.ok(adminJs.includes('hold-dish-photo-tile') && adminJs.includes('hold-dish-img-box'), 'Normal mode in Hold Add Items renders photo dish cards');
+  });
 });

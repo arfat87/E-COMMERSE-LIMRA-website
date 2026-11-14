@@ -22622,6 +22622,7 @@ function switchHoldModalTab(tab) {
     }
     holdModalContext.activeCat = 'all';
     if ($('hold-modal-search')) $('hold-modal-search').value = '';
+    syncHoldModalTileModeUI();
     renderHoldModalCategories();
     renderHoldModalFoodGrid('');
     setTimeout(() => {
@@ -22813,9 +22814,47 @@ function updateHoldModalFoodGridBadges() {
   });
 }
 
+let holdModalTileMode = (() => {
+  try {
+    return localStorage.getItem('limra_hold_tile_mode') === 'compact' ? 'compact' : 'normal';
+  } catch {
+    return 'normal';
+  }
+})();
+
+function syncHoldModalTileModeUI() {
+  const grid = $('hold-modal-food-grid');
+  const btn = $('hold-modal-tile-mode-btn');
+  const iconEl = $('hold-modal-tile-mode-icon');
+  const labelEl = $('hold-modal-tile-mode-label');
+  const isCompact = holdModalTileMode === 'compact';
+
+  if (grid) {
+    grid.classList.toggle('compact-tiles', isCompact);
+    grid.dataset.tileMode = holdModalTileMode;
+  }
+  if (btn) {
+    btn.classList.toggle('active', isCompact);
+    btn.dataset.tileMode = holdModalTileMode;
+  }
+  if (iconEl) iconEl.textContent = isCompact ? '▦' : '⊞';
+  if (labelEl) labelEl.textContent = isCompact ? 'Compact ON' : 'Compact';
+}
+
+function setHoldModalTileMode(mode) {
+  holdModalTileMode = mode === 'compact' ? 'compact' : 'normal';
+  try {
+    localStorage.setItem('limra_hold_tile_mode', holdModalTileMode);
+  } catch {}
+  syncHoldModalTileModeUI();
+  renderHoldModalFoodGrid($('hold-modal-search')?.value);
+  return holdModalTileMode;
+}
+
 function renderHoldModalFoodGrid(filterText) {
   const grid = $('hold-modal-food-grid');
   if (!grid) return;
+  syncHoldModalTileModeUI();
   const q = (filterText || '').toLowerCase().trim();
   const source = getCombinedFoodItems();
   const matchCats = categoryAliases[holdModalContext.activeCat] || [holdModalContext.activeCat];
@@ -22853,26 +22892,51 @@ function renderHoldModalFoodGrid(filterText) {
     const isVeg = isFoodVeg(f);
     const catLabel = categoryLabels[f.category] || f.category || '';
     const catEmoji = f.isCombo ? '🍱' : (categoryEmojis[f.category] || '🍽️');
+    const imgUrl = f.image || categoryImages[f.category] || '/images/food_starters.png';
+
+    const footerActionHtml = cartQty > 0 ? `
+      <div class="hold-fast-stepper" onclick="event.stopPropagation();">
+        <button type="button" class="hold-fast-step-btn hold-fast-dec" data-id="${f.id}" data-name="${escapeHtml(f.name)}">−</button>
+        <span class="hold-fast-step-val">${cartQty}</span>
+        <button type="button" class="hold-fast-step-btn hold-fast-inc" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">+</button>
+      </div>
+    ` : `<button type="button" class="hold-dish-add-btn" title="Tap to add ${escapeHtml(f.name)}">+ Add</button>`;
+
+    if (holdModalTileMode === 'compact') {
+      return `
+        <div class="hold-dish-card hold-dish-fast-tile ${cartQty > 0 ? 'in-cart' : ''}" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">
+          <div class="hold-fast-top">
+            <span class="pos-veg-badge ${isVeg ? 'veg' : 'nonveg'}" style="position:static;flex-shrink:0;" title="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}">
+              <span class="pos-veg-dot"></span>
+            </span>
+            <span class="hold-fast-cat">${catEmoji} ${escapeHtml(catLabel)}</span>
+            ${cartQty > 0 ? `<span class="hold-fast-qty-pill">×${cartQty}</span>` : ''}
+          </div>
+          <div class="hold-dish-title" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+          <div class="hold-dish-footer">
+            <span class="hold-dish-price">₹${Number(f.price).toFixed(0)}</span>
+            ${footerActionHtml}
+          </div>
+        </div>
+      `;
+    }
 
     return `
-      <div class="hold-dish-card hold-dish-fast-tile ${cartQty > 0 ? 'in-cart' : ''}" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">
-        <div class="hold-fast-top">
-          <span class="pos-veg-badge ${isVeg ? 'veg' : 'nonveg'}" style="position:static;flex-shrink:0;" title="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}">
+      <div class="hold-dish-card hold-dish-photo-tile ${cartQty > 0 ? 'in-cart' : ''}" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">
+        <div class="hold-dish-img-box">
+          <img src="${imgUrl}" alt="${escapeHtml(f.name)}" onerror="this.src='/images/food_starters.png'" loading="lazy" />
+          <span class="pos-veg-badge hold-dish-veg-badge ${isVeg ? 'veg' : 'nonveg'}" title="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}">
             <span class="pos-veg-dot"></span>
           </span>
-          <span class="hold-fast-cat">${catEmoji} ${escapeHtml(catLabel)}</span>
-          ${cartQty > 0 ? `<span class="hold-fast-qty-pill">×${cartQty}</span>` : ''}
+          ${cartQty > 0 ? `<span class="hold-dish-cart-badge">${cartQty} in cart</span>` : ''}
         </div>
-        <div class="hold-dish-title" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
-        <div class="hold-dish-footer">
-          <span class="hold-dish-price">₹${Number(f.price).toFixed(0)}</span>
-          ${cartQty > 0 ? `
-            <div class="hold-fast-stepper" onclick="event.stopPropagation();">
-              <button type="button" class="hold-fast-step-btn hold-fast-dec" data-id="${f.id}" data-name="${escapeHtml(f.name)}">−</button>
-              <span class="hold-fast-step-val">${cartQty}</span>
-              <button type="button" class="hold-fast-step-btn hold-fast-inc" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">+</button>
-            </div>
-          ` : `<button type="button" class="hold-dish-add-btn" title="Tap to add ${escapeHtml(f.name)}">+ Add</button>`}
+        <div class="hold-dish-body">
+          <span class="hold-dish-category-tag">${catEmoji} ${escapeHtml(catLabel)}</span>
+          <div class="hold-dish-title" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+          <div class="hold-dish-footer">
+            <span class="hold-dish-price">₹${Number(f.price).toFixed(0)}</span>
+            ${footerActionHtml}
+          </div>
         </div>
       </div>
     `;
@@ -23245,6 +23309,10 @@ function initHoldModalListeners() {
     this.dataset.vegOnly = String(nextState);
     this.classList.toggle('active', nextState);
     renderHoldModalFoodGrid($('hold-modal-search')?.value);
+  });
+
+  $('hold-modal-tile-mode-btn')?.addEventListener('click', () => {
+    setHoldModalTileMode(holdModalTileMode === 'compact' ? 'normal' : 'compact');
   });
 
   // Save changes without kitchen slip

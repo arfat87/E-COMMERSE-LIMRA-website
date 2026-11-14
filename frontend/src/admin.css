@@ -2103,7 +2103,7 @@
 #hold-modal-food-grid {
   display: grid !important;
   grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)) !important;
-  gap: 0.5rem !important;
+  gap: 0.55rem !important;
   flex: 1 1 auto !important;
   min-height: 0 !important;
   overflow-y: auto !important;
@@ -2111,6 +2111,10 @@
   align-content: start !important;
   scrollbar-width: thin;
   scrollbar-color: #cbd5e1 transparent;
+}
+#hold-modal-food-grid.compact-tiles {
+  grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)) !important;
+  gap: 0.45rem !important;
 }
 #hold-modal-food-grid::-webkit-scrollbar { width: 6px; }
 #hold-modal-food-grid::-webkit-scrollbar-track { background: transparent; }
@@ -2131,6 +2135,12 @@
   position: relative;
   user-select: none;
   min-height: 94px;
+}
+.hold-dish-card.hold-dish-photo-tile {
+  padding: 0;
+  overflow: hidden;
+  gap: 0;
+  min-height: 178px;
 }
 .hold-dish-card:hover {
   border-color: #0f766e;
