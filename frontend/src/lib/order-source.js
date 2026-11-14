@@ -147,8 +147,18 @@ export function getOrderSource(order, options = {}) {
     }
   }
 
-  // 3. Explicit In-Memory Cashier Suppression
-  if (isCashierSessionOrder || isPosIdempotency) {
+  // 3. Explicit In-Memory Cashier Suppression & Explicit POS Markers
+  const hasExplicitPosMarkers =
+    /\[WAITER:\s*[^\]]+\]/i.test(notes) ||
+    notes.includes('[HOLD_ORDER]') ||
+    notes.includes('[BILLED_UNPAID]') ||
+    notes.includes('[FINAL_BILL]') ||
+    /\[DELIVERY\]\s*Place:/i.test(notes) ||
+    idempotencyKey.startsWith('pos_hold_') ||
+    idempotencyKey.startsWith('pos_bill_') ||
+    idempotencyKey.startsWith('pos_kot_');
+
+  if (isCashierSessionOrder || isPosIdempotency || hasExplicitPosMarkers) {
     if (isTableType) return ORDER_SOURCES.POS_DINE_IN;
     if (orderType === 'delivery' || notes.includes('[DELIVERY]')) return ORDER_SOURCES.POS_DELIVERY;
     return ORDER_SOURCES.POS_TAKEAWAY;
@@ -172,7 +182,13 @@ export function getOrderSource(order, options = {}) {
   // 5. Delivery Classification: Website Delivery vs POS Delivery
   const isDeliveryType = orderType === 'delivery' || notes.includes('[DELIVERY]');
   if (isDeliveryType) {
-    // Website delivery markers
+    // POS delivery marker
+    const hasPosPlace = /\[DELIVERY\]\s*Place:/i.test(notes);
+    if (hasPosPlace) {
+      return ORDER_SOURCES.POS_DELIVERY;
+    }
+
+    // Authentic Website delivery markers
     const hasWebsiteArea = /Selected Area:/i.test(notes);
     const hasWebsiteDistance = /Distance:\s*[\d.]+\s*km/i.test(notes);
     const hasCoordinates = (order.latitude !== null && order.latitude !== undefined && !isNaN(Number(order.latitude))) &&
@@ -181,54 +197,40 @@ export function getOrderSource(order, options = {}) {
     const hasCustomerEmail = /\[EMAIL:\s*[^\]|]+\]/i.test(notes);
     const hasRazorpayOnline = /\[PAYMENT:\s*Online\s*\(Razorpay\)/i.test(notes);
     const hasAuthUserId = Boolean(order.user_id && String(order.user_id).trim() !== '');
+    const hasWebsiteDeliveryNotes = Boolean(order.delivery_notes && String(order.delivery_notes).trim() !== '');
 
-    if (hasWebsiteArea || hasWebsiteDistance || hasCoordinates || hasLocationVerified || hasCustomerEmail || hasRazorpayOnline || hasAuthUserId) {
+    if (hasWebsiteArea || hasWebsiteDistance || hasCoordinates || hasLocationVerified || hasCustomerEmail || hasRazorpayOnline || hasAuthUserId || hasWebsiteDeliveryNotes) {
       return ORDER_SOURCES.WEBSITE_DELIVERY;
     }
 
-    // POS delivery markers
-    const hasPosPlace = /\[DELIVERY\]\s*Place:/i.test(notes);
-    if (hasPosPlace) {
-      return ORDER_SOURCES.POS_DELIVERY;
-    }
-
-    // Fallback: If it has delivery notes or distance -> website delivery; otherwise POS delivery
-    if (order.delivery_notes || notes.includes('Delivery charge:')) {
-      return ORDER_SOURCES.WEBSITE_DELIVERY;
-    }
+    // Default untagged delivery safely to POS delivery so non-website orders never leak into Online Orders
     return ORDER_SOURCES.POS_DELIVERY;
   }
 
   // 6. Pickup / Takeaway Classification: Website Pickup vs POS Takeaway
   const isPickupType = orderType === 'pickup' || orderType === 'takeaway' || notes.includes('[SELF PICKUP]');
   if (isPickupType) {
-    // Website pickup markers
-    const hasCustomerEmail = /\[EMAIL:\s*[^\]|]+\]/i.test(notes);
-    const hasRazorpayOnline = /\[PAYMENT:\s*Online\s*\(Razorpay\)/i.test(notes);
-    const hasAuthUserId = Boolean(order.user_id && String(order.user_id).trim() !== '');
-
-    if (hasCustomerEmail || hasRazorpayOnline || hasAuthUserId) {
-      return ORDER_SOURCES.WEBSITE_PICKUP;
-    }
-
     // POS takeaway markers
     const hasBilledUnpaid = notes.includes('[BILLED_UNPAID]') || notes.includes('[FINAL_BILL]');
     const isWalkInName = (order.customer_name || '').trim().toLowerCase() === 'walk-in guest';
     const isDefaultPhone = (order.customer_phone || '').trim() === '9999999999';
 
-    if (hasBilledUnpaid || isWalkInName || isDefaultPhone) {
+    if (hasBilledUnpaid || isWalkInName || isDefaultPhone || orderType === 'takeaway') {
       return ORDER_SOURCES.POS_TAKEAWAY;
     }
 
-    // If order_type was specifically 'pickup' (website default) vs 'takeaway' (POS default)
-    if (orderType === 'pickup') {
+    // Authentic Website pickup markers
+    const hasCustomerEmail = /\[EMAIL:\s*[^\]|]+\]/i.test(notes);
+    const hasRazorpayOnline = /\[PAYMENT:\s*Online\s*\(Razorpay\)/i.test(notes);
+    const hasAuthUserId = Boolean(order.user_id && String(order.user_id).trim() !== '');
+    const hasWebPaymentTag = /\[PAYMENT:\s*(Cash on Delivery|Pay at Restaurant|Card|Online|UPI)\s*-\s*(UNPAID|PAID)/i.test(notes);
+
+    if (hasCustomerEmail || hasRazorpayOnline || hasAuthUserId || (orderType === 'pickup' && hasWebPaymentTag)) {
       return ORDER_SOURCES.WEBSITE_PICKUP;
     }
-    if (orderType === 'takeaway') {
-      return ORDER_SOURCES.POS_TAKEAWAY;
-    }
 
-    return ORDER_SOURCES.WEBSITE_PICKUP;
+    // Default untagged pickup safely to POS takeaway so local/POS orders never leak into Online Orders
+    return ORDER_SOURCES.POS_TAKEAWAY;
   }
 
   return ORDER_SOURCES.UNKNOWN;

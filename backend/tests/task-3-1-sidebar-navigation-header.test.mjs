@@ -45,6 +45,8 @@ describe('TASK 3.1: Logical Workspaces & Sidebar Navigation', () => {
     { panel: 'kitchen', label: 'Kitchen KDS', tooltip: 'Kitchen KDS' },
     { panel: 'foods', label: 'Menu & Catalog', tooltip: 'Menu & Catalog' },
     { panel: 'stock', label: 'Stock & FIFO', tooltip: 'Stock & FIFO Inventory' },
+    { panel: 'customers', label: 'Customers', tooltip: 'Customers' },
+    { panel: 'staff-manager', label: 'Staff Manager', tooltip: 'Staff Manager' },
     { panel: 'daily-sales-report', label: 'Reports & Sales', tooltip: 'Reports & Sales' },
     { panel: 'settings', label: 'Settings', tooltip: 'Settings' }
   ];
@@ -57,7 +59,7 @@ describe('TASK 3.1: Logical Workspaces & Sidebar Navigation', () => {
 
     // Count top-level data-panel buttons in nav
     const panelButtons = [...navHtml.matchAll(/data-panel="([a-zA-Z0-9_-]+)"/g)].map(m => m[1]);
-    assert.ok(panelButtons.length >= 9 && panelButtons.length <= 10, `Sidebar nav must contain expected workspace buttons (found: ${panelButtons.join(', ')})`);
+    assert.ok(panelButtons.length >= 9 && panelButtons.length <= 12, `Sidebar nav must contain expected workspace buttons (found: ${panelButtons.join(', ')})`);
 
     // Verify all expected workspaces are present
     for (const ws of expectedWorkspaces) {
@@ -158,32 +160,29 @@ describe('TASK 3.1: 220px Expanded Sidebar & 64px Collapsed Icon Rail in CSS', (
   });
 });
 
-describe('TASK 3.1: Persistent Header During POS Billing', () => {
-  it('11. Header remains visible in POS billing (not hidden via display: none)', () => {
-    // Check pos-mode-active .adm-header rule
+describe('TASK 3.1: POS Fullscreen Header Removal & Full-Height Content', () => {
+  it('11. Global header is hidden in POS billing to maximize dish grid space', () => {
     const headerPosMatch = adminCss.match(/body\.pos-mode-active\s+\.adm-header\s*\{([^}]*)\}/);
     assert.ok(headerPosMatch, 'CSS rule for body.pos-mode-active .adm-header must exist');
     const headerStyles = headerPosMatch[1];
-    assert.ok(headerStyles.includes('display: flex !important'), 'Header must be display: flex !important during POS mode');
-    assert.ok(!headerStyles.includes('display: none'), 'Header must NOT be hidden with display: none during POS mode');
-    assert.ok(headerStyles.includes('height: 52px !important'), 'Header must define compact 52px height during POS mode');
+    assert.ok(headerStyles.includes('display: none !important'), 'Global header must be hidden via display: none !important during POS mode');
   });
 
-  it('12. POS content container height is calculated dynamically to account for 52px header', () => {
+  it('12. POS content container expands to full 100vh / 100dvh viewport height', () => {
     const contentPosMatch = adminCss.match(/body\.pos-mode-active\s+\.adm-content\s*\{([^}]*)\}/);
     assert.ok(contentPosMatch, 'CSS rule for body.pos-mode-active .adm-content must exist');
     const contentStyles = contentPosMatch[1];
-    assert.ok(contentStyles.includes('calc(100vh - 52px)') || contentStyles.includes('calc(100dvh - 52px)'), 'Content height must be calc(100vh - 52px) in POS mode');
+    assert.ok(contentStyles.includes('100vh') || contentStyles.includes('100dvh'), 'Content height must use full 100vh / 100dvh in POS mode');
   });
 
-  it('13. Header displays printer status, print queue badge, sync status, and notification bell', () => {
-    assert.ok(adminHtml.includes('id="printer-status"'), 'Header must contain #printer-status');
+  it('13. Header displays clean print queue badge, sync status, and notification bell without topbar clutter', () => {
+    assert.ok(!adminHtml.includes('id="printer-status"'), 'Top header should not show #printer-status');
     assert.ok(adminHtml.includes('id="btn-print-queue"'), 'Header must contain #btn-print-queue');
     assert.ok(adminHtml.includes('id="print-queue-badge"'), 'Header must contain #print-queue-badge');
     assert.ok(adminHtml.includes('id="sync-indicator"'), 'Header must contain #sync-indicator');
     assert.ok(adminHtml.includes('id="notification-btn"'), 'Header must contain #notification-btn');
-    assert.ok(adminHtml.includes('id="btn-quick-bill-adjust"'), 'Header must contain #btn-quick-bill-adjust');
-    assert.ok(adminHtml.includes('id="btn-admin-header-sales-report"'), 'Header must contain #btn-admin-header-sales-report');
+    assert.ok(!adminHtml.includes('id="btn-quick-bill-adjust"'), 'Top header should not show #btn-quick-bill-adjust');
+    assert.ok(!adminHtml.includes('id="btn-admin-header-sales-report"'), 'Top header should not show #btn-admin-header-sales-report');
   });
 });
 
@@ -224,7 +223,7 @@ describe('TASK 3.1: Non-Blocking Incoming Order Alert Card', () => {
 describe('TASK 3.1: Zero Functional Regressions & Panel Integrity', () => {
   const allExpectedPanels = [
     'dashboard', 'online-orders', 'orders', 'tables', 'kitchen', 'hold-orders', 'closed-orders',
-    'order-detail', 'customers', 'customer-analysis', 'daily-sales-report',
+    'order-detail', 'customers', 'staff-manager', 'customer-analysis', 'daily-sales-report',
     'analytics', 'bookings', 'foods', 'coupons', 'combos', 'places',
     'settings', 'stock', 'printer', 'profile'
   ];

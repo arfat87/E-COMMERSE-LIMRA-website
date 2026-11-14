@@ -544,10 +544,17 @@ function parseNotesMetadata(notes, order = null) {
   if (statusMatch) {
     result.paymentStatus = statusMatch[1].trim();
   }
+  const waiterMatch = notes.match(/\[WAITER:\s*([^\]|]+)\]/i);
+  if (waiterMatch) {
+    result.waiterName = waiterMatch[1].trim();
+  } else {
+    result.waiterName = '';
+  }
   result.paymentMode = result.payment || (order ? (order.payment_method || order.payment_mode) : '') || 'cash';
   
   let cleanNote = notes
     .replace(/\[SOURCE:[^\]]+\]/gi, '')
+    .replace(/\[WAITER:[^\]]+\]/gi, '')
     .replace(/\[EMAIL:[^\]]+\]/gi, '')
     .replace(/\[ROUND:[^\]]+\]/gi, '')
     .replace(/\[PARENT_ORDER_ID:[^\]]+\]/gi, '')
@@ -1081,7 +1088,7 @@ function getEffectiveOrderTotal(order) {
 }
 
 function getGlobalSearch() {
-  return ($('global-search')?.value || '').toLowerCase().trim();
+  return '';
 }
 
 // ── Auth gate (dashboard only) ──────────────────────────
@@ -1108,10 +1115,10 @@ function redirectToLogin() {
 let currentAdminUser = null;
 
 const ROLE_WORKSPACE_PERMISSIONS = {
-  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
-  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
-  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
-  cashier: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods'],
+  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'settings'],
+  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'settings'],
+  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'settings'],
+  cashier: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'customers'],
   kitchen: ['kitchen'],
   waiter: ['tables', 'kitchen'],
   captain: ['tables', 'kitchen']
@@ -1141,6 +1148,7 @@ function normalizeStaffRole(role) {
   if (r.includes('manager')) return 'manager';
   if (r.includes('chef') || r.includes('kitchen') || r.includes('cook')) return 'kitchen';
   if (r.includes('waiter') || r.includes('captain') || r.includes('service')) return 'waiter';
+  if (r.includes('rider') || r.includes('delivery')) return 'rider';
   if (r.includes('cashier') || r.includes('billing')) return 'cashier';
   if (r.includes('admin')) return 'admin';
   return 'anonymous';
@@ -1913,8 +1921,42 @@ async function loadData(isManual = false) {
   }
 }
 
+const CUSTOMER_PROFILES_STORAGE_KEY = 'limra_customer_profiles_v1';
+
+function getSavedCustomerProfiles() {
+  try {
+    const raw = localStorage.getItem(CUSTOMER_PROFILES_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function saveCustomerProfileOverride(origPhone, profileData) {
+  const store = getSavedCustomerProfiles();
+  const cleanOrig = String(origPhone || '').trim();
+  const cleanNewPhone = String(profileData.phone || '').trim();
+  if (!cleanNewPhone) return;
+  if (cleanOrig && cleanOrig !== cleanNewPhone) {
+    delete store[cleanOrig];
+  }
+  store[cleanNewPhone] = {
+    name: String(profileData.name || '').trim() || 'Customer',
+    phone: cleanNewPhone,
+    email: String(profileData.email || '').trim(),
+    address: String(profileData.address || '').trim(),
+    notes: String(profileData.notes || '').trim(),
+    updatedAt: new Date().toISOString()
+  };
+  try {
+    localStorage.setItem(CUSTOMER_PROFILES_STORAGE_KEY, JSON.stringify(store));
+  } catch (e) {}
+}
+
 function buildCustomerStats() {
   const map = new Map();
+  const savedOverrides = getSavedCustomerProfiles();
 
   function ensure(phone, name) {
     if (!map.has(phone)) {
@@ -1936,6 +1978,7 @@ function buildCustomerStats() {
         ordersHistory: [],
         lastAddress: '',
         lastPlace: '',
+        notes: '',
         lastAddressDate: null,
         tier: 'new'
       });
@@ -1997,6 +2040,17 @@ function buildCustomerStats() {
     }
     touchActivity(c, booking.created_at);
     c.recentBookings.push(booking);
+  });
+
+  // Merge manual & edited customer profile overrides
+  Object.values(savedOverrides).forEach(ov => {
+    if (!ov || !ov.phone) return;
+    const c = ensure(ov.phone, ov.name);
+    if (ov.name) c.name = ov.name;
+    if (ov.email) c.email = ov.email;
+    if (ov.address) c.lastAddress = ov.address;
+    if (ov.notes) c.notes = ov.notes;
+    if (!c.lastActivity && ov.updatedAt) c.lastActivity = ov.updatedAt;
   });
 
   return [...map.values()]
@@ -4856,6 +4910,9 @@ function loadOrderIntoPos(order) {
     if (orderType === 'table' && $('pos-table-number')) {
       $('pos-table-number').value = parsedMeta.tableNumber || order.table_number || '';
     }
+    if ($('pos-waiter-select')) {
+      renderPosWaiterControls(parsedMeta.waiterName || '');
+    }
     if (orderType === 'delivery') {
       const rawAddr = parsedMeta.address || order.address || '';
       const matchedPlace = adminPlaces.find(p => p.name && rawAddr.toLowerCase().includes(p.name.toLowerCase()));
@@ -4882,13 +4939,19 @@ function loadOrderIntoPos(order) {
     const items = getItemsForOrder(order.id);
     const foodOnlyItems = (items || []).filter(isFoodDishItem);
     if (foodOnlyItems.length > 0) {
+      const catalogItems = typeof getCombinedFoodItems === 'function' ? getCombinedFoodItems() : (menuItems || []);
       posCart = foodOnlyItems.map(i => {
         const parsed = parseItemNameAndNotes(i.item_name || i.name);
         const unitP = Number(i.unit_price ?? i.price ?? (i.quantity > 0 ? (i.line_total / i.quantity) : 0) ?? 0);
+        const matchedCatalog = catalogItems.find(m =>
+          (i.menu_item_id && String(m.id) === String(i.menu_item_id)) ||
+          (parsed.name && String(m.name || '').toLowerCase() === String(parsed.name).toLowerCase())
+        );
         return {
           id: i.menu_item_id || null,
           name: parsed.name || i.item_name || i.name,
           price: unitP,
+          mrp: Number(i.mrp || matchedCatalog?.mrp || 0),
           qty: parseInt(i.quantity || i.qty || 1, 10),
           notes: i.notes || parsed.notes || ''
         };
@@ -5405,7 +5468,7 @@ function updateOnlineSoundToggleUI() {
 }
 
 export function updateOnlineOrdersBadges() {
-  const externalOrders = (orders || []).filter(o => isExternalOrder(o));
+  const externalOrders = (orders || []).filter(o => isExternalOrder(o, { cashierCreatedOrderIds }));
   const pendingOrders = externalOrders.filter(o => o.status === 'pending');
   const pendingCount = pendingOrders.length;
 
@@ -5423,10 +5486,10 @@ export function updateOnlineOrdersBadges() {
 
   // Update KPI counters
   const websiteOrders = externalOrders.filter(o => {
-    const s = getOrderSource(o);
+    const s = getOrderSource(o, { cashierCreatedOrderIds });
     return s === ORDER_SOURCES.WEBSITE_DELIVERY || s === ORDER_SOURCES.WEBSITE_PICKUP;
   });
-  const tableOrders = externalOrders.filter(o => getOrderSource(o) === ORDER_SOURCES.TABLE_QR);
+  const tableOrders = externalOrders.filter(o => getOrderSource(o, { cashierCreatedOrderIds }) === ORDER_SOURCES.TABLE_QR);
   const completedOrders = externalOrders.filter(o => o.status === 'delivered' || o.status === 'completed');
 
   if ($('online-kpi-pending')) $('online-kpi-pending').textContent = `${pendingCount} Order${pendingCount === 1 ? '' : 's'}`;
@@ -5668,17 +5731,17 @@ export function renderOnlineOrdersPanel() {
   updateOnlineOrdersBadges();
   updateOnlineSoundToggleUI();
 
-  // 1. Filter all external orders
-  let list = (orders || []).filter(o => isExternalOrder(o));
+  // 1. Filter all external orders strictly (Website or Table QR Ordering System only)
+  let list = (orders || []).filter(o => isExternalOrder(o, { cashierCreatedOrderIds }));
 
   // 2. Channel Filter
   if (onlineSourceFilter === 'website') {
     list = list.filter(o => {
-      const src = getOrderSource(o);
+      const src = getOrderSource(o, { cashierCreatedOrderIds });
       return src === ORDER_SOURCES.WEBSITE_DELIVERY || src === ORDER_SOURCES.WEBSITE_PICKUP;
     });
   } else if (onlineSourceFilter === 'table_qr') {
-    list = list.filter(o => getOrderSource(o) === ORDER_SOURCES.TABLE_QR);
+    list = list.filter(o => getOrderSource(o, { cashierCreatedOrderIds }) === ORDER_SOURCES.TABLE_QR);
   }
 
   // 3. Status Filter
@@ -6251,7 +6314,9 @@ export async function handleRealtimeOrderEvent(payload) {
 
     // Trigger non-blocking visual toast & chime for external orders
     if (isExternalOrder(newRecord)) {
-      processNotificationsAndAlerts([], orders, [newRecord], false);
+      if (isExternalOrder(newRecord, { cashierCreatedOrderIds })) {
+        processNotificationsAndAlerts([], orders, [newRecord], false);
+      }
     }
 
     // If currently on Online Orders panel, refresh grid; otherwise mark dirty without switching panels
@@ -7265,31 +7330,32 @@ function renderCustomers() {
     const waLink = cleanPhone ? `https://wa.me/91${cleanPhone.slice(-10)}` : '#';
 
     return `
-      <div class="adm-card" style="display:flex;flex-direction:column;gap:.75rem;padding:1.15rem;border-radius:14px;border:1px solid var(--adm-border);background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.03);">
+      <div class="adm-card adm-customer-profile-card" data-phone="${escapeHtml(c.phone)}" style="display:flex;flex-direction:column;gap:.75rem;padding:1.15rem;border-radius:12px;border:1px solid var(--adm-border);background:#fff;box-shadow:0 1px 2px rgba(15,23,42,.04);cursor:pointer;transition:border-color .15s, box-shadow .15s;">
         
         <!-- Header: Avatar, Name, Tier -->
         <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;">
           <div style="display:flex;align-items:center;gap:.75rem;">
-            <div class="adm-customer-avatar" style="width:42px;height:42px;font-size:1.1rem;background:#eef2ff;color:#4f46e5;font-weight:800;">
+            <div class="adm-customer-avatar" style="width:42px;height:42px;font-size:1.05rem;background:#f0fdfa;color:#0f766e;border:1px solid #99f6e4;font-weight:800;">
               ${initials(c.name)}
             </div>
             <div>
-              <div style="font-weight:800;color:#111827;font-size:.92rem;">${escapeHtml(c.name)}</div>
-              <a href="tel:${c.phone}" style="font-size:.78rem;color:#6366f1;text-decoration:none;font-weight:600;">📱 ${escapeHtml(c.phone)}</a>
+              <div style="font-weight:800;color:#0f172a;font-size:.94rem;">${escapeHtml(c.name)}</div>
+              <a href="tel:${c.phone}" onclick="event.stopPropagation()" style="font-size:.78rem;color:#0f766e;text-decoration:none;font-weight:700;">📱 ${escapeHtml(c.phone)}</a>
+              ${c.lastAddress ? `<div style="font-size:0.75rem;color:#64748b;margin-top:1px;">📍 ${escapeHtml(c.lastAddress)}</div>` : ''}
             </div>
           </div>
           <div>${tierBadge}</div>
         </div>
 
         <!-- Metrics Row -->
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem;background:#f8fafc;padding:.6rem .8rem;border-radius:10px;border:1px solid #f1f5f9;font-size:.8rem;">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem;background:#f8fafc;padding:.6rem .8rem;border-radius:8px;border:1px solid #f1f5f9;font-size:.8rem;">
           <div>
             <span style="color:var(--adm-muted);display:block;font-size:0.75rem;">Lifetime Spend</span>
-            <strong style="color:#059669;font-size:.92rem;">₹${Number(c.totalSpent || 0).toFixed(2)}</strong>
+            <strong style="color:#059669;font-size:.92rem;font-variant-numeric:tabular-nums;">₹${Number(c.totalSpent || 0).toFixed(2)}</strong>
           </div>
           <div>
             <span style="color:var(--adm-muted);display:block;font-size:0.75rem;">Total Visits</span>
-            <strong style="color:#111827;font-size:.92rem;">${totalVisits} visits</strong> (${c.orderCount} ord)
+            <strong style="color:#0f172a;font-size:.92rem;font-variant-numeric:tabular-nums;">${totalVisits} visits</strong> (${c.orderCount} ord)
           </div>
         </div>
 
@@ -7300,28 +7366,30 @@ function renderCustomers() {
             <div style="display:flex;gap:.3rem;flex-wrap:wrap;">
               ${topItems.map(([name, qty]) => `
                 <span style="background:#f1f5f9;color:#334155;padding:.15rem .45rem;border-radius:6px;font-size:0.75rem;font-weight:500;">
-                  ${escapeHtml(name)} <strong style="color:#6366f1;">(${qty})</strong>
+                  ${escapeHtml(name)} <strong style="color:#0f766e;">(${qty})</strong>
                 </span>
               `).join('')}
             </div>
           </div>
         ` : ''}
 
+        ${c.notes ? `<div style="font-size:0.75rem;color:#475569;background:#fffbeb;border:1px solid #fde68a;border-radius:6px;padding:.35rem .55rem;">📝 ${escapeHtml(c.notes)}</div>` : ''}
+
         <!-- Footer / Time & Actions -->
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:auto;padding-top:.5rem;border-top:1px solid var(--adm-border);font-size:.75rem;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-top:auto;padding-top:.55rem;border-top:1px solid var(--adm-border);font-size:.75rem;">
           <span style="color:var(--adm-muted);">
-            ⏱️ ${c.lastActivity ? timeSince(c.lastActivity) : 'No activity'}
+            ⏱️ ${c.lastActivity ? timeSince(c.lastActivity) : 'Saved profile'}
           </span>
           <div style="display:flex;gap:.35rem;align-items:center;">
-            <button type="button" class="adm-btn adm-btn-outline adm-btn-sm cust-history-btn" data-phone="${c.phone}" style="font-size:0.75rem;padding:.2rem .5rem;" title="View complete order history">
+            <button type="button" class="adm-btn adm-btn-outline adm-btn-sm cust-edit-btn" data-phone="${escapeHtml(c.phone)}" style="font-size:0.75rem;padding:.2rem .5rem;" title="Edit customer profile">
+              ✏️ Edit
+            </button>
+            <button type="button" class="adm-btn adm-btn-outline adm-btn-sm cust-history-btn" data-phone="${escapeHtml(c.phone)}" style="font-size:0.75rem;padding:.2rem .5rem;color:#0f766e;border-color:#99f6e4;background:#f0fdfa;" title="View complete order history">
               👁️ History
             </button>
             ${cleanPhone ? `
               <a href="${waLink}" target="_blank" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:.2rem .45rem;color:#16a34a;border-color:#bbf7d0;" title="Send WhatsApp message">
-                💬 WA
-              </a>
-              <a href="tel:${c.phone}" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:.2rem .45rem;color:#4f46e5;border-color:#c7d2fe;" title="Call customer">
-                📞
+                💬
               </a>
             ` : ''}
           </div>
@@ -7331,20 +7399,41 @@ function renderCustomers() {
     `;
   }).join('');
 
-  // Wire history button clicks
+  // Tap anywhere on card -> opens Profile & Order History
+  el.querySelectorAll('.adm-customer-profile-card').forEach(card => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('button, a')) return;
+      openCustomerHistoryModal(card.dataset.phone);
+    });
+  });
+
+  // Wire edit & history button clicks
+  el.querySelectorAll('.cust-edit-btn').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openCustomerEditModal(btn.dataset.phone);
+    });
+  });
   el.querySelectorAll('.cust-history-btn').forEach(btn => {
-    btn.addEventListener('click', () => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
       openCustomerHistoryModal(btn.dataset.phone);
     });
   });
 }
 
-function openCustomerHistoryModal(phone) {
+async function openCustomerHistoryModal(phone) {
   const allCustomers = buildCustomerStats();
   const c = allCustomers.find(x => x.phone === phone);
   if (!c) {
     showAdminToast('Customer profile not found.', 'error');
     return;
+  }
+
+  // Ensure order items are loaded for this customer's history
+  const histIds = (c.ordersHistory || []).map(o => o.id).filter(Boolean);
+  if (histIds.length > 0 && typeof ensureOrderItemsLoaded === 'function') {
+    await ensureOrderItemsLoaded(histIds);
   }
 
   // Header & Avatar
@@ -7353,6 +7442,16 @@ function openCustomerHistoryModal(phone) {
   if ($('cust-modal-phone-link')) {
     $('cust-modal-phone-link').textContent = c.phone;
     $('cust-modal-phone-link').href = `tel:${c.phone}`;
+  }
+  if ($('cust-modal-address-text')) {
+    $('cust-modal-address-text').textContent = c.lastAddress ? `• 📍 ${c.lastAddress}` : '';
+  }
+  if ($('cust-modal-notes-text')) {
+    $('cust-modal-notes-text').textContent = c.notes ? `📝 ${c.notes}` : '';
+  }
+  const editModalBtn = $('cust-modal-edit-btn');
+  if (editModalBtn) {
+    editModalBtn.onclick = () => openCustomerEditModal(c.phone);
   }
   if ($('cust-modal-lifetime-spend')) $('cust-modal-lifetime-spend').textContent = `₹${Number(c.totalSpent || 0).toFixed(2)}`;
   if ($('cust-modal-total-visits')) $('cust-modal-total-visits').textContent = `${c.orderCount + c.bookingCount}`;
@@ -7497,12 +7596,81 @@ function initCustomersListeners() {
   });
 
   $('customers-export-btn')?.addEventListener('click', exportCustomersCSV);
+  $('customers-add-btn')?.addEventListener('click', () => openCustomerEditModal(''));
+  $('cust-edit-modal-close-btn')?.addEventListener('click', closeCustomerEditModal);
+  $('cust-edit-cancel-btn')?.addEventListener('click', closeCustomerEditModal);
+  $('adm-customer-edit-modal')?.addEventListener('click', (e) => {
+    if (e.target === $('adm-customer-edit-modal')) closeCustomerEditModal();
+  });
+  $('cust-edit-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const origPhone = $('cust-edit-orig-phone')?.value?.trim() || '';
+    const name = $('cust-edit-name')?.value?.trim() || '';
+    const phone = $('cust-edit-phone')?.value?.trim() || '';
+    const email = $('cust-edit-email')?.value?.trim() || '';
+    const address = $('cust-edit-address')?.value?.trim() || '';
+    const notes = $('cust-edit-notes')?.value?.trim() || '';
+    if (!name || !phone) {
+      showAdminToast('Customer name and mobile number are required.', 'error');
+      return;
+    }
+
+    saveCustomerProfileOverride(origPhone || phone, { name, phone, email, address, notes });
+
+    // Also sync name/phone changes across matching existing orders in memory & DB
+    const targetPhone = origPhone || phone;
+    const matchingOrders = (orders || []).filter(o => o.customer_phone === targetPhone);
+    if (matchingOrders.length > 0) {
+      matchingOrders.forEach(o => {
+        o.customer_name = name;
+        o.customer_phone = phone;
+      });
+      try {
+        await insforge.database
+          .from('orders')
+          .update({ customer_name: name, customer_phone: phone })
+          .eq('customer_phone', targetPhone);
+      } catch (err) {
+        console.warn('[Customer Edit DB sync notice]:', err?.message || err);
+      }
+    }
+
+    closeCustomerEditModal();
+    renderCustomers();
+    if ($('adm-customer-history-modal')?.style.display === 'flex') {
+      openCustomerHistoryModal(phone);
+    }
+    showAdminToast(`Customer "${name}" profile saved! ✅`, 'success');
+  });
 
   // Modal close handlers
   $('cust-modal-close-btn')?.addEventListener('click', closeCustomerHistoryModal);
   $('adm-customer-history-modal')?.addEventListener('click', (e) => {
     if (e.target === $('adm-customer-history-modal')) closeCustomerHistoryModal();
   });
+}
+
+function openCustomerEditModal(phone = '') {
+  const modal = $('adm-customer-edit-modal');
+  if (!modal) return;
+  const all = buildCustomerStats();
+  const c = phone ? all.find(x => x.phone === phone) : null;
+  if ($('cust-edit-modal-title')) {
+    $('cust-edit-modal-title').textContent = c ? `✏️ Edit Customer: ${c.name}` : '➕ Add New Customer';
+  }
+  if ($('cust-edit-orig-phone')) $('cust-edit-orig-phone').value = c ? c.phone : '';
+  if ($('cust-edit-name')) $('cust-edit-name').value = c ? (c.name || '') : '';
+  if ($('cust-edit-phone')) $('cust-edit-phone').value = c ? (c.phone || '') : '';
+  if ($('cust-edit-email')) $('cust-edit-email').value = c ? (c.email || '') : '';
+  if ($('cust-edit-address')) $('cust-edit-address').value = c ? (c.lastAddress || '') : '';
+  if ($('cust-edit-notes')) $('cust-edit-notes').value = c ? (c.notes || '') : '';
+  modal.style.display = 'flex';
+  setTimeout(() => $('cust-edit-name')?.focus(), 50);
+}
+
+function closeCustomerEditModal() {
+  const modal = $('adm-customer-edit-modal');
+  if (modal) modal.style.display = 'none';
 }
 
 // ── Customer Analysis ────────────────────────────────────
@@ -8229,6 +8397,55 @@ window.executeTableTransfer = executeTableTransfer;
 window.executeTableSwap = executeTableSwap;
 window.updateNotesTableNumber = updateNotesTableNumber;
 
+function buildHoldTableSwitchOptionsHtml(currentTableNum) {
+  const totalTables = typeof getTotalTablesCount === 'function' ? getTotalTablesCount() : 19;
+  const activeSessions = getActiveTableSessions();
+  const occupiedSet = new Set(activeSessions.map(s => Number(s.tableNumber)));
+  let html = '';
+  for (let n = 1; n <= totalTables; n++) {
+    const isCur = Number(currentTableNum) === n;
+    const isOcc = occupiedSet.has(n);
+    const label = isCur ? `Table ${n} (Current)` : (isOcc ? `Table ${n} (Occupied · Swap)` : `Table ${n} (Free)`);
+    html += `<option value="${n}" ${isCur ? 'selected' : ''}>${label}</option>`;
+  }
+  return html;
+}
+
+async function reassignHoldTableInline(oldTableNum, newTableNum) {
+  const src = parseInt(oldTableNum, 10);
+  const tgt = parseInt(newTableNum, 10);
+  if (!src || !tgt || src === tgt) return false;
+  const activeSessions = getActiveTableSessions();
+  const targetOccupied = activeSessions.some(s => Number(s.tableNumber) === tgt);
+
+  let ok = false;
+  if (targetOccupied) {
+    if (!confirm(`Table ${tgt} currently has an active session. Swap Table ${src} ⇄ Table ${tgt}?`)) {
+      return false;
+    }
+    ok = await executeTableSwap(src, tgt, 'Table swapped while on Hold');
+  } else {
+    ok = await executeTableTransfer(src, tgt, 'Table changed while on Hold');
+  }
+
+  if (ok) {
+    if (holdModalContext && Number(holdModalContext.tableNumber) === src) {
+      holdModalContext.tableNumber = tgt;
+      if ($('hold-modal-title')) {
+        $('hold-modal-title').innerHTML = `<span>🍽️ Manage &amp; Edit Dishes — Table ${tgt}</span>`;
+      }
+      if ($('hold-modal-table-switcher')) {
+        $('hold-modal-table-switcher').innerHTML = buildHoldTableSwitchOptionsHtml(tgt);
+      }
+    }
+    renderHoldOrdersPanel();
+    renderTablesPanel();
+    renderBillingQuickCards();
+    renderOrdersTable();
+  }
+  return ok;
+}
+
 function renderHoldOrdersPanel() {
   const search = ($('hold-orders-search')?.value || '').toLowerCase().trim();
   const tableSessions = getActiveTableSessions();
@@ -8296,10 +8513,14 @@ function renderHoldOrdersPanel() {
       <div class="adm-hold-card" data-table-number="${sess.tableNumber}" style="border-top:4px solid #6366f1;">
         <div class="adm-hold-card-head">
           <div style="flex:1;">
-            <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;">
               <span style="background:#eef2ff;color:#4f46e5;font-size:.85rem;font-weight:900;padding:.2rem .65rem;border-radius:999px;border:1px solid #c7d2fe;">
                 🪑 Table ${sess.tableNumber}
               </span>
+              <select class="hold-table-reassign-select" data-current-table="${sess.tableNumber}" title="Change Table Number while in Hold" style="font-size:0.75rem;font-weight:700;padding:0.16rem 0.45rem;border-radius:6px;border:1px solid #cbd5e1;background:#f8fafc;color:#334155;cursor:pointer;">
+                <option value="">⇄ Change Table...</option>
+                ${buildHoldTableSwitchOptionsHtml(sess.tableNumber)}
+              </select>
               <span style="background:#ecfdf5;color:#059669;font-size:0.75rem;font-weight:700;padding:.15rem .45rem;border-radius:999px;">
                 ● Active Dining Session
               </span>
@@ -8432,6 +8653,19 @@ function renderHoldOrdersPanel() {
       if (!session) return;
       const primaryOrder = session.orders[0];
       await printKOT(primaryOrder, session.consolidatedItems, { isReprint: true });
+    });
+  });
+
+  container.querySelectorAll('.hold-table-reassign-select').forEach(sel => {
+    sel.addEventListener('change', async () => {
+      const oldTbl = parseInt(sel.dataset.currentTable, 10);
+      const newTbl = parseInt(sel.value, 10);
+      if (!oldTbl || !newTbl || oldTbl === newTbl) {
+        sel.value = oldTbl || '';
+        return;
+      }
+      const moved = await reassignHoldTableInline(oldTbl, newTbl);
+      if (!moved) sel.value = oldTbl;
     });
   });
 
@@ -9745,10 +9979,13 @@ function renderTablesHoldSection(search = '') {
       <div class="adm-hold-card" data-table-number="${sess.tableNumber}" style="border-top:4px solid #f97316;">
         <div class="adm-hold-card-head">
           <div style="flex:1;">
-            <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:.45rem;flex-wrap:wrap;">
               <span style="background:#fff7ed;color:#c2410c;font-size:.85rem;font-weight:900;padding:.2rem .65rem;border-radius:999px;border:1px solid #fed7aa;">
                 🪑 Table ${sess.tableNumber}
               </span>
+              <select class="tables-hold-reassign-select" data-current-table="${sess.tableNumber}" title="Change Table Number while in Hold" style="font-size:0.75rem;font-weight:700;padding:0.16rem 0.4rem;border-radius:6px;border:1px solid #fed7aa;background:#fffaf5;color:#9a3412;cursor:pointer;">
+                ${buildHoldTableSwitchOptionsHtml(sess.tableNumber)}
+              </select>
               <span class="adm-pill" style="background:#fff3e6;color:#f2994a;border:1px solid #fed7aa;font-weight:700;">
                 🟠 On Hold
               </span>
@@ -9829,6 +10066,20 @@ function renderTablesHoldSection(search = '') {
       const session = getActiveTableSessions().find(s => s.tableNumber === tableNum);
       if (!session) return;
       await printKOT(session.orders[0], session.consolidatedItems, { isReprint: true });
+    });
+  });
+
+  container.querySelectorAll('.tables-hold-reassign-select').forEach(sel => {
+    sel.addEventListener('change', async (e) => {
+      e.stopPropagation();
+      const oldTbl = parseInt(sel.dataset.currentTable, 10);
+      const newTbl = parseInt(sel.value, 10);
+      if (!oldTbl || !newTbl || oldTbl === newTbl) {
+        sel.value = oldTbl || '';
+        return;
+      }
+      const moved = await reassignHoldTableInline(oldTbl, newTbl);
+      if (!moved) sel.value = oldTbl;
     });
   });
 
@@ -12044,7 +12295,60 @@ function getCombinedFoodItems() {
   return items;
 }
 
+const CUSTOM_MENU_CATEGORIES_KEY = 'limra_custom_menu_categories_v1';
+
+function getCustomMenuCategories() {
+  try {
+    const raw = localStorage.getItem(CUSTOM_MENU_CATEGORIES_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter(c => c && c.key && c.label) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function saveCustomMenuCategoriesList(list) {
+  try {
+    localStorage.setItem(CUSTOM_MENU_CATEGORIES_KEY, JSON.stringify(list));
+  } catch (e) {}
+}
+
+function hydrateCustomMenuCategories() {
+  const customCats = getCustomMenuCategories();
+  customCats.forEach(c => {
+    categoryLabels[c.key] = c.label;
+    categoryEmojis[c.key] = c.emoji || '🍽️';
+    if (!categoryImages[c.key]) categoryImages[c.key] = '/images/food_biryani.png';
+    if (!categoryTabOrder.includes(c.key)) categoryTabOrder.push(c.key);
+  });
+  syncCategorySelectOptions();
+}
+
+function syncCategorySelectOptions() {
+  const customCats = getCustomMenuCategories();
+  ['add-dish-category', 'edit-modal-item-category'].forEach(selId => {
+    const sel = $(selId);
+    if (!sel) return;
+    const prevVal = sel.value;
+    // Remove previously injected custom options first so deletions reflect cleanly
+    sel.querySelectorAll('option[data-custom-cat="true"]').forEach(opt => opt.remove());
+    customCats.forEach(c => {
+      if (!Array.from(sel.options).some(o => o.value === c.key)) {
+        const opt = document.createElement('option');
+        opt.value = c.key;
+        opt.dataset.customCat = 'true';
+        opt.textContent = `${c.emoji || '🍽️'} ${c.label}`;
+        sel.appendChild(opt);
+      }
+    });
+    if (prevVal && Array.from(sel.options).some(o => o.value === prevVal)) {
+      sel.value = prevVal;
+    }
+  });
+}
+
 function initFoodsFilters() {
+  hydrateCustomMenuCategories();
   const bar = $('foods-category-pills');
   if (!bar) return;
 
@@ -12052,11 +12356,14 @@ function initFoodsFilters() {
   const totalCount = allItems.length;
 
   const availableCats = new Set(allItems.map(f => f.category).filter(Boolean));
-  const orderedCats = categoryTabOrder.filter(c => availableCats.has(c));
+  const customKeys = new Set(getCustomMenuCategories().map(c => c.key));
+  const orderedCats = categoryTabOrder.filter(c => availableCats.has(c) || customKeys.has(c));
+  const extraCats = Array.from(availableCats).filter(c => !categoryTabOrder.includes(c));
+  const finalCatKeys = [...orderedCats, ...extraCats];
 
   const cats = [
     { key: 'all', label: '🍽️ All Dishes', count: totalCount },
-    ...orderedCats.map(key => {
+    ...finalCatKeys.map(key => {
       const emoji = categoryEmojis[key] || '🍲';
       const label = categoryLabels[key] || key;
       const count = allItems.filter(m => m.category === key).length;
@@ -12066,7 +12373,7 @@ function initFoodsFilters() {
 
   bar.innerHTML = cats.map(c => `
     <button type="button" class="pos-cat-pill ${foodMenuCategoryFilter === c.key ? 'active' : ''}" data-cat="${c.key}">
-      ${c.label} (${c.count})
+      ${escapeHtml(c.label)} (${c.count})
     </button>
   `).join('');
 
@@ -12120,7 +12427,10 @@ function renderFoods() {
   const inStockCount = allItems.filter(i => i.available !== false).length;
   const outOfStockCount = allItems.filter(i => i.available === false).length;
   const featuredCount = allItems.filter(i => i.featured === true).length;
-  const uniqueCategories = new Set(allItems.map(i => i.category)).size;
+  const uniqueCategories = new Set([
+    ...allItems.map(i => i.category).filter(Boolean),
+    ...getCustomMenuCategories().map(c => c.key)
+  ]).size;
 
   if ($('food-kpi-total')) $('food-kpi-total').textContent = `${totalDishes}`;
   if ($('food-kpi-instock')) $('food-kpi-instock').textContent = `${inStockCount}`;
@@ -12385,6 +12695,7 @@ function setupFoodControlListeners() {
       const item = all.find(m => String(m.id) === String(itemId));
       if (!item) return;
 
+      syncCategorySelectOptions();
       if ($('edit-modal-item-id')) $('edit-modal-item-id').value = item.id;
       if ($('edit-modal-item-name')) $('edit-modal-item-name').textContent = `✏️ Edit Dish: ${item.name}`;
       if ($('edit-modal-item-name-input')) $('edit-modal-item-name-input').value = item.name || '';
@@ -12757,10 +13068,109 @@ function setupAddDishModalListeners() {
     urlInputId: 'add-dish-image-url'
   });
 
+  hydrateCustomMenuCategories();
+
   openBtn?.addEventListener('click', () => {
+    syncCategorySelectOptions();
     if (form) form.reset();
     if (addPhotoUpload) addPhotoUpload.clear();
     if (modal) modal.style.display = 'flex';
+  });
+
+  // ── Add & Manage Custom Menu Categories Modal ──
+  const catModal = $('adm-add-category-modal');
+  const catForm = $('adm-add-category-form');
+  let _catSelectTargetId = null;
+
+  const renderCustomCategoriesList = () => {
+    const listEl = $('custom-categories-list');
+    if (!listEl) return;
+    const customCats = getCustomMenuCategories();
+    if (customCats.length === 0) {
+      listEl.innerHTML = `<span style="font-size:0.78rem;color:#64748b;">No custom categories added yet. Create one above!</span>`;
+      return;
+    }
+    listEl.innerHTML = customCats.map(c => `
+      <span style="display:inline-flex;align-items:center;gap:0.35rem;background:#ffffff;border:1px solid #cbd5e1;border-radius:999px;padding:0.2rem 0.55rem;font-size:0.78rem;font-weight:700;color:#0f172a;">
+        <span>${escapeHtml(c.emoji || '🍽️')} ${escapeHtml(c.label)}</span>
+        <button type="button" class="btn-remove-custom-cat" data-cat-key="${escapeHtml(c.key)}" style="background:none;border:none;color:#dc2626;font-weight:800;cursor:pointer;font-size:0.85rem;padding:0 2px;" title="Delete category">×</button>
+      </span>
+    `).join('');
+
+    listEl.querySelectorAll('.btn-remove-custom-cat').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.catKey;
+        const remaining = getCustomMenuCategories().filter(c => c.key !== key);
+        saveCustomMenuCategoriesList(remaining);
+        delete categoryLabels[key];
+        delete categoryEmojis[key];
+        const idx = categoryTabOrder.indexOf(key);
+        if (idx !== -1) categoryTabOrder.splice(idx, 1);
+        if (foodMenuCategoryFilter === key) foodMenuCategoryFilter = 'all';
+        syncCategorySelectOptions();
+        renderCustomCategoriesList();
+        initFoodsFilters();
+        renderFoods();
+        if (typeof renderCategoryPills === 'function') renderCategoryPills();
+        showAdminToast('Custom category removed.', 'info');
+      });
+    });
+  };
+
+  const openCategoryModal = (targetSelectId = null) => {
+    _catSelectTargetId = targetSelectId;
+    if (catForm) catForm.reset();
+    if ($('new-category-emoji')) $('new-category-emoji').value = '🍽️';
+    renderCustomCategoriesList();
+    catModal?.classList.add('active');
+    setTimeout(() => $('new-category-name')?.focus(), 40);
+  };
+
+  const closeCategoryModal = () => {
+    catModal?.classList.remove('active');
+    _catSelectTargetId = null;
+  };
+
+  $('foods-add-category-btn')?.addEventListener('click', () => openCategoryModal(null));
+  $('add-dish-new-cat-btn')?.addEventListener('click', () => openCategoryModal('add-dish-category'));
+  $('edit-modal-new-cat-btn')?.addEventListener('click', () => openCategoryModal('edit-modal-item-category'));
+  $('add-category-close-btn')?.addEventListener('click', closeCategoryModal);
+  $('add-category-cancel-btn')?.addEventListener('click', closeCategoryModal);
+  catModal?.addEventListener('click', (e) => {
+    if (e.target === catModal) closeCategoryModal();
+  });
+
+  catForm?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const label = $('new-category-name')?.value?.trim();
+    const emoji = $('new-category-emoji')?.value?.trim() || '🍽️';
+    if (!label) {
+      showAdminToast('Please enter a category name.', 'error');
+      return;
+    }
+    const slug = label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+    const key = slug || `custom-${Date.now()}`;
+    const current = getCustomMenuCategories();
+    if (categoryLabels[key] || current.some(c => c.key === key)) {
+      showAdminToast(`Category "${label}" already exists!`, 'info');
+      if (_catSelectTargetId && $(_catSelectTargetId)) $(_catSelectTargetId).value = key;
+      closeCategoryModal();
+      return;
+    }
+    current.push({ key, label, emoji });
+    saveCustomMenuCategoriesList(current);
+    hydrateCustomMenuCategories();
+    renderCustomCategoriesList();
+    initFoodsFilters();
+    renderFoods();
+    if (typeof renderCategoryPills === 'function') renderCategoryPills();
+    if (_catSelectTargetId && $(_catSelectTargetId)) {
+      $(_catSelectTargetId).value = key;
+      closeCategoryModal();
+    } else {
+      $('new-category-name').value = '';
+    }
+    showAdminToast(`Category "${emoji} ${label}" added!`, 'success');
   });
 
   const closeModal = () => {
@@ -13023,12 +13433,40 @@ export function switchPanel(panelId, pushHistory = true) {
     'customer-analysis': 'daily-sales-report',
     'analytics': 'daily-sales-report',
     'settings': 'settings',
-    'customers': 'settings',
+    'customers': 'customers',
+    'staff-manager': 'staff-manager',
     'bookings': 'settings',
     'printer': 'settings',
     'profile': 'settings'
   };
   const activeWorkspace = workspaceMap[panelId] || panelId;
+
+  const panelTitleMap = {
+    'dashboard': 'Dashboard',
+    'order-detail': 'POS Billing',
+    'online-orders': 'Online Orders',
+    'orders': 'Orders Hub',
+    'hold-orders': 'Orders Hub · Hold',
+    'closed-orders': 'Orders Hub · Closed',
+    'tables': 'Tables Floor',
+    'kitchen': 'Kitchen KDS',
+    'foods': 'Menu & Catalog',
+    'combos': 'Menu & Catalog · Combos',
+    'coupons': 'Menu & Catalog · Coupons',
+    'places': 'Menu & Catalog · Delivery Zones',
+    'stock': 'Stock & FIFO',
+    'customers': 'Customer Directory',
+    'staff-manager': 'Staff & Waiter Manager',
+    'daily-sales-report': 'Reports & Sales',
+    'customer-analysis': 'Customer Analytics',
+    'analytics': 'Analytics',
+    'settings': 'Settings',
+    'bookings': 'Table Bookings',
+    'printer': 'Printer Settings',
+    'profile': 'Profile'
+  };
+  const headerTitleEl = $('adm-header-title');
+  if (headerTitleEl) headerTitleEl.textContent = panelTitleMap[panelId] || 'LIMRA Workspace';
 
   // RBAC Permission Check
   if (currentAdminUser && typeof hasStaffPermission === 'function' && !hasStaffPermission(activeWorkspace)) {
@@ -13084,6 +13522,7 @@ export function switchPanel(panelId, pushHistory = true) {
   }
 
   if (panelId === 'customers') renderCustomers();
+  if (panelId === 'staff-manager') initStaffManagerPanel();
   if (panelId === 'customer-analysis') renderCustomerAnalysis();
   if (panelId === 'analytics') renderAnalytics();
   if (panelId === 'foods') { loadAndRenderFoods(); }
@@ -15291,14 +15730,6 @@ function initDashboardUI() {
     }
   });
 
-  $('global-search')?.addEventListener('input', () => {
-    const q = getGlobalSearch();
-    if (q) switchPanel('orders');
-    renderOrdersTable();
-    renderCustomers();
-    renderCustomerAnalysis();
-  });
-
   // Restore saved desktop sidebar collapsed preference on load
   if (window.innerWidth >= 1024 && localStorage.getItem('adm_sidebar_collapsed') === 'true') {
     $('dashboard')?.classList.add('sidebar-collapsed');
@@ -15952,16 +16383,24 @@ async function selectQZPrinter() {
 }
 
 function generateReceiptHtml(order) {
-  const items = getItemsForOrder(order.id);
+  const items = enrichBillItemsWithMrp(getItemsForOrder(order.id));
   const itemsSubtotal = items.reduce((s, i) => s + Number(i.line_total), 0);
+  const totalMrpSavings = Math.round(items.reduce((s, i) => s + Number(i.mrp_discount_total || 0), 0) * 100) / 100;
   const parsedMeta = parseNotesMetadata(order.notes, order);
   
   // Format items rows
   const itemRowsHtml = items.map(item => {
+    const mrpUnit = Number(item.resolved_mrp || 0);
+    const actualUnit = Number(item.unit_price || item.price || 0);
+    const discUnit = Number(item.mrp_discount_unit || 0);
+    const mrpRow = (mrpUnit > actualUnit && discUnit > 0)
+      ? `<div style="font-size: 10px; font-weight: bold; color: #000; margin-top: 2px;">MRP ₹${mrpUnit.toFixed(0)} | Disc ₹${discUnit.toFixed(0)} | Net ₹${actualUnit.toFixed(0)}</div>`
+      : '';
     return `
       <tr>
         <td style="padding: 5px 0; font-family: monospace; font-size: 12px; color: #000; text-align: left; vertical-align: top;">
           ${escapeHtml(item.item_name)}
+          ${mrpRow}
         </td>
         <td style="padding: 5px 0; font-family: monospace; font-size: 12px; color: #000; text-align: center; vertical-align: top;">
           ${item.quantity}
@@ -16067,6 +16506,12 @@ function generateReceiptHtml(order) {
           <span>NET AMOUNT:</span>
           <span>₹${Number(computeOrderTaxDetails(order).grandTotal || order.total_amount).toFixed(2)}</span>
         </div>
+        ${totalMrpSavings > 0 ? `
+          <div style="display: flex; justify-content: space-between; font-weight: bold; font-size: 11px; border-top: 1px dashed #000; padding-top: 3px; margin-top: 3px;">
+            <span>YOU SAVED (MRP DISC):</span>
+            <span>₹${totalMrpSavings.toFixed(2)}</span>
+          </div>
+        ` : ''}
       </div>
       
       <!-- Payment status -->
@@ -18661,7 +19106,8 @@ async function generateBillPreviewHtml(order, items) {
   const rowPadding = isUltraCompact ? '1.5px 0' : (isCompact ? '2.5px 0' : '3.5px 0');
 
   // Filter out any non-food items
-  const foodItems = items.filter(i => !/delivery|discount|tax|fee/i.test(i.item_name || i.name || ''));
+  const foodItems = enrichBillItemsWithMrp(items.filter(i => !/delivery|discount|tax|fee/i.test(i.item_name || i.name || '')));
+  const totalMrpSavings = Math.round(foodItems.reduce((s, i) => s + Number(i.mrp_discount_total || 0), 0) * 100) / 100;
   const subtotal = foodItems.reduce((s, i) => s + (i.price * i.qty), 0);
   
   // Sample 10% discount for preview demonstration if items match mock
@@ -18675,14 +19121,22 @@ async function generateBillPreviewHtml(order, items) {
   const roundOff = Math.round((grandTotal - unroundedTotal) * 100) / 100;
   const timeStr = new Date().toLocaleString('en-IN', { day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true });
 
-  const rows = foodItems.map(i => `
+  const rows = foodItems.map(i => {
+    const mrpUnit = Number(i.resolved_mrp || 0);
+    const actualUnit = Number(i.price || i.unit_price || 0);
+    const discUnit = Number(i.mrp_discount_unit || 0);
+    const mrpLine = (mrpUnit > actualUnit && discUnit > 0)
+      ? `<div style="font-size:${subFontSize};font-weight:700;color:#000;margin-top:1px;">MRP ₹${mrpUnit.toFixed(0)} | Disc ₹${discUnit.toFixed(0)} | Net ₹${actualUnit.toFixed(0)}</div>`
+      : '';
+    return `
     <tr style="border-bottom:none;">
-      <td style="padding:${rowPadding};font-size:${fontSizePx};font-weight:${boldItems ? '800' : '700'};color:#000;text-align:left;vertical-align:top;width:52%;">${escapeHtml(i.name || i.item_name)}</td>
+      <td style="padding:${rowPadding};font-size:${fontSizePx};font-weight:${boldItems ? '800' : '700'};color:#000;text-align:left;vertical-align:top;width:52%;">${escapeHtml(i.name || i.item_name)}${mrpLine}</td>
       <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:center;font-weight:900;color:#000;vertical-align:top;width:12%;">${i.qty || i.quantity}</td>
-      <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;padding-right:4px;font-weight:700;color:#000;vertical-align:top;width:16%;font-variant-numeric:tabular-nums;">₹${Number(i.price || i.unit_price).toFixed(0)}</td>
-      <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;font-weight:900;color:#000;vertical-align:top;width:20%;font-variant-numeric:tabular-nums;">₹${Number((i.price || i.unit_price)*(i.qty || i.quantity)).toFixed(2)}</td>
+      <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;padding-right:4px;font-weight:700;color:#000;vertical-align:top;width:16%;font-variant-numeric:tabular-nums;">₹${actualUnit.toFixed(0)}</td>
+      <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;font-weight:900;color:#000;vertical-align:top;width:20%;font-variant-numeric:tabular-nums;">₹${Number(actualUnit*(i.qty || i.quantity)).toFixed(2)}</td>
     </tr>
-  `).join('');
+  `;
+  }).join('');
 
   const feedLines = Math.max(1, p.bill_bottom_feed ? Math.min(3, p.bill_bottom_feed) : 2);
   const feedSpaces = '<br/>'.repeat(feedLines);
@@ -18751,6 +19205,7 @@ async function generateBillPreviewHtml(order, items) {
         <div style="display:flex;justify-content:space-between;font-weight:${boldTotals ? '900' : '800'};font-size:${totalFontSize};border-top:1.5px solid #000;border-bottom:3px double #000;margin-top:2px;padding:3.5px 0;color:#000;">
           <span>GRAND TOTAL:</span><span>${formatBillAmount(grandTotal)}</span>
         </div>
+        ${totalMrpSavings > 0 ? `<div style="text-align:center;font-size:${subFontSize};font-weight:900;padding:2px 0;border-bottom:1px dashed #000;color:#000;">YOU SAVED ON MRP: ₹${totalMrpSavings.toFixed(2)}</div>` : ''}
       </div>
 
       <div style="border-bottom:1px dashed #000;margin-bottom:3px;padding-bottom:2px;font-size:${subFontSize};font-weight:800;display:flex;justify-content:space-between;color:#000;">
@@ -19675,7 +20130,7 @@ function renderPosPlaceChips() {
     const charge = parseFloat(p.charge || p.delivery_charge || p.delivery_fee || 0);
     const isSelected = posSelectedPlace && posSelectedPlace.name.toLowerCase() === p.name.toLowerCase();
     return `
-      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-place-chip-btn ${isSelected ? 'active' : ''}" data-name="${escapeHtml(p.name)}" data-charge="${charge}" style="font-size:.75rem;padding:.2rem .5rem;border-radius:999px;cursor:pointer;${isSelected ? 'background:#e0e7ff;border-color:#6366f1;color:#4338ca;font-weight:700;' : ''}">
+      <button type="button" class="pos-place-chip-btn ${isSelected ? 'active' : ''}" data-name="${escapeHtml(p.name)}" data-charge="${charge}">
         📍 ${escapeHtml(p.name)} <span style="color:${isSelected ? '#4338ca' : '#059669'};font-weight:700;">(₹${charge})</span>
       </button>
     `;
@@ -19704,8 +20159,8 @@ function selectPosPlace(place) {
     searchInp.classList.remove('pos-input-invalid');
   }
   if (chip && chipText) {
-    chipText.innerHTML = `📍 <strong>${escapeHtml(place.name)}</strong> — Delivery Charge: <strong>₹${Number(place.charge).toFixed(0)}</strong>`;
-    chip.style.display = 'flex';
+    chipText.innerHTML = `📍 <strong>${escapeHtml(place.name)}</strong> (₹${Number(place.charge).toFixed(0)})`;
+    chip.style.display = 'inline-flex';
   }
   if (feeInp) {
     feeInp.value = place.charge;
@@ -20712,12 +21167,17 @@ async function buildOrderFromPos(action) {
 
   const payMode = $('pos-payment-mode')?.value || 'cash';
   const notes = $('pos-notes')?.value?.trim() || '';
+  const selectedWaiter = ($('pos-waiter-select')?.value || '').trim();
   const t = getPosCartTotals();
 
   let notesStr = '[SOURCE: pos]';
   if (posOrderType === 'table') notesStr += ` [TABLE: ${tableNum}]`;
   else if (posOrderType === 'delivery') notesStr += ` [DELIVERY] Place: ${selectedPlaceName || 'N/A'} | Address: ${fullDeliveryAddress} | Delivery charge: ₹${t.deliveryFee.toFixed(2)} [DELIVERY_FEE: ${t.deliveryFee}]`;
   else notesStr += ' [SELF PICKUP]';
+
+  if (posOrderType === 'table' && selectedWaiter) {
+    notesStr += ` [WAITER: ${selectedWaiter}]`;
+  }
 
   if (action === 'bill') {
     notesStr += ` [FINAL_BILL] [BILLED_UNPAID]`;
@@ -21250,6 +21710,58 @@ async function getCachedReviewQr(url) {
   return _cachedReviewQrDataUrl;
 }
 
+function resolveItemMrpPricing(item = {}, catalogItems = null) {
+  const actualUnit = Number(item.unit_price ?? item.price ?? 0);
+  const qty = Math.max(1, Number(item.quantity ?? item.qty ?? 1));
+  const noteStr = String(item.notes || '');
+  const noteMrpMatch = noteStr.match(/\[MRP:\s*([\d.]+)\]/i);
+  let resolvedMrp = Number(item.resolved_mrp || item.mrp || (noteMrpMatch ? noteMrpMatch[1] : 0) || 0);
+
+  if (!resolvedMrp || resolvedMrp <= actualUnit) {
+    const list = Array.isArray(catalogItems) ? catalogItems : (typeof getCombinedFoodItems === 'function' ? getCombinedFoodItems() : (menuItems || []));
+    const parsed = typeof parseItemNameAndNotes === 'function' ? parseItemNameAndNotes(item.item_name || item.name || '') : { name: item.item_name || item.name || '' };
+    const cleanName = String(parsed.name || item.item_name || item.name || '')
+      .replace(/^🍱\s*\[COMBO\]\s*/i, '')
+      .trim()
+      .toLowerCase();
+    const matched = list.find(m =>
+      (item.menu_item_id && String(m.id) === String(item.menu_item_id)) ||
+      (item.id && String(m.id) === String(item.id)) ||
+      (cleanName && String(m.name || '').trim().toLowerCase() === cleanName)
+    );
+    if (matched && Number(matched.mrp || 0) > actualUnit) {
+      resolvedMrp = Number(matched.mrp);
+    }
+  }
+
+  const hasMrpDiscount = resolvedMrp > actualUnit && actualUnit >= 0;
+  const mrpUnit = hasMrpDiscount ? resolvedMrp : 0;
+  const discUnit = hasMrpDiscount ? Math.round((mrpUnit - actualUnit) * 100) / 100 : 0;
+  const discTotal = hasMrpDiscount ? Math.round(discUnit * qty * 100) / 100 : 0;
+  return {
+    hasMrpDiscount,
+    mrpUnit,
+    actualUnit,
+    discUnit,
+    discTotal,
+    cleanItemNote: noteStr.replace(/\[MRP:[^\]]+\]/gi, '').trim()
+  };
+}
+
+function enrichBillItemsWithMrp(items = []) {
+  const catalogItems = typeof getCombinedFoodItems === 'function' ? getCombinedFoodItems() : (menuItems || []);
+  return (items || []).map(i => {
+    const info = resolveItemMrpPricing(i, catalogItems);
+    return {
+      ...i,
+      resolved_mrp: info.mrpUnit,
+      mrp_discount_unit: info.discUnit,
+      mrp_discount_total: info.discTotal,
+      clean_item_note: info.cleanItemNote
+    };
+  });
+}
+
 async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {}) {
   if (!order) order = {};
   const isReprint = Boolean(options && options.isReprint);
@@ -21284,9 +21796,10 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const parsedMeta = parseNotesMetadata(order.notes, order);
   const allItems = (itemsList && itemsList.length > 0) ? itemsList : (order.id ? getItemsForOrder(order.id) : []);
   
-  // Strictly filter items to food & drinks only, then consolidate duplicate rounds
+  // Strictly filter items to food & drinks only, then consolidate duplicate rounds and enrich MRP
   const rawItems = (allItems || []).filter(i => i && !/delivery|discount|tax|fee/i.test(i.item_name || i.name || ''));
-  const items = consolidateOrderItems(rawItems);
+  const items = enrichBillItemsWithMrp(consolidateOrderItems(rawItems));
+  const totalMrpSavings = Math.round(items.reduce((sum, i) => sum + Number(i.mrp_discount_total || 0), 0) * 100) / 100;
   const subtotal = items.reduce((sum, i) => sum + Number(i.line_total || (i.price * i.qty) || 0), 0);
   
   // Parse order type, discount, taxes, and delivery charges
@@ -21337,15 +21850,23 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const invoiceBadge = `${showDuplicateBanner ? 'DUPLICATE TAX INVOICE' : 'TAX INVOICE'} — ${orderTypeLabel}`;
 
   const itemRowsHtml = items.map(i => {
-    const itemNote = (i.notes || (parsedMeta.itemsNotes && parsedMeta.itemsNotes[i.item_name || i.name]) || '').trim();
+    const itemNote = (i.clean_item_note || (parsedMeta.itemsNotes && parsedMeta.itemsNotes[i.item_name || i.name]) || '').replace(/\[MRP:[^\]]+\]/gi, '').trim();
+    const mrpUnit = Number(i.resolved_mrp || 0);
+    const actualUnit = Number(i.unit_price || i.price || 0);
+    const discUnit = Number(i.mrp_discount_unit || 0);
+    const qtyVal = Number(i.quantity || i.qty || 1);
+    const mrpLineHtml = (mrpUnit > actualUnit && discUnit > 0)
+      ? `<div style="font-size:${subFontSize};font-weight:700;color:#000;margin-top:1px;">MRP ₹${mrpUnit.toFixed(0)} | Disc ₹${discUnit.toFixed(0)}${qtyVal > 1 ? ` (×${qtyVal}=₹${Number(i.mrp_discount_total || discUnit * qtyVal).toFixed(0)})` : ''} | Net ₹${actualUnit.toFixed(0)}</div>`
+      : '';
     return `
       <tr style="border-bottom:1px dashed #000;">
         <td style="padding:${rowPadding};font-size:${fontSizePx};font-weight:${boldItems ? '800' : '700'};line-height:1.2;color:#000;word-break:break-word;vertical-align:top;">
           ${escapeHtml(i.item_name || i.name)}
+          ${mrpLineHtml}
           ${itemNote ? `<div style="font-size:${subFontSize};font-style:italic;font-weight:700;color:#000;margin-top:1px;">↳ Note: ${escapeHtml(itemNote)}</div>` : ''}
         </td>
         <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:center;font-weight:900;color:#000;vertical-align:top;">${i.quantity || i.qty}</td>
-        <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;padding-right:4px;font-weight:700;color:#000;vertical-align:top;font-variant-numeric:tabular-nums;">₹${Number(i.unit_price || i.price || 0).toFixed(0)}</td>
+        <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;padding-right:4px;font-weight:700;color:#000;vertical-align:top;font-variant-numeric:tabular-nums;">₹${actualUnit.toFixed(0)}</td>
         <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;font-weight:900;color:#000;vertical-align:top;font-variant-numeric:tabular-nums;">₹${Number(i.line_total || ((i.price || i.unit_price) * (i.qty || i.quantity)) || 0).toFixed(2)}</td>
       </tr>
     `;
@@ -21449,6 +21970,11 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
         <div style="display:flex;justify-content:space-between;font-weight:${boldTotals ? '900' : '800'};font-size:${totalFontSize};border-top:1.5px solid #000;border-bottom:1.5px solid #000;margin-top:2px;padding:3px 0;color:#000;">
           <span>GRAND TOTAL:</span><span>${formatBillAmount(grandTotal)}</span>
         </div>
+        ${totalMrpSavings > 0 ? `
+          <div style="text-align:center;font-size:${subFontSize};font-weight:900;padding:2.5px 0;border-bottom:1px dashed #000;color:#000;">
+            YOU SAVED ON MRP: ₹${totalMrpSavings.toFixed(2)}
+          </div>
+        ` : ''}
       </div>
       
       <div style="border-bottom:1px dashed #000;margin-bottom:3px;padding-bottom:2px;font-size:${subFontSize};font-weight:800;display:flex;justify-content:space-between;color:#000;">
@@ -21523,10 +22049,11 @@ async function printOrderReceiptWithTax(order, itemsList, options = {}) {
     }
 
     const p = printerSettings;
-    const html = await generateBillWithTaxHtml(order, items, options);
+    const enrichedEscposItems = enrichBillItemsWithMrp(items);
+    const html = await generateBillWithTaxHtml(order, enrichedEscposItems, options);
     let escposText = '';
     try {
-      escposText = buildEscPosBill(order, items, p, options);
+      escposText = buildEscPosBill(order, enrichedEscposItems, p, options);
     } catch (e) {
       console.warn('[ESC/POS] Error building Bill command stream:', e);
     }
@@ -22003,6 +22530,26 @@ async function openHoldEditModal(idOrTableNum, initialTab = 'edit') {
   if (titleEl) {
     titleEl.innerHTML = `<span>🍽️ Manage &amp; Edit Dishes — ${tNum ? `Table ${tNum}` : `Order #${ordNo}`}</span>`;
   }
+  const tblEditWrap = $('hold-modal-table-edit-wrap');
+  const tblSwitcher = $('hold-modal-table-switcher');
+  if (tblEditWrap && tblSwitcher) {
+    if (tNum) {
+      tblEditWrap.style.display = 'inline-flex';
+      tblSwitcher.innerHTML = buildHoldTableSwitchOptionsHtml(tNum);
+      tblSwitcher.onchange = async () => {
+        const curTbl = Number(holdModalContext.tableNumber);
+        const targetTbl = parseInt(tblSwitcher.value, 10);
+        if (!curTbl || !targetTbl || curTbl === targetTbl) {
+          tblSwitcher.value = String(curTbl || '');
+          return;
+        }
+        const moved = await reassignHoldTableInline(curTbl, targetTbl);
+        if (!moved) tblSwitcher.value = String(curTbl);
+      };
+    } else {
+      tblEditWrap.style.display = 'none';
+    }
+  }
   if (subEl) {
     subEl.textContent = `Customer: ${custName} ${custPhone ? `(${custPhone})` : ''} · ${holdModalContext.existingItems.length} Dishes Currently Ordered`;
   }
@@ -22077,6 +22624,9 @@ function switchHoldModalTab(tab) {
     if ($('hold-modal-search')) $('hold-modal-search').value = '';
     renderHoldModalCategories();
     renderHoldModalFoodGrid('');
+    setTimeout(() => {
+      $('hold-modal-search')?.focus();
+    }, 60);
   }
 }
 
@@ -22269,8 +22819,10 @@ function renderHoldModalFoodGrid(filterText) {
   const q = (filterText || '').toLowerCase().trim();
   const source = getCombinedFoodItems();
   const matchCats = categoryAliases[holdModalContext.activeCat] || [holdModalContext.activeCat];
+  const vegOnly = $('hold-modal-veg-btn')?.dataset.vegOnly === 'true';
 
   const filtered = source.filter(f => {
+    if (vegOnly && !isFoodVeg(f)) return false;
     const catLower = (f.category || '').toLowerCase();
     const activeLower = (holdModalContext.activeCat || '').toLowerCase();
     const matchesCat = (activeLower === 'all') ||
@@ -22291,12 +22843,11 @@ function renderHoldModalFoodGrid(filterText) {
   if (countEl) countEl.textContent = `${filtered.length} Dishes`;
 
   if (!filtered.length) {
-    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--adm-muted);font-size:.85rem;padding:3rem 1rem;">No dishes found matching your search.</div>';
+    grid.innerHTML = '<div style="grid-column:1/-1;text-align:center;color:var(--adm-muted);font-size:.85rem;padding:2.5rem 1rem;">No dishes found matching your search.</div>';
     return;
   }
 
   grid.innerHTML = filtered.map(f => {
-    const imgUrl = f.image || categoryImages[f.category] || '/images/food_starters.png';
     const cartItem = holdModalContext.newItemsCart.find(i => (f.id && String(i.id) === String(f.id)) || (i.name && f.name && i.name.toLowerCase() === f.name.toLowerCase()));
     const cartQty = cartItem ? cartItem.qty : 0;
     const isVeg = isFoodVeg(f);
@@ -22304,28 +22855,32 @@ function renderHoldModalFoodGrid(filterText) {
     const catEmoji = f.isCombo ? '🍱' : (categoryEmojis[f.category] || '🍽️');
 
     return `
-      <div class="hold-dish-card ${cartQty > 0 ? 'in-cart' : ''}" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">
-        <div class="hold-dish-img-box">
-          <img src="${imgUrl}" alt="${escapeHtml(f.name)}" onerror="this.onerror=null;this.src='/images/food_starters.png';" />
-          <span class="hold-dish-veg-badge pos-veg-badge ${isVeg ? 'veg' : 'nonveg'}" title="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}">
+      <div class="hold-dish-card hold-dish-fast-tile ${cartQty > 0 ? 'in-cart' : ''}" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">
+        <div class="hold-fast-top">
+          <span class="pos-veg-badge ${isVeg ? 'veg' : 'nonveg'}" style="position:static;flex-shrink:0;" title="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}">
             <span class="pos-veg-dot"></span>
           </span>
-          ${cartQty > 0 ? `<span class="hold-dish-cart-badge">${cartQty} in cart</span>` : ''}
+          <span class="hold-fast-cat">${catEmoji} ${escapeHtml(catLabel)}</span>
+          ${cartQty > 0 ? `<span class="hold-fast-qty-pill">×${cartQty}</span>` : ''}
         </div>
-        <div class="hold-dish-body">
-          <div class="hold-dish-category-tag">${catEmoji} ${escapeHtml(catLabel)}</div>
-          <div class="hold-dish-title" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
-          <div class="hold-dish-footer">
-            <span class="hold-dish-price">₹${Number(f.price).toFixed(0)}</span>
-            <button type="button" class="hold-dish-add-btn" title="Add ${escapeHtml(f.name)}" style="${cartQty > 0 ? 'background:#4f46e5;color:#ffffff;border-color:#4f46e5;' : ''}">${cartQty > 0 ? `✓ ${cartQty} Added` : '+ Add'}</button>
-          </div>
+        <div class="hold-dish-title" title="${escapeHtml(f.name)}">${escapeHtml(f.name)}</div>
+        <div class="hold-dish-footer">
+          <span class="hold-dish-price">₹${Number(f.price).toFixed(0)}</span>
+          ${cartQty > 0 ? `
+            <div class="hold-fast-stepper" onclick="event.stopPropagation();">
+              <button type="button" class="hold-fast-step-btn hold-fast-dec" data-id="${f.id}" data-name="${escapeHtml(f.name)}">−</button>
+              <span class="hold-fast-step-val">${cartQty}</span>
+              <button type="button" class="hold-fast-step-btn hold-fast-inc" data-id="${f.id}" data-name="${escapeHtml(f.name)}" data-price="${f.price}">+</button>
+            </div>
+          ` : `<button type="button" class="hold-dish-add-btn" title="Tap to add ${escapeHtml(f.name)}">+ Add</button>`}
         </div>
       </div>
     `;
   }).join('');
 
   grid.querySelectorAll('.hold-dish-card').forEach(card => {
-    card.addEventListener('click', () => {
+    card.addEventListener('click', (e) => {
+      if (e.target.closest('.hold-fast-stepper')) return;
       const id = card.dataset.id;
       const name = card.dataset.name;
       const price = parseFloat(card.dataset.price);
@@ -22336,6 +22891,38 @@ function renderHoldModalFoodGrid(filterText) {
         holdModalContext.newItemsCart.push({ id: id || null, name, price, qty: 1 });
       }
       updateHoldModalCartUI();
+      renderHoldModalFoodGrid($('hold-modal-search')?.value);
+    });
+  });
+
+  grid.querySelectorAll('.hold-fast-dec').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.id;
+      const name = (btn.dataset.name || '').toLowerCase();
+      const idx = holdModalContext.newItemsCart.findIndex(i => (id && String(i.id) === String(id)) || (i.name && i.name.toLowerCase() === name));
+      if (idx !== -1) {
+        holdModalContext.newItemsCart[idx].qty--;
+        if (holdModalContext.newItemsCart[idx].qty <= 0) {
+          holdModalContext.newItemsCart.splice(idx, 1);
+        }
+        updateHoldModalCartUI();
+        renderHoldModalFoodGrid($('hold-modal-search')?.value);
+      }
+    });
+  });
+
+  grid.querySelectorAll('.hold-fast-inc').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.id;
+      const name = btn.dataset.name;
+      const price = parseFloat(btn.dataset.price);
+      const existing = holdModalContext.newItemsCart.find(i => (id && String(i.id) === String(id)) || (i.name && name && i.name.toLowerCase() === name.toLowerCase()));
+      if (existing) existing.qty++;
+      else holdModalContext.newItemsCart.push({ id: id || null, name, price, qty: 1 });
+      updateHoldModalCartUI();
+      renderHoldModalFoodGrid($('hold-modal-search')?.value);
     });
   });
 }
@@ -22415,10 +23002,12 @@ function updateHoldModalCartUI() {
 window.holdModalNewChangeQty = function(idx, delta) {
   holdModalContext.newItemsCart[idx].qty = Math.max(1, holdModalContext.newItemsCart[idx].qty + delta);
   updateHoldModalCartUI();
+  renderHoldModalFoodGrid($('hold-modal-search')?.value);
 };
 window.holdModalNewRemoveItem = function(idx) {
   holdModalContext.newItemsCart.splice(idx, 1);
   updateHoldModalCartUI();
+  renderHoldModalFoodGrid($('hold-modal-search')?.value);
 };
 
 function generateKitchenCancellationSlipHtml(order, cancelledItems = [], modifiedItems = [], tableNum = '') {
@@ -22638,6 +23227,24 @@ function initHoldModalListeners() {
 
   $('hold-modal-search')?.addEventListener('input', function() {
     renderHoldModalFoodGrid(this.value);
+  });
+
+  $('hold-modal-search')?.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      const firstCard = document.querySelector('#hold-modal-food-grid .hold-dish-card');
+      if (firstCard) {
+        e.preventDefault();
+        firstCard.click();
+        this.select?.();
+      }
+    }
+  });
+
+  $('hold-modal-veg-btn')?.addEventListener('click', function() {
+    const nextState = this.dataset.vegOnly !== 'true';
+    this.dataset.vegOnly = String(nextState);
+    this.classList.toggle('active', nextState);
+    renderHoldModalFoodGrid($('hold-modal-search')?.value);
   });
 
   // Save changes without kitchen slip
@@ -23165,30 +23772,10 @@ function initBillingPanel() {
     renderPosCouponPicker();
   }
 
-  // 0. Header Quick Action Buttons
-  $('pos-quick-held-btn')?.addEventListener('click', () => {
-    switchPanel('hold-orders');
-  });
-  $('pos-quick-history-btn')?.addEventListener('click', () => {
-    switchPanel('orders');
-  });
-  $('pos-quick-refresh-btn')?.addEventListener('click', () => {
-    loadFoodsCache();
-    Promise.allSettled([getCombos(true), getCoupons(true)]).then(([combosRes, couponsRes]) => {
-      if (combosRes.status === 'fulfilled' && Array.isArray(combosRes.value)) {
-        adminCombos = combosRes.value;
-      }
-      if (couponsRes.status === 'fulfilled' && Array.isArray(couponsRes.value)) {
-        adminCoupons = couponsRes.value;
-        renderPosCouponPicker();
-      }
-      renderCategoryPills();
-      updateCatalogCatHeader();
-      renderFoodGrid($('pos-food-search')?.value);
-    });
-    renderCategoryPills();
-    updateCatalogCatHeader();
-    renderFoodGrid($('pos-food-search')?.value);
+  // 0. Waiter Attribution Listener (Waiter management & stats live in Staff Manager)
+  renderPosWaiterControls('');
+  $('pos-waiter-select')?.addEventListener('change', (e) => {
+    syncPosWaiterPillState(e.target.value);
   });
 
   // Veg Only Toggle Button
@@ -23380,12 +23967,11 @@ function initBillingPanel() {
     switchPanel('closed-orders');
   });
 
-  // 2. New Bill & Close POS Buttons
+  // 2. New Bill Button
   const posEl = $('billing-pos');
   const totalSection = $('billing-total-section');
   const detailEl = $('billing-detail-view');
   const newBtn = $('billing-new-btn');
-  const closePosBtn = $('pos-close-btn');
 
   newBtn?.addEventListener('click', () => {
     posEditingOrderId = null;
@@ -23419,6 +24005,7 @@ function initBillingPanel() {
     }
 
     renderPosPlaceChips();
+    renderPosWaiterControls('');
     updatePosCartUI();
     renderPosCouponPicker();
     renderCategoryPills();
@@ -23448,12 +24035,6 @@ function initBillingPanel() {
         }
       }).catch(() => {});
     }
-  });
-
-  closePosBtn?.addEventListener('click', () => {
-    posEditingOrderId = null;
-    posCart = [];
-    switchPanel('orders');
   });
 
   // 3. Detail View Drawer Close / Back Button & Orders Button
@@ -23638,6 +24219,7 @@ function initBillingPanel() {
       b.className = 'pos-pay-mode-pill adm-btn ' + (isCash ? 'adm-btn-primary' : 'adm-btn-outline');
     });
     document.querySelectorAll('.pos-quick-table-btn').forEach(b => b.classList.remove('active'));
+    renderPosWaiterControls('');
 
     const billBtnLabel = $('pos-bill-btn-label');
     const billBtnIcon = $('pos-bill-btn-icon');
@@ -23778,6 +24360,445 @@ function initBillingPanel() {
     const roundNumber = roundInfo.roundNumber || 1;
     await printKOT(order, items, { isReprint: true, roundNumber });
     showAdminToast(`Reprinted KOT for Order #${formatDailyOrderNumber(order)} 🖨️`, 'success');
+  });
+
+  setupWaiterReportListeners();
+}
+
+// ── Waiter Attribution & Performance Analytics (Dine-In) ─────────────────────
+const WAITER_STORAGE_KEY = 'limra_pos_waiters_list';
+const WAITER_HIDDEN_STORAGE_KEY = 'limra_pos_waiters_hidden';
+const DEFAULT_WAITERS = ['Waiter-1', 'Waiter-2'];
+let waiterReportPeriod = 'today';
+let waiterReportMounted = false;
+let smHistoryPeriod = 'today';
+
+function getCustomWaiterNames() {
+  try {
+    const raw = localStorage.getItem(WAITER_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter(Boolean).map(w => String(w).trim()) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function getHiddenWaiterNames() {
+  try {
+    const raw = localStorage.getItem(WAITER_HIDDEN_STORAGE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter(Boolean).map(w => String(w).trim().toLowerCase()) : [];
+  } catch (e) {
+    return [];
+  }
+}
+
+function getWaiterNamesList() {
+  const hidden = new Set(getHiddenWaiterNames());
+  const set = new Set();
+  DEFAULT_WAITERS.forEach(w => {
+    if (!hidden.has(w.toLowerCase())) set.add(w);
+  });
+  getCustomWaiterNames().forEach(w => {
+    if (w && !hidden.has(w.toLowerCase())) set.add(w);
+  });
+  if (typeof getStaffList === 'function') {
+    (getStaffList() || []).forEach(s => {
+      const role = String(s.role || '').toLowerCase();
+      if ((role.includes('waiter') || role.includes('captain') || role.includes('service')) && s.name && s.status !== 'off_duty') {
+        set.add(String(s.name).trim());
+      }
+    });
+  }
+  (orders || []).forEach(o => {
+    const m = parseNotesMetadata(o.notes, o);
+    if (m.waiterName && !hidden.has(m.waiterName.toLowerCase())) set.add(m.waiterName);
+  });
+  return Array.from(set);
+}
+
+function saveCustomWaiterName(name) {
+  const clean = String(name || '').trim().replace(/[|\[\]]/g, '');
+  if (!clean) return false;
+  const hidden = getHiddenWaiterNames().filter(h => h !== clean.toLowerCase());
+  try { localStorage.setItem(WAITER_HIDDEN_STORAGE_KEY, JSON.stringify(hidden)); } catch (e) {}
+  const existing = getCustomWaiterNames();
+  if (!existing.some(w => w.toLowerCase() === clean.toLowerCase())) {
+    existing.push(clean);
+    try { localStorage.setItem(WAITER_STORAGE_KEY, JSON.stringify(existing)); } catch (e) {}
+  }
+  return true;
+}
+
+function renameWaiterTag(oldName, newName) {
+  const cleanNew = String(newName || '').trim().replace(/[|\[\]]/g, '');
+  const cleanOld = String(oldName || '').trim();
+  if (!cleanNew || !cleanOld || cleanNew === cleanOld) return false;
+  let custom = getCustomWaiterNames().filter(w => w.toLowerCase() !== cleanOld.toLowerCase());
+  if (!custom.some(w => w.toLowerCase() === cleanNew.toLowerCase())) custom.push(cleanNew);
+  try { localStorage.setItem(WAITER_STORAGE_KEY, JSON.stringify(custom)); } catch (e) {}
+  const hidden = new Set(getHiddenWaiterNames());
+  if (DEFAULT_WAITERS.some(d => d.toLowerCase() === cleanOld.toLowerCase())) {
+    hidden.add(cleanOld.toLowerCase());
+  }
+  hidden.delete(cleanNew.toLowerCase());
+  try { localStorage.setItem(WAITER_HIDDEN_STORAGE_KEY, JSON.stringify(Array.from(hidden))); } catch (e) {}
+  return true;
+}
+
+function removeWaiterTag(name) {
+  const clean = String(name || '').trim();
+  if (!clean) return false;
+  const custom = getCustomWaiterNames().filter(w => w.toLowerCase() !== clean.toLowerCase());
+  try { localStorage.setItem(WAITER_STORAGE_KEY, JSON.stringify(custom)); } catch (e) {}
+  const hidden = new Set(getHiddenWaiterNames());
+  hidden.add(clean.toLowerCase());
+  try { localStorage.setItem(WAITER_HIDDEN_STORAGE_KEY, JSON.stringify(Array.from(hidden))); } catch (e) {}
+  return true;
+}
+
+function syncPosWaiterPillState(selectedName) {
+  const pillsWrap = $('pos-waiter-quick-pills');
+  if (!pillsWrap) return;
+  const target = String(selectedName || '').trim().toLowerCase();
+  pillsWrap.querySelectorAll('.pos-waiter-pill').forEach(btn => {
+    const isActive = target && String(btn.dataset.waiter || '').toLowerCase() === target;
+    btn.classList.toggle('active', Boolean(isActive));
+  });
+}
+
+function renderPosWaiterControls(selectedVal = '') {
+  const list = getWaiterNamesList();
+  const sel = $('pos-waiter-select');
+  const pillsWrap = $('pos-waiter-quick-pills');
+  const currentVal = selectedVal !== undefined && selectedVal !== null
+    ? String(selectedVal).trim()
+    : String(sel?.value || '').trim();
+
+  if (sel) {
+    sel.innerHTML = '<option value="">-- Select Waiter --</option>' +
+      list.map(w => `<option value="${escapeHtml(w)}" ${w === currentVal ? 'selected' : ''}>${escapeHtml(w)}</option>`).join('');
+    if (currentVal && list.includes(currentVal)) sel.value = currentVal;
+  }
+
+  if (pillsWrap) {
+    pillsWrap.innerHTML = list.slice(0, 6).map(w => `
+      <button type="button" class="pos-waiter-pill ${w.toLowerCase() === currentVal.toLowerCase() && currentVal ? 'active' : ''}" data-waiter="${escapeHtml(w)}">${escapeHtml(w)}</button>
+    `).join('');
+    pillsWrap.querySelectorAll('.pos-waiter-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const val = btn.dataset.waiter || '';
+        const selectEl = $('pos-waiter-select');
+        const nextVal = selectEl && selectEl.value === val ? '' : val;
+        if (selectEl) selectEl.value = nextVal;
+        syncPosWaiterPillState(nextVal);
+      });
+    });
+  }
+}
+
+function refreshAllWaiterViews(selectPosVal) {
+  renderPosWaiterControls(selectPosVal);
+  populateWaiterFilterDropdown('waiter-report-waiter-filter');
+  populateWaiterFilterDropdown('sm-history-waiter-filter');
+  if (typeof renderSmWaiterChips === 'function') renderSmWaiterChips();
+  if ($('adm-waiter-report-modal') && !$('adm-waiter-report-modal').classList.contains('adm-hidden')) {
+    renderWaiterReport();
+  }
+  if ($('panel-staff-manager')?.classList.contains('active')) {
+    renderStaffManagerPanel();
+  }
+}
+
+function promptAddWaiterName(selectAfter = true) {
+  const entered = window.prompt('Enter new Waiter / Captain name (e.g. Waiter-3 or Raju):', '');
+  if (!entered || !entered.trim()) return;
+  const clean = entered.trim().replace(/[|\[\]]/g, '');
+  if (!clean) return;
+  saveCustomWaiterName(clean);
+  refreshAllWaiterViews(selectAfter ? clean : undefined);
+  showAdminToast(`Waiter "${clean}" added! 🧑‍💼`, 'success');
+}
+
+function populateWaiterFilterDropdown(selectId = 'waiter-report-waiter-filter') {
+  const sel = $(selectId);
+  if (!sel) return;
+  const prev = sel.value || 'all';
+  const list = getWaiterNamesList();
+  sel.innerHTML = '<option value="all">All Waiters</option>' +
+    list.map(w => `<option value="${escapeHtml(w)}">${escapeHtml(w)}</option>`).join('') +
+    '<option value="__unassigned__">Unassigned Dine-In</option>';
+  if (Array.from(sel.options).some(o => o.value === prev)) {
+    sel.value = prev;
+  }
+}
+
+function setupWaiterReportListeners() {
+  if (waiterReportMounted) return;
+  waiterReportMounted = true;
+
+  const modal = $('adm-waiter-report-modal');
+  $('waiter-report-close-btn')?.addEventListener('click', () => {
+    modal?.classList.add('adm-hidden');
+  });
+  modal?.addEventListener('click', (e) => {
+    if (e.target === modal) modal.classList.add('adm-hidden');
+  });
+
+  document.querySelectorAll('#waiter-report-period-pills .waiter-period-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      waiterReportPeriod = btn.dataset.period || 'today';
+      document.querySelectorAll('#waiter-report-period-pills .waiter-period-btn').forEach(b => {
+        b.className = 'adm-btn adm-btn-sm waiter-period-btn ' + (b === btn ? 'adm-btn-primary' : 'adm-btn-outline');
+      });
+      syncWaiterPeriodControlVisibility();
+      renderWaiterReport();
+    });
+  });
+
+  ['waiter-filter-date', 'waiter-filter-from', 'waiter-filter-to', 'waiter-filter-month', 'waiter-filter-year', 'waiter-report-waiter-filter'].forEach(id => {
+    $(id)?.addEventListener('change', () => renderWaiterReport());
+  });
+
+  $('waiter-report-add-btn')?.addEventListener('click', () => promptAddWaiterName(false));
+}
+
+function syncWaiterPeriodControlVisibility(prefix = 'waiter', period = waiterReportPeriod) {
+  const dateCtrl = $(`${prefix}-ctrl-date`);
+  const rangeCtrl = $(`${prefix}-ctrl-range`);
+  const monthCtrl = $(`${prefix}-ctrl-month`);
+  const yearCtrl = $(`${prefix}-ctrl-year`);
+  if (dateCtrl) dateCtrl.style.display = period === 'date' ? 'flex' : 'none';
+  if (rangeCtrl) rangeCtrl.style.display = period === 'range' ? 'flex' : 'none';
+  if (monthCtrl) monthCtrl.style.display = period === 'month' ? 'flex' : 'none';
+  if (yearCtrl) yearCtrl.style.display = period === 'year' ? 'flex' : 'none';
+}
+
+function initWaiterPeriodInputDefaults(prefix = 'waiter') {
+  const now = new Date();
+  const yyyy = now.getFullYear();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  const todayIso = `${yyyy}-${mm}-${dd}`;
+  if ($(`${prefix}-filter-date`) && !$(`${prefix}-filter-date`).value) $(`${prefix}-filter-date`).value = todayIso;
+  if ($(`${prefix}-filter-from`) && !$(`${prefix}-filter-from`).value) $(`${prefix}-filter-from`).value = `${yyyy}-${mm}-01`;
+  if ($(`${prefix}-filter-to`) && !$(`${prefix}-filter-to`).value) $(`${prefix}-filter-to`).value = todayIso;
+  if ($(`${prefix}-filter-month`) && !$(`${prefix}-filter-month`).value) $(`${prefix}-filter-month`).value = `${yyyy}-${mm}`;
+
+  const yearSel = $(`${prefix}-filter-year`);
+  if (yearSel && yearSel.options.length === 0) {
+    const years = new Set([yyyy, yyyy - 1, yyyy - 2]);
+    (orders || []).forEach(o => {
+      if (o.created_at) years.add(new Date(o.created_at).getFullYear());
+    });
+    yearSel.innerHTML = Array.from(years).sort((a, b) => b - a).map(y => `<option value="${y}">${y}</option>`).join('');
+    yearSel.value = String(yyyy);
+  }
+}
+
+async function openWaiterReportModal() {
+  setupWaiterReportListeners();
+  const modal = $('adm-waiter-report-modal');
+  if (!modal) return;
+
+  initWaiterPeriodInputDefaults('waiter');
+  populateWaiterFilterDropdown('waiter-report-waiter-filter');
+  syncWaiterPeriodControlVisibility('waiter', waiterReportPeriod);
+  modal.classList.remove('adm-hidden');
+
+  const dineInIds = (orders || [])
+    .filter(o => o.order_type === 'table' || o.table_number || /\[WAITER:/i.test(o.notes || ''))
+    .slice(0, 150)
+    .map(o => o.id);
+  if (dineInIds.length > 0 && typeof ensureOrderItemsLoaded === 'function') {
+    await ensureOrderItemsLoaded(dineInIds);
+  }
+  renderWaiterReport();
+}
+window.openWaiterReportModal = openWaiterReportModal;
+
+function renderWaiterHistoryView({
+  period,
+  dateVal,
+  fromVal,
+  toVal,
+  monthVal,
+  yearVal,
+  waiterSelectEl,
+  cardsEl,
+  tbody,
+  countEl,
+  labelEl,
+  onOrderClick,
+  onSelectWaiterCard
+}) {
+  if (!cardsEl || !tbody) return;
+  const waiterFilter = waiterSelectEl?.value || 'all';
+  const now = new Date();
+  let startMs = null;
+  let endMs = null;
+  let periodDesc = 'All Time';
+
+  if (period === 'today') {
+    const s = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0, 0);
+    const e = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59, 999);
+    startMs = s.getTime();
+    endMs = e.getTime();
+    periodDesc = 'Today';
+  } else if (period === 'date' && dateVal) {
+    startMs = new Date(`${dateVal}T00:00:00`).getTime();
+    endMs = new Date(`${dateVal}T23:59:59.999`).getTime();
+    periodDesc = `Date: ${dateVal}`;
+  } else if (period === 'range') {
+    if (fromVal) startMs = new Date(`${fromVal}T00:00:00`).getTime();
+    if (toVal) endMs = new Date(`${toVal}T23:59:59.999`).getTime();
+    periodDesc = `${fromVal || '...'} to ${toVal || '...'}`;
+  } else if (period === 'month' && monthVal) {
+    const [yy, mm] = monthVal.split('-').map(Number);
+    startMs = new Date(yy, mm - 1, 1, 0, 0, 0, 0).getTime();
+    endMs = new Date(yy, mm, 0, 23, 59, 59, 999).getTime();
+    periodDesc = `Month: ${new Date(yy, mm - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' })}`;
+  } else if (period === 'year') {
+    const yVal = Number(yearVal || now.getFullYear());
+    startMs = new Date(yVal, 0, 1, 0, 0, 0, 0).getTime();
+    endMs = new Date(yVal, 11, 31, 23, 59, 59, 999).getTime();
+    periodDesc = `Year: ${yVal}`;
+  }
+
+  if (labelEl) labelEl.textContent = periodDesc;
+
+  const dineInOrders = (orders || []).filter(o => {
+    if (o.status === 'cancelled') return false;
+    const meta = parseNotesMetadata(o.notes, o);
+    const isDineIn = meta.type === 'table' || o.order_type === 'table' || Boolean(o.table_number || meta.tableNumber) || Boolean(meta.waiterName);
+    if (!isDineIn) return false;
+    const ts = o.created_at ? new Date(o.created_at).getTime() : 0;
+    if (startMs !== null && ts < startMs) return false;
+    if (endMs !== null && ts > endMs) return false;
+    return true;
+  });
+
+  const statsMap = new Map();
+  getWaiterNamesList().forEach(w => {
+    statsMap.set(w, { name: w, ordersCount: 0, tablesSet: new Set(), totalRevenue: 0 });
+  });
+
+  dineInOrders.forEach(o => {
+    const meta = parseNotesMetadata(o.notes, o);
+    const wName = meta.waiterName || 'Unassigned';
+    if (!statsMap.has(wName)) {
+      statsMap.set(wName, { name: wName, ordersCount: 0, tablesSet: new Set(), totalRevenue: 0 });
+    }
+    const entry = statsMap.get(wName);
+    entry.ordersCount += 1;
+    const tblKey = meta.tableNumber || o.table_number || `ord-${o.id}`;
+    const dayKey = o.created_at ? new Date(o.created_at).toDateString() : 'today';
+    entry.tablesSet.add(`${dayKey}#${tblKey}`);
+    entry.totalRevenue += Number(o.total_amount || 0);
+  });
+
+  const waiterCards = Array.from(statsMap.values())
+    .filter(w => w.ordersCount > 0 || w.name !== 'Unassigned')
+    .sort((a, b) => b.ordersCount - a.ordersCount || b.totalRevenue - a.totalRevenue);
+
+  cardsEl.innerHTML = waiterCards.map(w => {
+    const isSelected = waiterFilter === w.name || (waiterFilter === '__unassigned__' && w.name === 'Unassigned');
+    return `
+      <div class="waiter-stat-card ${isSelected ? 'active' : ''}" data-select-waiter="${escapeHtml(w.name === 'Unassigned' ? '__unassigned__' : w.name)}" style="background:#fff;border:1.5px solid ${isSelected ? '#0f766e' : '#e2e8f0'};border-radius:10px;padding:0.75rem 0.9rem;cursor:pointer;transition:all .15s;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;">
+          <strong style="font-size:0.9rem;color:#0f172a;">🧑‍💼 ${escapeHtml(w.name)}</strong>
+          <span style="font-size:0.75rem;font-weight:700;padding:0.15rem 0.45rem;border-radius:999px;background:#f0fdf4;color:#15803d;border:1px solid #bbf7d0;">${w.tablesSet.size} Table${w.tablesSet.size === 1 ? '' : 's'}</span>
+        </div>
+        <div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:0.55rem;">
+          <div>
+            <div style="font-size:0.75rem;color:#64748b;font-weight:600;">Orders Taken</div>
+            <div style="font-size:1.15rem;font-weight:800;color:#0f172a;font-variant-numeric:tabular-nums;">${w.ordersCount}</div>
+          </div>
+          <div style="text-align:right;">
+            <div style="font-size:0.75rem;color:#64748b;font-weight:600;">Revenue</div>
+            <div style="font-size:1.05rem;font-weight:800;color:#0f766e;font-variant-numeric:tabular-nums;">${fmtMoney(w.totalRevenue)}</div>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  cardsEl.querySelectorAll('.waiter-stat-card').forEach(card => {
+    card.addEventListener('click', () => {
+      const target = card.dataset.selectWaiter;
+      if (waiterSelectEl) {
+        waiterSelectEl.value = waiterSelectEl.value === target ? 'all' : target;
+        if (onSelectWaiterCard) onSelectWaiterCard();
+      }
+    });
+  });
+
+  const filteredLogs = dineInOrders.filter(o => {
+    if (waiterFilter === 'all') return true;
+    const meta = parseNotesMetadata(o.notes, o);
+    if (waiterFilter === '__unassigned__') return !meta.waiterName;
+    return meta.waiterName === waiterFilter;
+  }).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+
+  if (countEl) countEl.textContent = `${filteredLogs.length} order${filteredLogs.length === 1 ? '' : 's'}`;
+
+  if (filteredLogs.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="8" style="text-align:center;color:#64748b;padding:2rem;">No dine-in orders recorded for this period / waiter filter.</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = filteredLogs.map(o => {
+    const meta = parseNotesMetadata(o.notes, o);
+    const items = (getItemsForOrder(o.id) || []).filter(isFoodDishItem);
+    const itemsSummary = items.length > 0
+      ? items.map(i => `${i.quantity || i.qty || 1}× ${escapeHtml(i.item_name || i.name)}`).join(', ')
+      : '<span style="color:#94a3b8;">Items synced on open</span>';
+    const dt = o.created_at ? new Date(o.created_at).toLocaleString('en-IN', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '—';
+    const tblDisplay = meta.tableNumber || o.table_number ? `Table ${meta.tableNumber || o.table_number}` : 'Dine-In';
+    const wBadge = meta.waiterName
+      ? `<span style="background:#eff6ff;color:#1d4ed8;border:1px solid #bfdbfe;padding:0.15rem 0.5rem;border-radius:6px;font-weight:700;font-size:0.75rem;">${escapeHtml(meta.waiterName)}</span>`
+      : `<span style="color:#94a3b8;font-size:0.75rem;">Unassigned</span>`;
+    return `
+      <tr>
+        <td style="font-size:0.78rem;white-space:nowrap;color:#334155;">${dt}</td>
+        <td>${wBadge}</td>
+        <td style="font-weight:700;font-size:0.8rem;">🪑 ${escapeHtml(tblDisplay)}</td>
+        <td style="font-weight:800;font-variant-numeric:tabular-nums;">#${formatDailyOrderNumber(o)}</td>
+        <td style="font-size:0.78rem;max-width:290px;color:#1e293b;">${itemsSummary}</td>
+        <td>${badgeStatus(o.status)}</td>
+        <td style="text-align:right;font-weight:800;font-variant-numeric:tabular-nums;">${fmtMoney(o.total_amount)}</td>
+        <td style="text-align:right;">
+          <button type="button" class="adm-btn adm-btn-outline adm-btn-sm waiter-log-open-btn" data-oid="${o.id}" style="font-size:0.75rem;padding:0.2rem 0.5rem;">View</button>
+        </td>
+      </tr>
+    `;
+  }).join('');
+
+  tbody.querySelectorAll('.waiter-log-open-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (onOrderClick) onOrderClick(btn.dataset.oid);
+    });
+  });
+}
+
+function renderWaiterReport() {
+  renderWaiterHistoryView({
+    period: waiterReportPeriod,
+    dateVal: $('waiter-filter-date')?.value,
+    fromVal: $('waiter-filter-from')?.value,
+    toVal: $('waiter-filter-to')?.value,
+    monthVal: $('waiter-filter-month')?.value,
+    yearVal: $('waiter-filter-year')?.value,
+    waiterSelectEl: $('waiter-report-waiter-filter'),
+    cardsEl: $('waiter-report-cards'),
+    tbody: $('waiter-report-tbody'),
+    countEl: $('waiter-report-log-count'),
+    labelEl: $('waiter-report-active-label'),
+    onSelectWaiterCard: renderWaiterReport,
+    onOrderClick: (oid) => {
+      $('adm-waiter-report-modal')?.classList.add('adm-hidden');
+      openOrderDetailDrawer(oid);
+    }
   });
 }
 
@@ -24050,6 +25071,45 @@ function getStaffList() {
   return (Array.isArray(dbStaffMembers) && dbStaffMembers.length > 0) ? dbStaffMembers : DEFAULT_STAFF_MEMBERS;
 }
 
+function formatStaffRoleLabel(role) {
+  const r = String(role || '').trim();
+  const low = r.toLowerCase();
+  if (low === 'waiter') return 'Waiter';
+  if (low === 'captain') return 'Service Captain';
+  if (low === 'cashier') return 'POS Cashier';
+  if (low === 'kitchen') return 'Head Chef / Kitchen';
+  if (low === 'manager') return 'Store Manager';
+  if (low === 'rider') return 'Delivery Rider';
+  if (low === 'owner') return 'Owner / Admin';
+  if (low === 'admin') return 'Admin';
+  return r || 'Staff';
+}
+
+function getDefaultDutyForRole(role) {
+  const low = String(role || '').toLowerCase();
+  if (low.includes('waiter') || low.includes('captain') || low.includes('service')) {
+    return 'Dine-in table service, guest orders & hall floor care';
+  }
+  if (low.includes('chef') || low.includes('kitchen') || low.includes('cook')) {
+    return 'Food preparation, KDS station & kitchen hygiene';
+  }
+  if (low.includes('rider') || low.includes('delivery')) {
+    return 'Home delivery dispatch & customer handover';
+  }
+  if (low.includes('cashier') || low.includes('billing')) {
+    return 'POS billing counter, payments & settlements';
+  }
+  return 'Store operations, shift supervision & team coordination';
+}
+
+function roleMatchesStaffFilter(staffRole, filterVal) {
+  if (!filterVal || filterVal === 'all') return true;
+  if (staffRole === filterVal) return true;
+  const label = formatStaffRoleLabel(staffRole);
+  if (label === filterVal) return true;
+  return normalizeStaffRole(staffRole) === normalizeStaffRole(filterVal);
+}
+
 async function saveStaffMemberToDB(staffData) {
   const { id, name, role, status, phone, email, shift, notes } = staffData;
   const normalizedRole = normalizeStaffRole(role);
@@ -24091,6 +25151,8 @@ async function saveStaffMemberToDB(staffData) {
   }
   await loadStaffMembersFromDB();
   renderStaffList();
+  renderStaffManagerPanel();
+  renderPosWaiterControls();
 }
 
 async function deleteStaffMemberFromDB(staffId) {
@@ -24108,6 +25170,8 @@ async function deleteStaffMemberFromDB(staffId) {
   } catch (e) {}
   await loadStaffMembersFromDB();
   renderStaffList();
+  renderStaffManagerPanel();
+  renderPosWaiterControls();
 }
 
 async function toggleStaffStatusInDB(staffId, newStatus) {
@@ -24132,6 +25196,8 @@ async function toggleStaffStatusInDB(staffId, newStatus) {
     localStorage.setItem('limra_staff_members_cache', JSON.stringify(dbStaffMembers));
   } catch (e) {}
   renderStaffList();
+  renderStaffManagerPanel();
+  renderPosWaiterControls();
 }
 
 function renderStaffList() {
@@ -24327,7 +25393,7 @@ function renderStaffList() {
   });
 }
 
-function openStaffModal(id = null) {
+function openStaffModal(id = null, presetRole = 'Store Manager') {
   staffEditingId = id;
   const modal = $('adm-staff-modal');
   if (!modal) return;
@@ -24345,9 +25411,18 @@ function openStaffModal(id = null) {
     const all = getStaffList();
     const s = all.find(x => String(x.id) === String(id));
     if (s) {
-      if (title) title.textContent = '✏️ Edit Staff Member';
+      if (title) title.textContent = '✏️ Edit Staff / Waiter';
       if (nameInput) nameInput.value = s.name || '';
-      if (roleSelect) roleSelect.value = s.role || 'Store Manager';
+      if (roleSelect) {
+        const displayRole = formatStaffRoleLabel(s.role);
+        if (Array.from(roleSelect.options).some(o => o.value === s.role)) {
+          roleSelect.value = s.role;
+        } else if (Array.from(roleSelect.options).some(o => o.value === displayRole)) {
+          roleSelect.value = displayRole;
+        } else {
+          roleSelect.value = 'Store Manager';
+        }
+      }
       if (statusSelect) statusSelect.value = s.status || 'on_duty';
       if (phoneInput) phoneInput.value = s.phone || '';
       if (emailInput) emailInput.value = s.email || '';
@@ -24355,14 +25430,14 @@ function openStaffModal(id = null) {
       if (notesInput) notesInput.value = s.notes || '';
     }
   } else {
-    if (title) title.textContent = '➕ Add Staff Member';
+    if (title) title.textContent = presetRole === 'Waiter' ? '➕ Add Waiter / Captain' : '➕ Add Staff Member';
     if (nameInput) nameInput.value = '';
-    if (roleSelect) roleSelect.value = 'Store Manager';
+    if (roleSelect) roleSelect.value = presetRole || 'Store Manager';
     if (statusSelect) statusSelect.value = 'on_duty';
     if (phoneInput) phoneInput.value = '';
     if (emailInput) emailInput.value = '';
     if (shiftInput) shiftInput.value = '10:00 AM - 08:00 PM';
-    if (notesInput) notesInput.value = '';
+    if (notesInput) notesInput.value = presetRole === 'Waiter' ? 'Dine-in table service & orders' : '';
   }
 
   modal.classList.add('active');
@@ -24374,6 +25449,321 @@ function closeStaffModal() {
   staffEditingId = null;
 }
 
+function switchStaffManagerTab(tabName = 'roster') {
+  const target = tabName === 'history' ? 'history' : 'roster';
+  document.querySelectorAll('.sm-subtab-btn').forEach(btn => {
+    const active = btn.dataset.smTab === target;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-selected', active ? 'true' : 'false');
+  });
+  const rosterPane = $('sm-tab-roster');
+  const historyPane = $('sm-tab-history');
+  if (rosterPane) rosterPane.style.display = target === 'roster' ? 'block' : 'none';
+  if (historyPane) historyPane.style.display = target === 'history' ? 'block' : 'none';
+  if (target === 'history') {
+    initWaiterPeriodInputDefaults('sm-hist');
+    populateWaiterFilterDropdown('sm-history-waiter-filter');
+    syncWaiterPeriodControlVisibility('sm-hist', smHistoryPeriod);
+    renderSmWaiterHistory();
+  }
+}
+
+function openStaffManagerWaiterHistory(waiterName = 'all') {
+  switchPanel('staff-manager');
+  switchStaffManagerTab('history');
+  const sel = $('sm-history-waiter-filter');
+  if (sel && Array.from(sel.options).some(o => o.value === waiterName)) {
+    sel.value = waiterName;
+  }
+  renderSmWaiterHistory();
+}
+
+function renderSmWaiterChips() {
+  const bar = $('sm-waiter-chips-bar');
+  if (!bar) return;
+  const list = getWaiterNamesList();
+  if (list.length === 0) {
+    bar.innerHTML = `<span style="font-size:0.8rem;color:#64748b;">No waiters configured yet. Click "+ Quick Waiter Tag" or "+ Add Waiter".</span>`;
+    return;
+  }
+  bar.innerHTML = list.map(w => `
+    <div class="sm-waiter-chip" data-waiter-chip="${escapeHtml(w)}">
+      <span>🧑‍💼 ${escapeHtml(w)}</span>
+      <button type="button" class="sm-waiter-chip-btn sm-waiter-hist-btn" data-waiter="${escapeHtml(w)}" title="View Waiter Order History">History</button>
+      <button type="button" class="sm-waiter-chip-btn sm-waiter-edit-btn" data-waiter="${escapeHtml(w)}" title="Rename Waiter">Edit</button>
+      <button type="button" class="sm-waiter-chip-btn sm-waiter-del-btn" data-waiter="${escapeHtml(w)}" style="color:#dc2626;" title="Remove Waiter Tag">×</button>
+    </div>
+  `).join('');
+
+  bar.querySelectorAll('.sm-waiter-hist-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      openStaffManagerWaiterHistory(btn.dataset.waiter || 'all');
+    });
+  });
+  bar.querySelectorAll('.sm-waiter-edit-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const oldName = btn.dataset.waiter || '';
+      const staffMatch = getStaffList().find(s => s.name.toLowerCase() === oldName.toLowerCase() && normalizeStaffRole(s.role) === 'waiter');
+      if (staffMatch) {
+        openStaffModal(staffMatch.id);
+        return;
+      }
+      const next = window.prompt(`Rename waiter "${oldName}" to:`, oldName);
+      if (!next || !next.trim() || next.trim() === oldName) return;
+      renameWaiterTag(oldName, next);
+      refreshAllWaiterViews();
+      showAdminToast(`Waiter renamed to "${next.trim()}"`, 'success');
+    });
+  });
+  bar.querySelectorAll('.sm-waiter-del-btn').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const wName = btn.dataset.waiter || '';
+      const staffMatch = getStaffList().find(s => s.name.toLowerCase() === wName.toLowerCase() && normalizeStaffRole(s.role) === 'waiter');
+      if (staffMatch) {
+        if (confirm(`Delete waiter staff record "${staffMatch.name}"?`)) {
+          try { await deleteStaffMemberFromDB(staffMatch.id); } catch (err) { showAdminToast(err.message, 'error'); }
+        }
+        return;
+      }
+      if (confirm(`Remove POS waiter "${wName}" from quick list?`)) {
+        removeWaiterTag(wName);
+        refreshAllWaiterViews();
+        showAdminToast(`Waiter "${wName}" removed from POS list`, 'info');
+      }
+    });
+  });
+}
+
+function renderSmWaiterHistory() {
+  renderWaiterHistoryView({
+    period: smHistoryPeriod,
+    dateVal: $('sm-hist-date')?.value,
+    fromVal: $('sm-hist-from')?.value,
+    toVal: $('sm-hist-to')?.value,
+    monthVal: $('sm-hist-month')?.value,
+    yearVal: $('sm-hist-year')?.value,
+    waiterSelectEl: $('sm-history-waiter-filter'),
+    cardsEl: $('sm-history-cards'),
+    tbody: $('sm-history-tbody'),
+    countEl: $('sm-history-log-count'),
+    labelEl: $('sm-history-active-label'),
+    onSelectWaiterCard: renderSmWaiterHistory,
+    onOrderClick: (oid) => openOrderDetailDrawer(oid)
+  });
+}
+
+function renderStaffManagerPanel() {
+  const panel = $('panel-staff-manager');
+  if (!panel) return;
+  const staff = getStaffList();
+
+  const totalCount = staff.length;
+  const onDutyCount = staff.filter(s => s.status === 'on_duty').length;
+  const waiterCount = staff.filter(s => {
+    const r = String(s.role || '').toLowerCase();
+    return r.includes('waiter') || r.includes('captain') || r.includes('service');
+  }).length;
+  const kitchenCount = staff.filter(s => String(s.role || '').toLowerCase().includes('chef') || String(s.role || '').toLowerCase().includes('kitchen')).length;
+  const riderCount = staff.filter(s => String(s.role || '').toLowerCase().includes('rider') || String(s.role || '').toLowerCase().includes('delivery')).length;
+
+  if ($('sm-kpi-total')) $('sm-kpi-total').textContent = `${totalCount} Staff`;
+  if ($('sm-kpi-onduty')) $('sm-kpi-onduty').textContent = `${onDutyCount} Active`;
+  if ($('sm-kpi-waiters')) $('sm-kpi-waiters').textContent = `${Math.max(waiterCount, getWaiterNamesList().length)} Waiters`;
+  if ($('sm-kpi-kitchen')) $('sm-kpi-kitchen').textContent = `${kitchenCount} Chef${kitchenCount === 1 ? '' : 's'}`;
+  if ($('sm-kpi-riders')) $('sm-kpi-riders').textContent = `${riderCount} Rider${riderCount === 1 ? '' : 's'}`;
+
+  renderSmWaiterChips();
+
+  const roleFilter = $('sm-role-filter')?.value || 'all';
+  const statusFilter = $('sm-status-filter')?.value || 'all';
+  const search = ($('sm-search')?.value || '').toLowerCase().trim();
+
+  let filtered = staff;
+  if (roleFilter !== 'all') {
+    filtered = filtered.filter(s => roleMatchesStaffFilter(s.role, roleFilter));
+  }
+  if (statusFilter !== 'all') {
+    filtered = filtered.filter(s => s.status === statusFilter);
+  }
+  if (search) {
+    filtered = filtered.filter(s =>
+      (s.name || '').toLowerCase().includes(search) ||
+      (s.phone || '').includes(search) ||
+      formatStaffRoleLabel(s.role).toLowerCase().includes(search) ||
+      (s.notes || '').toLowerCase().includes(search)
+    );
+  }
+
+  if ($('sm-roster-count')) $('sm-roster-count').textContent = `${filtered.length} member${filtered.length === 1 ? '' : 's'}`;
+
+  const cardsGrid = $('sm-cards-grid');
+  if (cardsGrid) {
+    if (filtered.length === 0) {
+      cardsGrid.innerHTML = `<div class="adm-card adm-empty" style="grid-column:1/-1;text-align:center;padding:2.5rem;">No staff or waiters match the selected filter.</div>`;
+    } else {
+      cardsGrid.innerHTML = filtered.map(s => {
+        const roleLabel = formatStaffRoleLabel(s.role);
+        const dutyText = s.notes?.trim() || getDefaultDutyForRole(s.role);
+        const isWaiter = normalizeStaffRole(s.role) === 'waiter';
+        const isOnDuty = s.status === 'on_duty';
+        const digits = String(s.phone || '').replace(/\D/g, '');
+        const waLink = `https://wa.me/${digits.length === 10 ? '91' + digits : digits}`;
+
+        let roleBg = '#eef2ff';
+        let roleColor = '#4f46e5';
+        if (roleLabel.includes('Waiter') || roleLabel.includes('Captain')) { roleBg = '#f0fdfa'; roleColor = '#0f766e'; }
+        else if (roleLabel.includes('Manager') || roleLabel.includes('Owner')) { roleBg = '#fef3c7'; roleColor = '#b45309'; }
+        else if (roleLabel.includes('Chef') || roleLabel.includes('Kitchen')) { roleBg = '#ffedd5'; roleColor = '#c2410c'; }
+        else if (roleLabel.includes('Rider')) { roleBg = '#ecfeff'; roleColor = '#0891b2'; }
+
+        return `
+          <div class="adm-card" style="border:1px solid var(--adm-border);box-shadow:0 1px 3px rgba(0,0,0,.04);padding:1.15rem;display:flex;flex-direction:column;justify-content:space-between;gap:0.85rem;">
+            <div>
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;">
+                <div style="display:flex;align-items:center;gap:.75rem;">
+                  <div style="width:44px;height:44px;border-radius:12px;background:${roleBg};color:${roleColor};font-weight:800;font-size:1.05rem;display:flex;align-items:center;justify-content:center;">
+                    ${initials(s.name)}
+                  </div>
+                  <div>
+                    <h3 style="margin:0;font-size:0.98rem;font-weight:800;color:#0f172a;">${escapeHtml(s.name)}</h3>
+                    <span style="background:${roleBg};color:${roleColor};font-size:0.75rem;font-weight:700;padding:.15rem .5rem;border-radius:6px;display:inline-block;margin-top:.2rem;">
+                      ${escapeHtml(roleLabel)}
+                    </span>
+                  </div>
+                </div>
+                <button type="button" class="btn-toggle-staff-status adm-btn adm-btn-sm" data-id="${s.id}" style="background:${isOnDuty ? '#ecfdf5' : '#f1f5f9'};color:${isOnDuty ? '#059669' : '#64748b'};border:1px solid ${isOnDuty ? '#a7f3d0' : '#cbd5e1'};font-size:0.75rem;font-weight:700;padding:.2rem .55rem;border-radius:999px;cursor:pointer;">
+                  ${isOnDuty ? '🟢 On-Duty' : '⚪ Off-Duty'}
+                </button>
+              </div>
+
+              <div style="margin-top:0.85rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.5rem 0.65rem;">
+                <div style="font-size:0.75rem;font-weight:700;color:#64748b;text-transform:uppercase;">Assigned Work / Duty</div>
+                <div style="font-size:0.82rem;font-weight:600;color:#1e293b;margin-top:2px;">${escapeHtml(dutyText)}</div>
+              </div>
+
+              <div style="margin-top:0.75rem;display:flex;flex-direction:column;gap:.3rem;font-size:.82rem;color:var(--adm-muted);">
+                <div style="display:flex;align-items:center;gap:.4rem;">
+                  <span>📞</span> <a href="tel:${escapeHtml(s.phone)}" style="color:#0f172a;font-weight:600;text-decoration:none;">${escapeHtml(s.phone || '—')}</a>
+                </div>
+                <div style="display:flex;align-items:center;gap:.4rem;">
+                  <span>⏱️</span> <span>Shift: <strong>${escapeHtml(s.shift || 'Flexible')}</strong></span>
+                </div>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:.4rem;border-top:1px dashed var(--adm-border);padding-top:.75rem;align-items:center;flex-wrap:wrap;">
+              <a href="${waLink}" target="_blank" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:.75rem;padding:.3rem .55rem;color:#15803d;border-color:#bbf7d0;background:#f0fdf4;" title="Chat on WhatsApp">WhatsApp</a>
+              ${isWaiter ? `<button type="button" class="btn-sm-waiter-history adm-btn adm-btn-outline adm-btn-sm" data-name="${escapeHtml(s.name)}" style="font-size:.75rem;padding:.3rem .55rem;color:#0f766e;border-color:#99f6e4;background:#f0fdfa;font-weight:700;">History</button>` : ''}
+              <button type="button" class="btn-edit-staff adm-btn adm-btn-outline adm-btn-sm" data-id="${s.id}" style="flex:1;font-size:.75rem;padding:.3rem .55rem;font-weight:700;">✏️ Edit</button>
+              <button type="button" class="btn-delete-staff adm-btn adm-btn-outline adm-btn-sm" data-id="${s.id}" style="font-size:.75rem;padding:.3rem .5rem;color:#ef4444;border-color:#fecaca;">🗑️</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  const tbody = $('sm-table-body');
+  if (tbody) {
+    if (filtered.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#64748b;padding:2rem;">No staff members match the filter.</td></tr>`;
+    } else {
+      tbody.innerHTML = filtered.map(s => {
+        const isOnDuty = s.status === 'on_duty';
+        const roleLabel = formatStaffRoleLabel(s.role);
+        const dutyText = s.notes?.trim() || getDefaultDutyForRole(s.role);
+        const isWaiter = normalizeStaffRole(s.role) === 'waiter';
+        return `
+          <tr>
+            <td style="padding-left:1.25rem;">
+              <div style="display:flex;align-items:center;gap:.65rem;">
+                <div style="width:32px;height:32px;border-radius:8px;background:#f1f5f9;color:#0f172a;font-weight:800;font-size:.82rem;display:flex;align-items:center;justify-content:center;">${initials(s.name)}</div>
+                <div>
+                  <div style="font-weight:700;color:#0f172a;">${escapeHtml(s.name)}</div>
+                  <div style="font-size:.75rem;color:var(--adm-muted);">${escapeHtml(s.email || '—')}</div>
+                </div>
+              </div>
+            </td>
+            <td><span style="font-weight:700;font-size:.82rem;color:#334155;">${escapeHtml(roleLabel)}</span></td>
+            <td style="font-size:.8rem;color:#334155;max-width:260px;">${escapeHtml(dutyText)}</td>
+            <td><a href="tel:${escapeHtml(s.phone)}" style="color:var(--adm-green);font-weight:600;text-decoration:none;">${escapeHtml(s.phone || '—')}</a></td>
+            <td style="font-size:.8rem;color:var(--adm-muted);">${escapeHtml(s.shift || 'Flexible')}</td>
+            <td>
+              <button type="button" class="btn-toggle-staff-status adm-btn adm-btn-sm" data-id="${s.id}" style="background:${isOnDuty ? '#ecfdf5' : '#f1f5f9'};color:${isOnDuty ? '#059669' : '#64748b'};border:1px solid ${isOnDuty ? '#a7f3d0' : '#cbd5e1'};font-size:0.75rem;font-weight:700;padding:.2rem .55rem;border-radius:999px;">
+                ${isOnDuty ? '🟢 On-Duty' : '⚪ Off-Duty'}
+              </button>
+            </td>
+            <td style="text-align:right;padding-right:1.25rem;">
+              <div style="display:inline-flex;gap:.35rem;align-items:center;">
+                ${isWaiter ? `<button type="button" class="btn-sm-waiter-history adm-btn adm-btn-outline adm-btn-sm" data-name="${escapeHtml(s.name)}" style="padding:.22rem .45rem;font-size:.75rem;color:#0f766e;">History</button>` : ''}
+                <button type="button" class="btn-edit-staff adm-btn adm-btn-outline adm-btn-sm" data-id="${s.id}" style="padding:.25rem .5rem;" title="Edit Staff">✏️</button>
+                <button type="button" class="btn-delete-staff adm-btn adm-btn-outline adm-btn-sm" data-id="${s.id}" style="padding:.25rem .5rem;color:#ef4444;border-color:#fecaca;" title="Delete Staff">🗑️</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join('');
+    }
+  }
+
+  panel.querySelectorAll('.btn-toggle-staff-status').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const target = getStaffList().find(x => String(x.id) === String(id));
+      if (target) {
+        const nextStatus = target.status === 'on_duty' ? 'off_duty' : 'on_duty';
+        try {
+          await toggleStaffStatusInDB(id, nextStatus);
+          showAdminToast(`${target.name} status updated!`, 'info');
+        } catch (err) {
+          showAdminToast(`Status updated locally: ${err.message}`, 'info');
+        }
+      }
+    });
+  });
+
+  panel.querySelectorAll('.btn-edit-staff').forEach(btn => {
+    btn.addEventListener('click', () => openStaffModal(btn.dataset.id));
+  });
+
+  panel.querySelectorAll('.btn-delete-staff').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const id = btn.dataset.id;
+      const target = getStaffList().find(x => String(x.id) === String(id));
+      if (target && confirm(`Delete staff member "${target.name}"?`)) {
+        try {
+          await deleteStaffMemberFromDB(id);
+          showAdminToast(`Staff member "${target.name}" deleted.`, 'success');
+        } catch (err) {
+          showAdminToast(`Failed to delete staff: ${err.message}`, 'error');
+        }
+      }
+    });
+  });
+
+  panel.querySelectorAll('.btn-sm-waiter-history').forEach(btn => {
+    btn.addEventListener('click', () => openStaffManagerWaiterHistory(btn.dataset.name || 'all'));
+  });
+}
+
+async function initStaffManagerPanel() {
+  renderStaffManagerPanel();
+  try {
+    await loadStaffMembersFromDB();
+    renderStaffManagerPanel();
+  } catch (e) {}
+  const dineInIds = (orders || [])
+    .filter(o => o.order_type === 'table' || o.table_number || /\[WAITER:/i.test(o.notes || ''))
+    .slice(0, 150)
+    .map(o => o.id);
+  if (dineInIds.length > 0 && typeof ensureOrderItemsLoaded === 'function') {
+    await ensureOrderItemsLoaded(dineInIds);
+  }
+  if ($('sm-tab-history')?.style.display !== 'none') {
+    renderSmWaiterHistory();
+  }
+}
+
 function setupStaffManagerListeners() {
   $('staff-role-filter')?.addEventListener('change', renderStaffList);
   $('staff-status-filter')?.addEventListener('change', renderStaffList);
@@ -24381,6 +25771,34 @@ function setupStaffManagerListeners() {
   $('staff-add-btn')?.addEventListener('click', () => openStaffModal());
   $('staff-modal-close')?.addEventListener('click', closeStaffModal);
   $('staff-modal-cancel')?.addEventListener('click', closeStaffModal);
+
+  // Dedicated Staff Manager panel listeners
+  $('sm-role-filter')?.addEventListener('change', renderStaffManagerPanel);
+  $('sm-status-filter')?.addEventListener('change', renderStaffManagerPanel);
+  $('sm-search')?.addEventListener('input', renderStaffManagerPanel);
+  $('sm-add-staff-btn')?.addEventListener('click', () => openStaffModal());
+  $('sm-quick-add-waiter-btn')?.addEventListener('click', () => openStaffModal(null, 'Waiter'));
+  $('sm-export-csv-btn')?.addEventListener('click', exportStaffListCSV);
+  $('sm-add-pos-waiter-tag-btn')?.addEventListener('click', () => promptAddWaiterName(false));
+
+  document.querySelectorAll('.sm-subtab-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchStaffManagerTab(btn.dataset.smTab));
+  });
+
+  document.querySelectorAll('#sm-history-period-pills .sm-hist-period-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      smHistoryPeriod = btn.dataset.period || 'today';
+      document.querySelectorAll('#sm-history-period-pills .sm-hist-period-btn').forEach(b => {
+        b.className = 'adm-btn adm-btn-sm sm-hist-period-btn ' + (b === btn ? 'adm-btn-primary active' : 'adm-btn-outline');
+      });
+      syncWaiterPeriodControlVisibility('sm-hist', smHistoryPeriod);
+      renderSmWaiterHistory();
+    });
+  });
+
+  ['sm-hist-date', 'sm-hist-from', 'sm-hist-to', 'sm-hist-month', 'sm-hist-year', 'sm-history-waiter-filter'].forEach(id => {
+    $(id)?.addEventListener('change', () => renderSmWaiterHistory());
+  });
 
   $('adm-staff-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -24413,7 +25831,7 @@ function setupStaffManagerListeners() {
     } catch (err) {
       console.warn('[Staff Save DB Warning]:', err.message);
       // Fallback local update
-      const all = getStaffList();
+      const all = [...getStaffList()];
       if (staffEditingId) {
         const idx = all.findIndex(x => String(x.id) === String(staffEditingId));
         if (idx !== -1) {
@@ -24422,10 +25840,13 @@ function setupStaffManagerListeners() {
       } else {
         all.push({ id: 'st-' + Date.now(), name, role, status, phone, email, shift, notes });
       }
+      dbStaffMembers = all;
       try {
         localStorage.setItem('limra_staff_members_cache', JSON.stringify(all));
       } catch (ex) {}
       renderStaffList();
+      renderStaffManagerPanel();
+      renderPosWaiterControls();
       closeStaffModal();
       showAdminToast(`Staff member "${name}" saved locally: ${err.message}`, 'info');
     }
@@ -24441,6 +25862,8 @@ window.deleteStaffMemberFromDB = deleteStaffMemberFromDB;
 window.toggleStaffStatusInDB = toggleStaffStatusInDB;
 window.getStaffList = getStaffList;
 window.renderStaffList = renderStaffList;
+window.renderStaffManagerPanel = renderStaffManagerPanel;
+window.openStaffManagerWaiterHistory = openStaffManagerWaiterHistory;
 
 function exportStaffListCSV() {
   const staff = getStaffList();

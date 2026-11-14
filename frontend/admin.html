@@ -138,7 +138,19 @@
         <span class="adm-nav-label">Stock &amp; FIFO</span>
       </button>
 
-      <!-- 8. Reports & Sales Hub (Daily Bills, Dishes, Revenue) -->
+      <!-- 8. Customers Directory -->
+      <button data-panel="customers" class="adm-nav-item" data-tooltip="Customer Directory" title="Customer Directory &amp; Order History" aria-label="Customers">
+        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg></span>
+        <span class="adm-nav-label">Customers</span>
+      </button>
+
+      <!-- 8b. Staff & Waiter Manager -->
+      <button data-panel="staff-manager" class="adm-nav-item" data-tooltip="Staff Manager" title="Staff &amp; Waiter Manager (Roles, Work Duties &amp; History)" aria-label="Staff Manager">
+        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2"/></svg></span>
+        <span class="adm-nav-label">Staff Manager</span>
+      </button>
+
+      <!-- 9. Reports & Sales Hub (Daily Bills, Dishes, Revenue) -->
       <button data-panel="daily-sales-report" id="btn-admin-nav-sales-report" class="adm-nav-item" data-tooltip="Reports &amp; Sales Hub" title="Reports &amp; Sales Hub (Daily Bills, Dishes, Revenue)" aria-label="Reports &amp; Sales Hub">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg></span>
         <span class="adm-nav-label">Reports &amp; Sales</span>
@@ -169,27 +181,15 @@
       <button id="sidebar-toggle" class="adm-menu-toggle" aria-label="Toggle Sidebar" title="Toggle Sidebar (On/Off) [Ctrl+B]">
         <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
       </button>
-      <div class="adm-search">
-        <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
-        <input type="search" id="global-search" placeholder="Search orders, customers..." />
+      <div class="adm-header-brand-bar">
+        <span class="adm-header-title" id="adm-header-title">Dashboard</span>
+        <span class="adm-header-env-pill">LIMRA POS</span>
       </div>
       <div class="adm-header-actions" style="position: relative;">
-        <!-- Printer status indicator -->
-        <span id="printer-status" style="font-size: 0.75rem; font-weight: 600; padding: 0.25rem 0.65rem; border-radius: 8px; margin-right: 0.25rem; background: rgba(239, 68, 68, 0.12); color: #ff5b5b; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;" title="Click to search / reconnect printer">
-          🔌 Printer Off
-        </span>
         <!-- Print Queue & Retry Hub -->
         <button type="button" id="btn-print-queue" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:0.25rem 0.55rem;border-radius:8px;background:#f8fafc;display:inline-flex;align-items:center;gap:4px;margin-right:0.25rem;cursor:pointer;" title="View Print Queue & Retry Jobs">
           <span>🗂️ Queue</span>
           <span id="print-queue-badge" class="adm-hidden" style="background:#ef4444;color:#fff;border-radius:999px;font-size:0.75rem;font-weight:800;padding:1px 5px;">0</span>
-        </button>
-        <!-- Quick Bill Size & Boldness Adjuster Button -->
-        <button type="button" id="btn-quick-bill-adjust" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:0.25rem 0.55rem;border-radius:8px;background:#f8fafc;color:#4f46e5;border-color:#c7d2fe;font-weight:700;display:inline-flex;align-items:center;gap:4px;margin-right:0.25rem;cursor:pointer;" title="Manually change bill text size, font boldness, and reduce receipt paper size">
-          <span>🎛️</span> Adjust Bill Size
-        </button>
-        <!-- Daily Sales & Bill Report Hub (Print Settlement Slip & Download PDF) -->
-        <button type="button" id="btn-admin-header-sales-report" class="adm-btn adm-btn-primary adm-btn-sm" style="font-size:0.75rem;padding:0.25rem 0.65rem;border-radius:8px;background:#059669;color:#fff;font-weight:700;display:inline-flex;align-items:center;gap:4px;margin-right:0.25rem;cursor:pointer;" title="Daily Sales & Bill Report Hub (Print Settlement Slip & Download PDF)">
-          <span>📊</span> Daily Bill &amp; Report
         </button>
         <!-- Sync indicator -->
         <span id="sync-indicator" class="adm-hidden" style="font-size: 0.75rem; font-weight: 600; padding: 0.25rem 0.65rem; border-radius: 8px; margin-right: 0.25rem; transition: all 0.3s ease;">Synced</span>
@@ -798,150 +798,160 @@
       </section>
 
       <!-- Orders List -->
-      <section id="panel-orders" class="adm-panel">
-        <div class="adm-page-head">
+      <section id="panel-orders" class="adm-panel orders-hub-redesign">
+        <div class="adm-page-head orders-hub-head">
           <div>
-            <h1 class="adm-page-title">📦 Order List &amp; Live Dispatch</h1>
-            <p class="adm-page-sub">Track real-time orders, manage kitchen workflows, and generate 1-click POS bills</p>
+            <h1 class="adm-page-title">Orders Hub &amp; Live Dispatch</h1>
+            <p class="adm-page-sub">Track incoming orders, kitchen dispatch queues, and 1-click POS billing</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="orders-export-csv-btn" class="adm-btn adm-btn-outline" style="background:#f0fdf4;border-color:#bbf7d0;color:#15803d;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>📥</span> Export Orders (.csv)
+            <button type="button" id="orders-export-csv-btn" class="adm-btn adm-btn-outline orders-hub-export-btn">
+              <span>Export Orders (.csv)</span>
             </button>
           </div>
         </div>
 
         <!-- Orders Hub Consolidated Subnav -->
-        <div class="adm-workspace-subnav">
+        <div class="adm-workspace-subnav orders-hub-subnav">
           <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="orders" onclick="switchPanel('orders')">
-            📋 Live Orders
+            Live Orders
             <span id="orders-tab-badge" class="adm-workspace-subnav-badge adm-hidden">0</span>
           </button>
           <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="hold-orders" onclick="switchPanel('hold-orders')">
-            ⏸️ Hold Orders
+            Hold Orders
             <span id="hold-tab-badge" class="adm-workspace-subnav-badge adm-hidden">0</span>
           </button>
           <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="closed-orders" onclick="switchPanel('closed-orders')">
-            ✅ Closed &amp; Settled
+            Closed &amp; Settled
           </button>
         </div>
 
-        <!-- 1. Executive KPI Stat Cards -->
-        <div class="adm-stats" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));margin-bottom:1.25rem;">
-          <div class="adm-stat" style="border-left:4px solid #6366f1;">
-            <div>
-              <p class="adm-stat-label">Total Received Orders</p>
-              <p class="adm-stat-value" id="orders-kpi-total" style="color:#4f46e5;">0 Orders</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">All channels combined</p>
-            </div>
-            <div class="adm-stat-icon indigo" style="background:#eef2ff;color:#6366f1;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #06b6d4;">
-            <div>
-              <p class="adm-stat-label">Website Online Deliveries</p>
-              <p class="adm-stat-value" id="orders-kpi-online" style="color:#0891b2;">0 Deliveries</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Home delivery orders</p>
-            </div>
-            <div class="adm-stat-icon blue" style="background:#ecfeff;color:#06b6d4;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+        <!-- 1. Executive KPI Stat Cards (Ledger Style) -->
+        <div class="closed-kpi-grid orders-hub-kpi-grid">
+          <div class="closed-kpi-card orders-kpi-accent-slate">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Total Received Orders</p>
+                <p class="closed-kpi-val orders-kpi-num" id="orders-kpi-total">0 Orders</p>
+                <p class="closed-kpi-sub">All channels combined</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg>
+              </div>
             </div>
           </div>
 
-          <div class="adm-stat" style="border-left:4px solid #10b981;">
-            <div>
-              <p class="adm-stat-label">Dine-In Table Orders</p>
-              <p class="adm-stat-value" id="orders-kpi-table" style="color:#059669;">0 Table Orders</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">QR &amp; in-restaurant guests</p>
-            </div>
-            <div class="adm-stat-icon green">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M3 14h18M10 3v18M14 3v18"/></svg>
+          <div class="closed-kpi-card orders-kpi-accent-teal">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Website Online Deliveries</p>
+                <p class="closed-kpi-val orders-kpi-num" id="orders-kpi-online" style="color:#0f766e;">0 Deliveries</p>
+                <p class="closed-kpi-sub">Website &amp; delivery dispatch</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+              </div>
             </div>
           </div>
 
-          <div class="adm-stat" style="border-left:4px solid #f59e0b;">
-            <div>
-              <p class="adm-stat-label">Active In-Kitchen / Pending</p>
-              <p class="adm-stat-value" id="orders-kpi-active" style="color:#d97706;">0 Orders</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Preparing &amp; ready to serve</p>
+          <div class="closed-kpi-card orders-kpi-accent-emerald">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Dine-In Table Orders</p>
+                <p class="closed-kpi-val orders-kpi-num" id="orders-kpi-table" style="color:#15803d;">0 Table Orders</p>
+                <p class="closed-kpi-sub">QR &amp; in-restaurant guests</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 10h18M3 14h18M10 3v18M14 3v18"/></svg>
+              </div>
             </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </div>
+
+          <div class="closed-kpi-card orders-kpi-accent-amber">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Active In-Kitchen / Pending</p>
+                <p class="closed-kpi-val orders-kpi-num" id="orders-kpi-active" style="color:#b45309;">0 Orders</p>
+                <p class="closed-kpi-sub">Preparing &amp; ready to serve</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
           </div>
         </div>
 
         <!-- View Switcher Tabs: Live Orders vs Recent Bills -->
-        <div class="orders-tab-switcher" style="display:flex;gap:0.5rem;align-items:center;margin-bottom:1.25rem;border-bottom:2px solid var(--adm-border);padding-bottom:0.75rem;flex-wrap:wrap;">
-          <button type="button" id="tab-orders-live" class="adm-btn adm-btn-primary" style="font-weight:700;display:inline-flex;align-items:center;gap:0.4rem;padding:0.45rem 1.1rem;border-radius:8px;">
-            <span>📦</span> Live Orders &amp; Dispatch
+        <div class="orders-tab-switcher orders-hub-mode-bar">
+          <button type="button" id="tab-orders-live" class="adm-btn adm-btn-primary orders-hub-mode-btn">
+            Live Orders &amp; Dispatch
           </button>
-          <button type="button" id="tab-orders-bills" class="adm-btn adm-btn-outline" style="font-weight:700;display:inline-flex;align-items:center;gap:0.4rem;padding:0.45rem 1.1rem;border-radius:8px;">
-            <span>🧾</span> Recent Bills &amp; Transactions
-            <span id="orders-bills-count-badge" class="adm-badge" style="background:#eef2ff;color:#4f46e5;font-weight:800;font-size:0.75rem;padding:2px 7px;border-radius:999px;">0</span>
+          <button type="button" id="tab-orders-bills" class="adm-btn adm-btn-outline orders-hub-mode-btn">
+            Recent Bills &amp; Transactions
+            <span id="orders-bills-count-badge" class="adm-badge orders-hub-mode-count">0</span>
           </button>
         </div>
 
         <!-- 1. LIVE ORDERS SECTION -->
         <div id="orders-live-section">
         <!-- 2. Smart Channel Tabs & Filters Toolbar -->
-        <div class="adm-filters" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem; margin-bottom: 1rem;">
-          <div style="display: flex; gap: 0.4rem; flex-wrap: wrap;" id="order-type-pills">
-            <button type="button" class="pos-cat-pill active" data-type="all">All Channels</button>
-            <button type="button" class="pos-cat-pill" data-type="online">🚗 Online Deliveries</button>
-            <button type="button" class="pos-cat-pill" data-type="table">🪑 Dine-In Tables</button>
-            <button type="button" class="pos-cat-pill" data-type="pickup">🥡 Pickups</button>
-          </div>
-          <div style="display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap;">
-            <select id="orders-status-filter" class="adm-select" style="font-weight:600;font-size:.85rem;">
-              <option value="all">All Statuses</option>
-              <option value="pending">⏳ Pending</option>
-              <option value="hold">🕒 Hold / Active Table</option>
-              <option value="confirmed">✅ Confirmed</option>
-              <option value="preparing">👨‍🍳 Preparing</option>
-              <option value="ready">🍽️ Ready</option>
-              <option value="delivered">✓ Delivered</option>
-              <option value="cancelled">✕ Cancelled</option>
-            </select>
-            <select id="orders-payment-filter" class="adm-select" style="font-weight:600;font-size:.85rem;">
-              <option value="all">All Payments</option>
-              <option value="paid">💳 Paid Orders</option>
-              <option value="unpaid">⚠️ Unpaid Orders</option>
-              <option value="today_paid">📅 Today Paid</option>
-              <option value="today_unpaid">📅 Today Unpaid</option>
-            </select>
-            <input type="date" id="orders-date-filter" class="adm-input" style="width: auto; padding: 0.4rem 0.6rem; font-family: inherit;" title="Filter by date" />
-            <input type="search" id="orders-search" class="adm-input" placeholder="Search customer, phone, order #, dish..." style="min-width:220px;" />
+        <div class="closed-toolbar orders-hub-toolbar">
+          <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.75rem;width:100%;">
+            <div style="display:flex;gap:0.35rem;flex-wrap:wrap;" id="order-type-pills">
+              <button type="button" class="pos-cat-pill active" data-type="all">All Channels</button>
+              <button type="button" class="pos-cat-pill" data-type="online">Online Deliveries</button>
+              <button type="button" class="pos-cat-pill" data-type="table">Dine-In Tables</button>
+              <button type="button" class="pos-cat-pill" data-type="pickup">Pickups</button>
+            </div>
+            <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;flex:1;justify-content:flex-end;">
+              <select id="orders-status-filter" class="adm-select orders-hub-select">
+                <option value="all">All Statuses</option>
+                <option value="pending">Pending</option>
+                <option value="hold">Hold / Active Table</option>
+                <option value="confirmed">Confirmed</option>
+                <option value="preparing">Preparing</option>
+                <option value="ready">Ready</option>
+                <option value="delivered">Delivered</option>
+                <option value="cancelled">Cancelled</option>
+              </select>
+              <select id="orders-payment-filter" class="adm-select orders-hub-select">
+                <option value="all">All Payments</option>
+                <option value="paid">Paid Orders</option>
+                <option value="unpaid">Unpaid Orders</option>
+                <option value="today_paid">Today Paid</option>
+                <option value="today_unpaid">Today Unpaid</option>
+              </select>
+              <input type="date" id="orders-date-filter" class="adm-input orders-hub-date" title="Filter by date" />
+              <input type="search" id="orders-search" class="adm-input orders-hub-search" placeholder="Search customer, phone, order #, dish..." />
+            </div>
           </div>
         </div>
 
         <!-- Orders List Summary Bar -->
-        <div id="orders-summary-bar" style="margin-bottom: 1rem; padding: 0.75rem 1.25rem; background: #f8fafc; border: 1px solid var(--adm-border); border-radius: 10px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.5rem; font-size: 0.85rem;">
-          <div style="display: flex; align-items: center; gap: 0.5rem;">
-            <span style="color: var(--adm-muted); font-weight: 600;">Filtered Orders: </span>
-            <strong id="orders-summary-count" style="color: var(--adm-text); font-weight: 800;">0 orders</strong>
-            <span id="orders-date-active-label" class="adm-badge" style="background: rgba(99, 102, 241, 0.1); color: #6366f1; font-size: 0.75rem; display: none;"></span>
+        <div id="orders-summary-bar" class="closed-summary-ribbon orders-hub-summary">
+          <div style="display:flex;align-items:center;gap:0.65rem;flex-wrap:wrap;">
+            <span style="color:#64748b;font-weight:500;">Filtered Orders:</span>
+            <strong id="orders-summary-count" style="color:#0f172a;font-weight:700;">0 orders</strong>
+            <span id="orders-date-active-label" class="adm-badge" style="background:#f0fdfa;color:#0f766e;border:1px solid #99f6e4;font-size:0.75rem;display:none;"></span>
           </div>
-          <div style="display: flex; align-items: center; gap: 0.75rem;">
+          <div style="display:flex;align-items:center;gap:0.85rem;flex-wrap:wrap;">
             <button type="button" id="orders-bulk-delete-btn" class="adm-btn adm-btn-danger" style="display:none;padding:.35rem .75rem;font-size:0.8rem;font-weight:700;background:#ef4444;border-color:#dc2626;align-items:center;gap:0.35rem;" title="Delete all selected orders">
               <span>🗑️</span> Delete Selected (<span id="orders-selected-count">0</span>)
             </button>
-            <div>
-              <span style="color: var(--adm-muted); font-weight: 600;">Total Amount: </span>
-              <strong id="orders-summary-amount" style="color: var(--adm-green); font-size: 1.1rem; font-weight: 800;">₹0.00</strong>
+            <div style="display:flex;align-items:baseline;gap:0.4rem;">
+              <span style="color:#64748b;font-weight:500;">Total Amount:</span>
+              <strong id="orders-summary-amount" style="color:#0f766e;font-size:1.05rem;font-weight:800;font-variant-numeric:tabular-nums;">₹0.00</strong>
             </div>
           </div>
         </div>
 
         <!-- Orders Table -->
-        <div class="adm-card adm-table-wrap" style="box-shadow: 0 1px 3px rgba(0,0,0,.04); border: 1px solid var(--adm-border);">
-          <table class="adm-table">
+        <div class="adm-card adm-table-wrap orders-hub-table-card">
+          <table class="adm-table closed-orders-table orders-hub-table">
             <thead>
               <tr>
                 <th style="width:36px;padding-left:1rem;text-align:center;">
-                  <input type="checkbox" id="orders-select-all" title="Select all orders on this page" style="cursor:pointer;width:16px;height:16px;accent-color:#ef4444;" />
+                  <input type="checkbox" id="orders-select-all" title="Select all orders on this page" style="cursor:pointer;width:16px;height:16px;accent-color:#0f766e;" />
                 </th>
                 <th>Order #</th>
                 <th>Customer &amp; Channel</th>
@@ -1284,101 +1294,110 @@
       </section>
 
       <!-- Hold Orders -->
-      <section id="panel-hold-orders" class="adm-panel">
-        <div class="adm-page-head">
+      <section id="panel-hold-orders" class="adm-panel orders-hub-redesign">
+        <div class="adm-page-head orders-hub-head">
           <div>
-            <h1 class="adm-page-title">🕒 Hold Orders</h1>
-            <p class="adm-page-sub">KOTs held from POS, waiting to be resumed or cancelled</p>
+            <h1 class="adm-page-title">Hold Orders &amp; Running Tables</h1>
+            <p class="adm-page-sub">Open KOTs held from POS, switch tables anytime, add items fast, or settle bills</p>
           </div>
         </div>
 
         <!-- Orders Hub Consolidated Subnav -->
-        <div class="adm-workspace-subnav">
+        <div class="adm-workspace-subnav orders-hub-subnav">
           <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="orders" onclick="switchPanel('orders')">
-            📋 Live Orders
+            Live Orders
             <span id="orders-tab-badge-hold" class="adm-workspace-subnav-badge adm-hidden">0</span>
           </button>
           <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="hold-orders" onclick="switchPanel('hold-orders')">
-            ⏸️ Hold Orders
+            Hold Orders
             <span id="hold-tab-badge-hold" class="adm-workspace-subnav-badge adm-hidden">0</span>
           </button>
           <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="closed-orders" onclick="switchPanel('closed-orders')">
-            ✅ Closed &amp; Settled
+            Closed &amp; Settled
           </button>
         </div>
 
-        <div class="adm-stats" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); margin-bottom: 1.5rem;">
-          <div class="adm-stat">
-            <div>
-              <p class="adm-stat-label">Held Orders</p>
-              <p class="adm-stat-value" id="hold-stat-count">0</p>
-            </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-            </div>
-          </div>
-          <div class="adm-stat">
-            <div>
-              <p class="adm-stat-label">Total Held Value</p>
-              <p class="adm-stat-value" id="hold-stat-value">₹0</p>
-            </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+        <div class="closed-kpi-grid orders-hub-kpi-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+          <div class="closed-kpi-card orders-kpi-accent-amber">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Held Orders</p>
+                <p class="closed-kpi-val orders-kpi-num" id="hold-stat-count" style="color:#b45309;">0</p>
+                <p class="closed-kpi-sub">Active open tables &amp; KOTs</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10 9v6m4-6v6m7-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
           </div>
-          <div class="adm-stat">
-            <div>
-              <p class="adm-stat-label">Oldest Hold</p>
-              <p class="adm-stat-value" id="hold-stat-oldest">—</p>
+          <div class="closed-kpi-card orders-kpi-accent-teal">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Total Held Value</p>
+                <p class="closed-kpi-val orders-kpi-num" id="hold-stat-value" style="color:#0f766e;">₹0</p>
+                <p class="closed-kpi-sub">Pending bill settlement</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 9V7a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2m2 4h10a2 2 0 002-2v-6a2 2 0 00-2-2H9a2 2 0 00-2 2v6a2 2 0 002 2zm7-5a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+              </div>
             </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </div>
+          <div class="closed-kpi-card orders-kpi-accent-slate">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Oldest Hold</p>
+                <p class="closed-kpi-val orders-kpi-num" id="hold-stat-oldest">—</p>
+                <p class="closed-kpi-sub">Longest open session</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
           </div>
         </div>
 
-        <div class="adm-filters">
-          <input type="search" id="hold-orders-search" class="adm-input" placeholder="Search name, phone, order #, table..." style="max-width:320px" />
+        <div class="closed-toolbar orders-hub-toolbar" style="margin-bottom:1.25rem;">
+          <input type="search" id="hold-orders-search" class="adm-input orders-hub-search" placeholder="Search customer name, phone, order #, table..." style="max-width:360px;" />
         </div>
 
         <div id="hold-orders-container" class="adm-hold-grid"></div>
       </section>
 
       <!-- Closed Orders -->
-        <section id="panel-closed-orders" class="adm-panel">
-          <div class="adm-page-head" style="margin-bottom:1.25rem;">
+        <section id="panel-closed-orders" class="adm-panel orders-hub-redesign">
+          <div class="adm-page-head orders-hub-head" style="margin-bottom:1.25rem;">
             <div>
-              <h1 class="adm-page-title" style="font-size:1.4rem;font-weight:700;color:#0f172a;letter-spacing:-0.02em;">Closed Orders &amp; Audit</h1>
-              <p class="adm-page-sub" style="font-size:0.82rem;color:#64748b;margin-top:2px;">Settled customer bills, kitchen audit ledger, dish breakdowns, and GST records</p>
+              <h1 class="adm-page-title">Closed Orders &amp; Audit</h1>
+              <p class="adm-page-sub">Settled customer bills, kitchen audit ledger, dish breakdowns, and GST records</p>
             </div>
             <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-              <button type="button" id="closed-orders-new-bill-btn" class="adm-btn adm-btn-primary" style="background:#10b981;border-color:#10b981;color:#fff;font-weight:700;font-size:.82rem;display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .85rem;border-radius:8px;" title="Create new order / bill in POS">
-                <span>➕</span> Create New Order / Bill
+              <button type="button" id="closed-orders-new-bill-btn" class="adm-btn adm-btn-primary" style="background:#0f766e;border-color:#0f766e;color:#fff;font-weight:700;font-size:.82rem;display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .85rem;border-radius:8px;" title="Create new order / bill in POS">
+                <span>+</span> Create New Order / Bill
               </button>
               <button type="button" id="closed-orders-gst-export-btn" class="adm-btn adm-btn-primary" style="background:#0f172a;border-color:#0f172a;color:#fff;font-weight:600;font-size:.82rem;display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .85rem;border-radius:8px;" title="Export restaurant GST report CSV">
-                <span>🧾</span> Export GST Report (.csv)
+                <span>Export GST Report (.csv)</span>
               </button>
               <button type="button" id="closed-orders-sheet-sync-btn" class="adm-btn adm-btn-outline" style="background:#fff;border-color:#cbd5e1;color:#334155;font-weight:600;font-size:.82rem;display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .85rem;border-radius:8px;" title="Send closed orders to Google Sheets">
-                <span>📊</span> Sync Sheet
+                <span>Sync Sheet</span>
               </button>
               <button type="button" id="closed-orders-export-btn" class="adm-btn adm-btn-outline" style="background:#fff;border-color:#cbd5e1;color:#334155;font-weight:600;font-size:.82rem;display:inline-flex;align-items:center;gap:.4rem;padding:.45rem .85rem;border-radius:8px;" title="Export complete closed orders audit log">
-                <span>📥</span> Export Audit Log
+                <span>Export Audit Log</span>
               </button>
             </div>
           </div>
 
           <!-- Orders Hub Consolidated Subnav -->
-          <div class="adm-workspace-subnav">
+          <div class="adm-workspace-subnav orders-hub-subnav">
             <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="orders" onclick="switchPanel('orders')">
-              📋 Live Orders
+              Live Orders
               <span id="orders-tab-badge-closed" class="adm-workspace-subnav-badge adm-hidden">0</span>
             </button>
             <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="hold-orders" onclick="switchPanel('hold-orders')">
-              ⏸️ Hold Orders
+              Hold Orders
               <span id="hold-tab-badge-closed" class="adm-workspace-subnav-badge adm-hidden">0</span>
             </button>
             <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="closed-orders" onclick="switchPanel('closed-orders')">
-              ✅ Closed &amp; Settled
+              Closed &amp; Settled
             </button>
           </div>
 
@@ -1548,79 +1567,48 @@
         <!-- POS CREATOR (Open by default in Billing section) -->
         <div id="billing-pos" class="pos-canva-app" style="display:block;">
           
-          <!-- 1. COMPACT TOP HEADER BAR / POS TOOLBAR -->
+          <!-- 1. MINIMAL SLIM POS TOOLBAR -->
           <header class="pos-canva-topbar">
-            <!-- Left: Sidebar Toggle & Brand -->
-            <div class="pos-canva-brand">
+            <!-- Left: Sidebar Toggle & Order Type Switcher -->
+            <div style="display:flex;align-items:center;gap:0.55rem;flex-shrink:0;">
               <button type="button" id="pos-sidebar-toggle-btn" class="pos-canva-sidebar-btn" title="Toggle Sidebar On/Off (Ctrl+B)">
-                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="width:18px;height:18px;"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
+                <svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" style="width:17px;height:17px;"><path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16"/></svg>
               </button>
-              <div class="pos-canva-brand-icon">👑</div>
-              <div class="pos-brand-text-wrap">
-                <div class="pos-canva-brand-title">LIMRA Restaurant</div>
-                <div class="pos-canva-brand-sub" id="pos-billing-subtitle">POS Billing Workstation</div>
+              <div class="pos-canva-types" id="pos-type-selector">
+                <button type="button" class="pos-type-btn adm-btn adm-btn-primary" data-type="table">
+                  <span class="pos-type-icon">🪑</span> <span>Dine In</span>
+                </button>
+                <button type="button" class="pos-type-btn adm-btn adm-btn-outline" data-type="pickup">
+                  <span class="pos-type-icon">🥡</span> <span>Takeaway</span>
+                </button>
+                <button type="button" class="pos-type-btn adm-btn adm-btn-outline" data-type="delivery">
+                  <span class="pos-type-icon">🚗</span> <span>Delivery</span>
+                </button>
               </div>
-            </div>
-
-            <!-- Middle: Order Type Segmented Switcher -->
-            <div class="pos-canva-types" id="pos-type-selector">
-              <button type="button" class="pos-type-btn adm-btn adm-btn-primary" data-type="table">
-                <span class="pos-type-icon">🪑</span> <span>Dine In</span>
-              </button>
-              <button type="button" class="pos-type-btn adm-btn adm-btn-outline" data-type="pickup">
-                <span class="pos-type-icon">🥡</span> <span>Takeaway</span>
-              </button>
-              <button type="button" class="pos-type-btn adm-btn adm-btn-outline" data-type="delivery">
-                <span class="pos-type-icon">🚗</span> <span>Delivery</span>
-              </button>
-            </div>
-
-            <!-- Table Context Badge / Quick Table Opener -->
-            <div id="pos-top-table-badge-wrap">
-              <button type="button" id="pos-top-table-badge" class="pos-canva-table-pill" title="Click to change Table">
-                <span id="pos-table-badge-icon">🪑</span>
-                <span id="pos-table-badge-text">Select Table</span>
-                <span style="font-size:0.75rem;opacity:0.7;">▾</span>
-              </button>
-            </div>
-
-            <!-- Quick Action Links (Held Orders, Orders List, Refresh) -->
-            <div class="pos-top-quick-actions">
-              <button type="button" id="pos-quick-held-btn" class="pos-top-action-btn" title="View Held Orders">
-                <span>⏸️</span> <span class="pos-top-btn-text">Held Orders</span>
-              </button>
-              <button type="button" id="pos-quick-history-btn" class="pos-top-action-btn" title="View Order History">
-                <span>🧾</span> <span class="pos-top-btn-text">Orders List</span>
-              </button>
-              <button type="button" id="pos-quick-refresh-btn" class="pos-top-action-btn" title="Refresh POS Menu & Bills">
-                <span>🔄</span>
-              </button>
-            </div>
-
-            <!-- Right: Status, Avatar & Close Button -->
-            <div class="pos-canva-top-right">
-              <div class="pos-canva-status-pill" title="POS System is Online">
-                <span class="pos-status-dot"></span>
-                <span>Online</span>
+              <!-- Table Context Badge / Quick Table Opener -->
+              <div id="pos-top-table-badge-wrap">
+                <button type="button" id="pos-top-table-badge" class="pos-canva-table-pill" title="Click to change Table">
+                  <span id="pos-table-badge-icon">🪑</span>
+                  <span id="pos-table-badge-text">Select Table</span>
+                  <span style="font-size:0.75rem;opacity:0.7;">▾</span>
+                </button>
               </div>
-              <div class="pos-canva-user-avatar" title="Logged in Cashier">AS</div>
-              <button type="button" id="pos-close-btn" class="pos-canva-close-btn" title="Exit POS Billing">✕ Close POS</button>
             </div>
           </header>
 
           <!-- 2. CONTEXT DRAWER / BAR (Customer Details, Tables, Delivery Place) -->
           <div id="pos-meta-bar" class="pos-canva-meta-bar">
             
-            <!-- Table Selection Area (Visible when Order Type = Table) -->
-            <div id="pos-table-field" class="pos-meta-section">
+            <!-- Table & Waiter Selection Area (Visible when Order Type = Table) -->
+            <div id="pos-table-field" class="pos-meta-section pos-table-card">
               <div class="pos-table-selector-row">
-                <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
-                  <span class="pos-meta-label">Dining Table:</span>
-                  <input id="pos-table-number" type="text" class="pos-table-input" placeholder="e.g. Table 04" />
+                <div class="pos-table-input-group">
+                  <span class="pos-meta-label">Table</span>
+                  <input id="pos-table-number" type="text" class="pos-table-input" placeholder="Table 04" />
                 </div>
                 <div class="pos-table-quick-pills">
                   <div class="pos-table-pill-group">
-                    <span class="pos-table-zone-tag">Indoor AC:</span>
+                    <span class="pos-table-zone-tag">Indoor AC</span>
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="1">T1</button>
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="2">T2</button>
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="3">T3</button>
@@ -1631,7 +1619,7 @@
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="8">T8</button>
                   </div>
                   <div class="pos-table-pill-group">
-                    <span class="pos-table-zone-tag">Family/Garden:</span>
+                    <span class="pos-table-zone-tag">Family</span>
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="9">T9</button>
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="10">T10</button>
                     <button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-quick-table-btn" data-tbl="11">T11</button>
@@ -1646,43 +1634,68 @@
                   </div>
                 </div>
               </div>
+              <!-- Waiter Attribution Bar for Dine-In Orders -->
+              <div class="pos-waiter-selector-row">
+                <div class="pos-waiter-select-wrap">
+                  <span class="pos-meta-label">Waiter</span>
+                  <select id="pos-waiter-select" class="pos-waiter-select" title="Assign Waiter for Dine-In Table Order">
+                    <option value="">-- Select Waiter --</option>
+                    <option value="Waiter-1">Waiter-1</option>
+                    <option value="Waiter-2">Waiter-2</option>
+                  </select>
+                </div>
+                <div id="pos-waiter-quick-pills" class="pos-waiter-quick-pills">
+                  <button type="button" class="pos-waiter-pill" data-waiter="Waiter-1">Waiter-1</button>
+                  <button type="button" class="pos-waiter-pill" data-waiter="Waiter-2">Waiter-2</button>
+                </div>
+              </div>
             </div>
 
             <!-- Delivery Fields (Visible when Order Type = Delivery) -->
-            <div id="pos-delivery-field" class="pos-meta-section" style="display:none;">
+            <div id="pos-delivery-field" class="pos-meta-section pos-delivery-card" style="display:none;">
               <div class="pos-delivery-grid-fields">
-                <div style="position:relative;flex:1;min-width:240px;">
-                  <label class="pos-field-sublabel">📍 Delivery Area / Destination <span style="color:#ef4444;">*</span></label>
-                  <input id="pos-place-search" type="search" class="adm-input" placeholder="🔍 Search place (e.g. Contai, Egra)..." autocomplete="off" style="width:100%;min-height:36px;" />
-                  <div id="pos-place-suggestions" class="pos-place-dropdown" style="position:absolute;top:100%;left:0;right:0;z-index:99;background:#fff;border:1px solid var(--adm-border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:200px;overflow-y:auto;display:none;margin-top:3px;"></div>
-                  <div id="pos-selected-place-chip" style="display:none;margin-top:.35rem;align-items:center;justify-content:space-between;background:#fef9ee;border:1px solid #e7c88b;border-radius:6px;padding:.25rem .5rem;">
-                    <span style="font-size:.78rem;font-weight:700;color:#926017;" id="pos-selected-place-text">📍 Contai (Charge: ₹30)</span>
-                    <button type="button" id="pos-clear-place-btn" style="background:none;border:none;color:#ef4444;font-weight:700;font-size:0.75rem;cursor:pointer;">✕ Clear</button>
+                <div class="pos-delivery-col" style="position:relative;">
+                  <div class="pos-customer-input-wrap pos-delivery-input-wrap">
+                    <span class="pos-cust-field-label">📍 Area <span style="color:#ef4444;">*</span></span>
+                    <input id="pos-place-search" type="search" class="pos-cust-input" placeholder="Search place (e.g. Contai, Egra)..." autocomplete="off" />
+                    <div id="pos-selected-place-chip" class="pos-selected-place-inline" style="display:none;">
+                      <span id="pos-selected-place-text">📍 Contai (₹30)</span>
+                      <button type="button" id="pos-clear-place-btn" title="Clear selected area" style="background:none;border:none;color:#ef4444;font-weight:800;font-size:0.75rem;cursor:pointer;padding:0 2px;line-height:1;">✕</button>
+                    </div>
                   </div>
-                  <div id="pos-quick-places-pills" style="display:flex;gap:.3rem;flex-wrap:wrap;margin-top:.35rem;max-height:55px;overflow-y:auto;"></div>
+                  <div id="pos-place-suggestions" class="pos-place-dropdown" style="position:absolute;top:100%;left:0;right:0;z-index:99;background:#fff;border:1px solid var(--adm-border);border-radius:8px;box-shadow:0 8px 24px rgba(0,0,0,.12);max-height:200px;overflow-y:auto;display:none;margin-top:3px;"></div>
                 </div>
-                <div style="flex:1;min-width:240px;">
-                  <label class="pos-field-sublabel">🏠 House / Street / Landmark</label>
-                  <input id="pos-delivery-address" type="text" class="adm-input" placeholder="House/Flat No., Road, Landmark..." style="width:100%;min-height:36px;" />
+                <div class="pos-delivery-col">
+                  <div class="pos-customer-input-wrap pos-delivery-input-wrap">
+                    <span class="pos-cust-field-label">🏠 Address</span>
+                    <input id="pos-delivery-address" type="text" class="pos-cust-input" placeholder="House/Flat No., Road, Landmark..." />
+                  </div>
                 </div>
+              </div>
+              <div class="pos-delivery-quick-row">
+                <span class="pos-delivery-quick-label">Quick Area:</span>
+                <div id="pos-quick-places-pills" class="pos-quick-places-strip"></div>
               </div>
             </div>
 
-            <!-- Customer Details (Optional for Dine-in & Pickup, Required for Delivery) -->
+            <!-- Customer Details Card (Cleanly separated Name, Mobile & Quick Bill Status) -->
             <div class="pos-customer-strip" id="pos-customer-strip" style="position:relative;">
-              <div class="pos-customer-input-wrap">
-                <span class="pos-cust-icon">👤</span>
-                <input id="pos-customer-name" type="text" class="pos-cust-input" placeholder="Customer Name (Optional)" autocomplete="off" />
+              <span class="pos-cust-section-tag">Customer</span>
+              <div class="pos-customer-input-wrap pos-cust-field-name">
+                <span class="pos-cust-field-label">Name</span>
+                <input id="pos-customer-name" type="text" class="pos-cust-input" placeholder="Walk-in / Customer Name" autocomplete="off" />
                 <span id="pos-name-req-star" style="color:#ef4444;display:none;font-weight:bold;">*</span>
               </div>
-              <div class="pos-customer-input-wrap">
-                <span class="pos-cust-icon">📱</span>
-                <input id="pos-customer-phone" type="tel" class="pos-cust-input" placeholder="Mobile Number (Optional)" maxlength="14" autocomplete="off" />
+              <div class="pos-customer-input-wrap pos-cust-field-phone">
+                <span class="pos-cust-field-label">Mobile</span>
+                <input id="pos-customer-phone" type="tel" class="pos-cust-input" placeholder="10-digit Mobile No." maxlength="14" autocomplete="off" />
                 <span id="pos-phone-req-star" style="color:#ef4444;display:none;font-weight:bold;">*</span>
               </div>
-              <span id="pos-cust-req-badge" style="font-size:0.75rem;color:var(--adm-muted);margin-left:auto;">
-                <span id="pos-cust-hint">Quick Bill Mode</span>
-              </span>
+              <div class="pos-cust-status-col">
+                <span id="pos-cust-req-badge" class="pos-cust-req-pill">
+                  <span id="pos-cust-hint">Quick Bill Mode</span>
+                </span>
+              </div>
               <!-- Customer Autocomplete Dropdown (Phone & Name Lookup) -->
               <div id="pos-customer-suggestions" class="pos-customer-dropdown" role="listbox" aria-label="Customer Suggestions" style="display:none;"></div>
             </div>
@@ -1966,12 +1979,15 @@
       <section id="panel-customers" class="adm-panel">
         <div class="adm-page-head">
           <div>
-            <h1 class="adm-page-title">👥 Regular Customers &amp; Loyalty Hub</h1>
-            <p class="adm-page-sub">Customer profiles, lifetime spending, dining frequencies, favorite dishes, and order history</p>
+            <h1 class="adm-page-title">👥 Customer Directory &amp; History</h1>
+            <p class="adm-page-sub">Search, add or edit customer profiles — tap any profile to view full billing &amp; order history</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="customers-export-btn" class="adm-btn adm-btn-primary" style="background:#10b981;border-color:#10b981;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>📥</span> Export Customers (.csv)
+            <button type="button" id="customers-add-btn" class="adm-btn adm-btn-primary" style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
+              <span>+ Add Customer</span>
+            </button>
+            <button type="button" id="customers-export-btn" class="adm-btn adm-btn-outline" style="color:#059669;border-color:#a7f3d0;background:#ecfdf5;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
+              <span>📥</span> Export (.csv)
             </button>
           </div>
         </div>
@@ -2061,11 +2077,224 @@
             <span>Showing: <strong id="customers-count-label" style="color:var(--adm-text);">0 customers</strong></span>
             <span>Total Lifetime Spend: <strong id="customers-total-spend-label" style="color:#059669;font-size:.95rem;">₹0.00</strong></span>
           </div>
-          <span style="font-size:.78rem;color:var(--adm-muted);">Click <strong>👁️ History</strong> on any guest card for full bill records</span>
+          <span style="font-size:.78rem;color:var(--adm-muted);">Tap any customer card to view full history, or click <strong>✏️ Edit</strong> to update details</span>
         </div>
 
         <!-- 4. Customer Cards Grid -->
         <div id="customers-list" class="adm-customer-grid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:1rem;"></div>
+      </section>
+
+      <!-- Staff & Waiter Manager Section -->
+      <section id="panel-staff-manager" class="adm-panel">
+        <div class="adm-page-head">
+          <div>
+            <h1 class="adm-page-title">Staff &amp; Waiter Manager</h1>
+            <p class="adm-page-sub">Manage staff roles, assign daily work duties, add or edit POS waiters, and view table &amp; order history</p>
+          </div>
+          <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
+            <button type="button" id="sm-quick-add-waiter-btn" class="adm-btn adm-btn-outline" style="background:#f0fdfa;border-color:#99f6e4;color:#0f766e;font-weight:700;">+ Add Waiter</button>
+            <button type="button" id="sm-add-staff-btn" class="adm-btn adm-btn-primary" style="font-weight:700;">+ Add Staff Member</button>
+            <button type="button" id="sm-export-csv-btn" class="adm-btn adm-btn-outline" style="font-weight:600;">Export CSV</button>
+          </div>
+        </div>
+
+        <!-- 1. Team Overview KPI Strip -->
+        <div class="adm-stats" style="grid-template-columns:repeat(auto-fit, minmax(185px, 1fr));margin-bottom:1.1rem;">
+          <div class="adm-stat" style="border-left:4px solid #0f172a;">
+            <div>
+              <p class="adm-stat-label">Total Team</p>
+              <p class="adm-stat-value" id="sm-kpi-total">0 Staff</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Registered profiles</p>
+            </div>
+            <div class="adm-stat-icon indigo">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #10b981;">
+            <div>
+              <p class="adm-stat-label">Active On-Duty</p>
+              <p class="adm-stat-value" id="sm-kpi-onduty" style="color:#059669;">0 Active</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Currently working</p>
+            </div>
+            <div class="adm-stat-icon green">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #0f766e;">
+            <div>
+              <p class="adm-stat-label">Waiters &amp; Service</p>
+              <p class="adm-stat-value" id="sm-kpi-waiters" style="color:#0f766e;">0 Waiters</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Linked to Dine-In POS</p>
+            </div>
+            <div class="adm-stat-icon green" style="background:#f0fdfa;color:#0f766e;">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #f59e0b;">
+            <div>
+              <p class="adm-stat-label">Kitchen &amp; Chefs</p>
+              <p class="adm-stat-value" id="sm-kpi-kitchen" style="color:#d97706;">0 Chefs</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">KDS &amp; culinary team</p>
+            </div>
+            <div class="adm-stat-icon orange">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17.657 18.657A8 8 0 016.343 7.343S7 9 9 10c0-2 .5-5 2.986-7C14 5 16.09 5.777 17.656 7.343A7.975 7.975 0 0120 13a7.975 7.975 0 01-2.343 5.657z"/></svg>
+            </div>
+          </div>
+
+          <div class="adm-stat" style="border-left:4px solid #06b6d4;">
+            <div>
+              <p class="adm-stat-label">Delivery Riders</p>
+              <p class="adm-stat-value" id="sm-kpi-riders" style="color:#0891b2;">0 Riders</p>
+              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Dispatch &amp; fleet</p>
+            </div>
+            <div class="adm-stat-icon blue" style="background:#ecfeff;color:#06b6d4;">
+              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg>
+            </div>
+          </div>
+        </div>
+
+        <!-- 2. Workspace Subtabs: Team & Duties vs Waiter History -->
+        <div class="sm-subtabs-bar" role="tablist" aria-label="Staff Manager Views">
+          <button type="button" class="sm-subtab-btn active" data-sm-tab="roster" role="tab" aria-selected="true">Staff, Waiters &amp; Work Duties</button>
+          <button type="button" class="sm-subtab-btn" data-sm-tab="history" role="tab" aria-selected="false">Waiter &amp; Order History</button>
+        </div>
+
+        <!-- TAB A: Staff, Waiters & Duty Assignments -->
+        <div id="sm-tab-roster" class="sm-tab-pane active">
+          <!-- Quick POS Waiters Bar -->
+          <div class="adm-card sm-waiter-roster-card" style="padding:1rem 1.15rem;margin-bottom:1rem;">
+            <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.65rem;">
+              <div>
+                <h3 style="margin:0;font-size:0.95rem;font-weight:800;color:#0f172a;">POS Dining Waiters</h3>
+                <p style="margin:2px 0 0;font-size:0.78rem;color:#64748b;">Active waiters available for Dine-In billing. Rename, add, or click History to inspect tables &amp; orders handled.</p>
+              </div>
+              <button type="button" id="sm-add-pos-waiter-tag-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="font-weight:700;">+ Quick Waiter Tag</button>
+            </div>
+            <div id="sm-waiter-chips-bar" class="sm-waiter-chips-bar"></div>
+          </div>
+
+          <!-- Filter & Search Controls -->
+          <div class="adm-card" style="padding:0.9rem 1rem;margin-bottom:1rem;display:flex;gap:0.6rem;align-items:center;flex-wrap:wrap;">
+            <input type="search" id="sm-search" class="adm-input" placeholder="Search staff name, phone, role, or assigned work..." style="flex:1;min-width:220px;" />
+            <select id="sm-role-filter" class="adm-select" style="min-width:170px;">
+              <option value="all">All Roles</option>
+              <option value="Waiter">Waiter</option>
+              <option value="Service Captain">Service Captain</option>
+              <option value="Store Manager">Store Manager</option>
+              <option value="POS Cashier">POS Cashier</option>
+              <option value="Head Chef / Kitchen">Head Chef / Kitchen</option>
+              <option value="Delivery Rider">Delivery Rider</option>
+            </select>
+            <select id="sm-status-filter" class="adm-select" style="min-width:140px;">
+              <option value="all">All Status</option>
+              <option value="on_duty">On-Duty Only</option>
+              <option value="off_duty">Off-Duty Only</option>
+              <option value="on_leave">On Leave</option>
+            </select>
+          </div>
+
+          <!-- Staff Directory Cards -->
+          <div id="sm-cards-grid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(310px, 1fr));gap:1rem;margin-bottom:1.25rem;"></div>
+
+          <!-- Staff & Work Duty Roster Table -->
+          <div class="adm-card" style="padding:0;overflow:hidden;">
+            <div class="adm-card-head" style="padding:0.9rem 1.25rem;border-bottom:1px solid var(--adm-border);display:flex;justify-content:space-between;align-items:center;">
+              <h3 class="adm-card-title" style="margin:0;">Complete Team &amp; Duty Assignments</h3>
+              <span id="sm-roster-count" style="font-size:0.78rem;font-weight:700;color:#64748b;">0 members</span>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table" style="width:100%;">
+                <thead>
+                  <tr>
+                    <th style="padding-left:1.25rem;">Staff / Waiter</th>
+                    <th>Role</th>
+                    <th>Assigned Work / Duty</th>
+                    <th>Phone</th>
+                    <th>Shift</th>
+                    <th>Status</th>
+                    <th style="text-align:right;padding-right:1.25rem;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="sm-table-body"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+
+        <!-- TAB B: Waiter & Order History -->
+        <div id="sm-tab-history" class="sm-tab-pane" style="display:none;">
+          <div class="adm-card" style="padding:1rem 1.15rem;margin-bottom:1rem;display:flex;flex-direction:column;gap:0.75rem;">
+            <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.65rem;">
+              <div id="sm-history-period-pills" style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+                <button type="button" class="adm-btn adm-btn-sm adm-btn-primary sm-hist-period-btn active" data-period="today">Today</button>
+                <button type="button" class="adm-btn adm-btn-sm adm-btn-outline sm-hist-period-btn" data-period="date">Specific Date</button>
+                <button type="button" class="adm-btn adm-btn-sm adm-btn-outline sm-hist-period-btn" data-period="range">Date Range</button>
+                <button type="button" class="adm-btn adm-btn-sm adm-btn-outline sm-hist-period-btn" data-period="month">Monthly</button>
+                <button type="button" class="adm-btn adm-btn-sm adm-btn-outline sm-hist-period-btn" data-period="year">Yearly</button>
+                <button type="button" class="adm-btn adm-btn-sm adm-btn-outline sm-hist-period-btn" data-period="all">All Time</button>
+              </div>
+              <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
+                <select id="sm-history-waiter-filter" class="adm-select" style="min-width:170px;">
+                  <option value="all">All Waiters</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- Dynamic Period Controls -->
+            <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+              <div id="sm-hist-ctrl-date" style="display:none;align-items:center;gap:0.4rem;">
+                <span style="font-size:0.78rem;font-weight:700;color:#475569;">Date:</span>
+                <input type="date" id="sm-hist-date" class="adm-input" style="max-width:170px;" />
+              </div>
+              <div id="sm-hist-ctrl-range" style="display:none;align-items:center;gap:0.4rem;">
+                <span style="font-size:0.78rem;font-weight:700;color:#475569;">From:</span>
+                <input type="date" id="sm-hist-from" class="adm-input" style="max-width:165px;" />
+                <span style="font-size:0.78rem;font-weight:700;color:#475569;">To:</span>
+                <input type="date" id="sm-hist-to" class="adm-input" style="max-width:165px;" />
+              </div>
+              <div id="sm-hist-ctrl-month" style="display:none;align-items:center;gap:0.4rem;">
+                <span style="font-size:0.78rem;font-weight:700;color:#475569;">Month:</span>
+                <input type="month" id="sm-hist-month" class="adm-input" style="max-width:185px;" />
+              </div>
+              <div id="sm-hist-ctrl-year" style="display:none;align-items:center;gap:0.4rem;">
+                <span style="font-size:0.78rem;font-weight:700;color:#475569;">Year:</span>
+                <select id="sm-hist-year" class="adm-select" style="max-width:120px;"></select>
+              </div>
+              <span id="sm-history-active-label" style="font-size:0.78rem;font-weight:700;color:#0f766e;margin-left:auto;">Today</span>
+            </div>
+          </div>
+
+          <!-- Per-Waiter Summary Cards -->
+          <div id="sm-history-cards" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(220px, 1fr));gap:0.85rem;margin-bottom:1rem;"></div>
+
+          <!-- Waiter Chronological Order History Table -->
+          <div class="adm-card" style="padding:0;overflow:hidden;">
+            <div class="adm-card-head" style="padding:0.9rem 1.25rem;border-bottom:1px solid var(--adm-border);display:flex;justify-content:space-between;align-items:center;">
+              <h3 class="adm-card-title" style="margin:0;">Waiter Dine-In &amp; Table Order History</h3>
+              <span id="sm-history-log-count" style="font-size:0.78rem;font-weight:700;color:#64748b;">0 orders</span>
+            </div>
+            <div class="adm-table-wrap">
+              <table class="adm-table" style="width:100%;">
+                <thead>
+                  <tr>
+                    <th style="padding-left:1.25rem;">Date &amp; Time</th>
+                    <th>Waiter</th>
+                    <th>Table</th>
+                    <th>Order #</th>
+                    <th>Items Ordered</th>
+                    <th>Status</th>
+                    <th style="text-align:right;">Total</th>
+                    <th style="text-align:right;padding-right:1.25rem;">View</th>
+                  </tr>
+                </thead>
+                <tbody id="sm-history-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
       </section>
 
       <!-- Items Report Section -->
@@ -2632,264 +2861,289 @@
       </section>
 
       <!-- Food Menu Management Section -->
-      <section id="panel-foods" class="adm-panel">
-        <div class="adm-page-head">
+      <section id="panel-foods" class="adm-panel catalog-hub-redesign">
+        <div class="adm-page-head catalog-hub-head">
           <div>
-            <h1 class="adm-page-title">🍽️ Food Menu Management</h1>
-            <p class="adm-page-sub">Live menu catalogue, dish pricing, inventory availability, chef specials, and descriptions</p>
+            <h1 class="adm-page-title">Menu &amp; Catalog Management</h1>
+            <p class="adm-page-sub">Manage dishes, categories, MRP &amp; selling prices, GST eligibility, availability, and chef specials</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="foods-export-btn" class="adm-btn adm-btn-primary" style="background:#10b981;border-color:#10b981;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>📥</span> Export Menu (.csv)
+            <button type="button" id="foods-export-btn" class="adm-btn adm-btn-outline catalog-btn-secondary">
+              <span>Export Menu (.csv)</span>
             </button>
-            <button type="button" id="foods-add-new-btn" class="adm-btn adm-btn-primary" style="background:#6366f1;border-color:#6366f1;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>➕</span> Add New Dish
+            <button type="button" id="foods-add-category-btn" class="adm-btn adm-btn-outline catalog-btn-secondary" style="border-color:#99f6e4 !important;color:#0f766e !important;background:#f0fdfa !important;font-weight:700 !important;">
+              <span>+ Add Category</span>
+            </button>
+            <button type="button" id="foods-add-new-btn" class="adm-btn adm-btn-primary catalog-btn-primary">
+              <span>+</span> Add New Dish
             </button>
           </div>
         </div>
 
-        <!-- Menu & Catalog Consolidated Subnav -->
-        <div class="adm-workspace-subnav">
-          <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="foods" onclick="switchPanel('foods')">
-            🍲 Dishes &amp; Pricing
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="combos" onclick="switchPanel('combos')">
-            🍱 Combos &amp; Meals
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
-            🎟️ Promo Coupons
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="places" onclick="switchPanel('places')">
-            📍 Delivery Places &amp; Charges
-          </button>
-          <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn" style="margin-left:auto;text-decoration:none;">
-            📱 QR Table Admin ↗
-          </a>
+        <div class="catalog-split-shell">
+          <!-- Left Navigation Rail: Dishes & Pricing, Combos, Coupons, Delivery Places -->
+          <aside class="catalog-left-rail">
+            <div class="adm-workspace-subnav orders-hub-subnav catalog-left-subnav">
+              <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="foods" onclick="switchPanel('foods')">
+                Dishes &amp; Pricing
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="combos" onclick="switchPanel('combos')">
+                Combos &amp; Meals
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
+                Promo Coupons
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="places" onclick="switchPanel('places')">
+                Delivery Places &amp; Charges
+              </button>
+              <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn catalog-qr-link" style="text-decoration:none;">
+                QR Table Admin ↗
+              </a>
+            </div>
+          </aside>
+
+          <!-- Right Main Content Area -->
+          <div class="catalog-main-content">
+            <!-- 1. Compact Top KPI Stat Cards -->
+            <div class="closed-kpi-grid catalog-kpi-grid catalog-kpi-compact">
+              <div class="closed-kpi-card orders-kpi-accent-slate">
+                <div class="catalog-kpi-row">
+                  <div>
+                    <p class="closed-kpi-title">Total Menu Dishes</p>
+                    <p class="closed-kpi-val orders-kpi-num" id="food-kpi-total">202</p>
+                    <p class="closed-kpi-sub">Dishes in database</p>
+                  </div>
+                  <div class="closed-kpi-icon">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="closed-kpi-card orders-kpi-accent-teal">
+                <div class="catalog-kpi-row">
+                  <div>
+                    <p class="closed-kpi-title">Active / In Stock</p>
+                    <p class="closed-kpi-val orders-kpi-num" id="food-kpi-instock" style="color:#0f766e;">202</p>
+                    <p class="closed-kpi-sub">Ready for ordering</p>
+                  </div>
+                  <div class="closed-kpi-icon">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="closed-kpi-card orders-kpi-accent-red">
+                <div class="catalog-kpi-row">
+                  <div>
+                    <p class="closed-kpi-title">Out of Stock</p>
+                    <p class="closed-kpi-val orders-kpi-num" id="food-kpi-outstock" style="color:#dc2626;">0</p>
+                    <p class="closed-kpi-sub">Hidden from guests</p>
+                  </div>
+                  <div class="closed-kpi-icon">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="closed-kpi-card orders-kpi-accent-amber">
+                <div class="catalog-kpi-row">
+                  <div>
+                    <p class="closed-kpi-title">Chef Specials</p>
+                    <p class="closed-kpi-val orders-kpi-num" id="food-kpi-featured" style="color:#b45309;">0</p>
+                    <p class="closed-kpi-sub">Highlighted on storefront</p>
+                  </div>
+                  <div class="closed-kpi-icon">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"/></svg>
+                  </div>
+                </div>
+              </div>
+
+              <div class="closed-kpi-card orders-kpi-accent-emerald">
+                <div class="catalog-kpi-row">
+                  <div>
+                    <p class="closed-kpi-title">Categories</p>
+                    <p class="closed-kpi-val orders-kpi-num" id="food-kpi-categories" style="color:#15803d;">12</p>
+                    <p class="closed-kpi-sub">Menu sections</p>
+                  </div>
+                  <div class="closed-kpi-icon">
+                    <svg class="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 2 & 3. Unified Category Bar + Filter Toolbar -->
+            <div class="closed-toolbar catalog-toolbar">
+              <div id="foods-category-pills" class="pos-cat-pill-bar catalog-cat-bar">
+                <!-- Rendered dynamically -->
+              </div>
+              <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;width:100%;">
+                <input type="search" id="foods-search" class="adm-input orders-hub-search" placeholder="Search dish name, ingredients, category..." style="flex:1;min-width:240px;" />
+                <select id="foods-availability-filter" class="adm-select orders-hub-select" style="min-width:165px;">
+                  <option value="all">All Stock Status</option>
+                  <option value="instock">In-Stock Only</option>
+                  <option value="outstock">Out-of-Stock Only</option>
+                  <option value="featured">Chef Specials Only</option>
+                </select>
+                <select id="foods-sort-filter" class="adm-select orders-hub-select" style="min-width:170px;">
+                  <option value="default">Default Menu Order</option>
+                  <option value="price_desc">Highest Price</option>
+                  <option value="price_asc">Lowest Price</option>
+                  <option value="name_asc">Dish Name (A-Z)</option>
+                  <option value="featured_first">Featured First</option>
+                </select>
+              </div>
+            </div>
+
+            <!-- 4. Summary Metric Bar -->
+            <div id="foods-summary-bar" class="closed-summary-ribbon catalog-summary-bar">
+              <div style="display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;">
+                <span><span style="color:#64748b;">Dishes Displayed:</span> <strong id="foods-count-label" style="color:#0f172a;">0 dishes</strong></span>
+                <span><span style="color:#64748b;">Category:</span> <strong id="foods-active-cat-label" style="color:#0f766e;">All Categories</strong></span>
+              </div>
+              <span style="font-size:.78rem;color:#64748b;">Click <strong>Edit Dish</strong> or use inline stock toggles for instant catalog updates</span>
+            </div>
+
+            <!-- 5. Dishes Grid -->
+            <div id="foods-grid" class="adm-food-grid catalog-food-grid"></div>
+          </div>
         </div>
-
-        <!-- 1. Executive KPI Stat Cards -->
-        <div class="adm-stats" style="grid-template-columns:repeat(auto-fit, minmax(190px, 1fr));margin-bottom:1.25rem;">
-          <div class="adm-stat" style="border-left:4px solid #6366f1;">
-            <div>
-              <p class="adm-stat-label">Total Menu Dishes</p>
-              <p class="adm-stat-value" id="food-kpi-total" style="color:#4f46e5;">202</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Dishes in database</p>
-            </div>
-            <div class="adm-stat-icon indigo" style="background:#eef2ff;color:#6366f1;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #10b981;">
-            <div>
-              <p class="adm-stat-label">Active / In Stock</p>
-              <p class="adm-stat-value" id="food-kpi-instock" style="color:#059669;">202</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Ready for ordering</p>
-            </div>
-            <div class="adm-stat-icon green">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #ef4444;">
-            <div>
-              <p class="adm-stat-label">Out of Stock</p>
-              <p class="adm-stat-value" id="food-kpi-outstock" style="color:#dc2626;">0</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Hidden from guests</p>
-            </div>
-            <div class="adm-stat-icon red" style="background:#fef2f2;color:#ef4444;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M18.364 18.364A9 9 0 005.636 5.636m12.728 12.728A9 9 0 015.636 5.636m12.728 12.728L5.636 5.636"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #f59e0b;">
-            <div>
-              <p class="adm-stat-label">⭐ Chef Specials</p>
-              <p class="adm-stat-value" id="food-kpi-featured" style="color:#d97706;">0</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Highlighted on site</p>
-            </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11.049 2.927c.3-.921 1.603-.921 1.902 0l1.519 4.674a1 1 0 00.95.69h4.915c.969 0 1.371 1.24.588 1.81l-3.976 2.888a1 1 0 00-.363 1.118l1.518 4.674c.3.922-.755 1.688-1.538 1.118l-3.976-2.888a1 1 0 00-1.176 0l-3.976 2.888c-.783.57-1.838-.197-1.538-1.118l1.518-4.674a1 1 0 00-.363-1.118l-3.976-2.888c-.784-.57-.38-1.81.588-1.81h4.914a1 1 0 00.951-.69l1.519-4.674z"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #06b6d4;">
-            <div>
-              <p class="adm-stat-label">Categories</p>
-              <p class="adm-stat-value" id="food-kpi-categories" style="color:#0891b2;">12</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Menu sections</p>
-            </div>
-            <div class="adm-stat-icon blue" style="background:#ecfeff;color:#06b6d4;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
-            </div>
-          </div>
-        </div>
-
-        <!-- 2. Category Pill Bar -->
-        <div class="adm-card" style="padding:.75rem 1rem;margin-bottom:1rem;">
-          <div id="foods-category-pills" class="pos-cat-pill-bar" style="margin:0;padding:0;overflow-x:auto;">
-            <!-- Rendered dynamically -->
-          </div>
-        </div>
-
-        <!-- 3. Smart Filters & Search Bar -->
-        <div class="adm-card" style="padding:.85rem 1rem;margin-bottom:1rem;display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
-          <input type="search" id="foods-search" class="adm-input" placeholder="🔍 Search dish name, ingredients, category..." style="flex:1;min-width:240px;" />
-          
-          <select id="foods-availability-filter" class="adm-select" style="min-width:160px;">
-            <option value="all">🍽️ All Stock Status</option>
-            <option value="instock">✅ In-Stock Only</option>
-            <option value="outstock">🚫 Out-of-Stock Only</option>
-            <option value="featured">⭐ Chef Specials Only</option>
-          </select>
-
-          <select id="foods-sort-filter" class="adm-select" style="min-width:160px;">
-            <option value="default">📋 Default Menu Order</option>
-            <option value="price_desc">💎 Highest Price</option>
-            <option value="price_asc">🪙 Lowest Price</option>
-            <option value="name_asc">🔤 Dish Name (A-Z)</option>
-            <option value="featured_first">⭐ Featured First</option>
-          </select>
-        </div>
-
-        <!-- 4. Summary Metric Bar -->
-        <div id="foods-summary-bar" style="margin-bottom:1rem;padding:.7rem 1.1rem;background:#fff;border:1px solid var(--adm-border);border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;font-size:.85rem;box-shadow:0 1px 3px rgba(0,0,0,.04);">
-          <div style="display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;">
-            <span>Dishes Displayed: <strong id="foods-count-label" style="color:var(--adm-text);">0 dishes</strong></span>
-            <span>Category: <strong id="foods-active-cat-label" style="color:#6366f1;">All Categories</strong></span>
-          </div>
-          <span style="font-size:.78rem;color:var(--adm-muted);">Click <strong>✏️ Edit</strong> or use toggles to update in real-time</span>
-        </div>
-
-        <!-- 5. Dishes Grid -->
-        <div id="foods-grid" class="adm-food-grid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(280px, 1fr));gap:1.25rem;"></div>
       </section>
 
       <!-- Coupons & Promo Codes Management Section -->
-      <section id="panel-coupons" class="adm-panel">
-        <div class="adm-page-head">
+      <section id="panel-coupons" class="adm-panel catalog-hub-redesign">
+        <div class="adm-page-head catalog-hub-head">
           <div>
-            <h1 class="adm-page-title">🏷️ Coupons &amp; Promo Codes Management</h1>
-            <p class="adm-page-sub">Create open promo discounts, configure minimum order thresholds, and send WhatsApp promotions</p>
+            <h1 class="adm-page-title">Coupons &amp; Promo Codes</h1>
+            <p class="adm-page-sub">Configure promo discounts, minimum order thresholds, expiry dates, and WhatsApp outreach</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="coupons-export-btn" class="adm-btn adm-btn-primary" style="background:#10b981;border-color:#10b981;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>📥</span> Export Coupons (.csv)
+            <button type="button" id="coupons-export-btn" class="adm-btn adm-btn-outline catalog-btn-secondary">
+              <span>Export Coupons (.csv)</span>
             </button>
-            <button type="button" id="btn-create-coupon" class="adm-btn adm-btn-primary" style="background:#6366f1;border-color:#6366f1;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>➕</span> Create Coupon
+            <button type="button" id="btn-create-coupon" class="adm-btn adm-btn-primary catalog-btn-primary">
+              <span>+</span> Create Coupon
             </button>
           </div>
         </div>
 
-        <!-- Menu & Catalog Consolidated Subnav -->
-        <div class="adm-workspace-subnav">
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="foods" onclick="switchPanel('foods')">
-            🍲 Dishes &amp; Pricing
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="combos" onclick="switchPanel('combos')">
-            🍱 Combos &amp; Meals
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
-            🎟️ Promo Coupons
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="places" onclick="switchPanel('places')">
-            📍 Delivery Places &amp; Charges
-          </button>
-          <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn" style="margin-left:auto;text-decoration:none;">
-            📱 QR Table Admin ↗
-          </a>
-        </div>
-
-        <!-- 1. Executive KPI Stat Cards -->
-        <div class="adm-stats" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));margin-bottom:1.25rem;">
-          <div class="adm-stat" style="border-left:4px solid #10b981;">
-            <div>
-              <p class="adm-stat-label">Active Promo Codes</p>
-              <p class="adm-stat-value" id="coupon-kpi-active" style="color:#059669;">0 Active</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Live for guest checkout</p>
+        <div class="catalog-split-shell">
+          <!-- Left Navigation Rail: Dishes & Pricing, Combos, Coupons, Delivery Places -->
+          <aside class="catalog-left-rail">
+            <div class="adm-workspace-subnav orders-hub-subnav catalog-left-subnav">
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="foods" onclick="switchPanel('foods')">
+                Dishes &amp; Pricing
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="combos" onclick="switchPanel('combos')">
+                Combos &amp; Meals
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
+                Promo Coupons
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="places" onclick="switchPanel('places')">
+                Delivery Places &amp; Charges
+              </button>
+              <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn catalog-qr-link" style="text-decoration:none;">
+                QR Table Admin ↗
+              </a>
             </div>
-            <div class="adm-stat-icon green">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          </aside>
+
+          <!-- Right Main Content Area -->
+          <div class="catalog-main-content">
+            <!-- 1. Executive KPI Stat Cards -->
+            <div class="closed-kpi-grid catalog-kpi-grid catalog-kpi-compact">
+          <div class="closed-kpi-card orders-kpi-accent-teal">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Active Promo Codes</p>
+                <p class="closed-kpi-val orders-kpi-num" id="coupon-kpi-active" style="color:#0f766e;">0 Active</p>
+                <p class="closed-kpi-sub">Live for guest checkout</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
           </div>
 
-          <div class="adm-stat" style="border-left:4px solid #6366f1;">
-            <div>
-              <p class="adm-stat-label">Total Redemptions</p>
-              <p class="adm-stat-value" id="coupon-kpi-redeemed" style="color:#4f46e5;">0 Uses</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Claimed by customers</p>
-            </div>
-            <div class="adm-stat-icon indigo" style="background:#eef2ff;color:#6366f1;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #f59e0b;">
-            <div>
-              <p class="adm-stat-label">Total Discount Given</p>
-              <p class="adm-stat-value" id="coupon-kpi-discount-given" style="color:#d97706;">₹0.00</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Customer savings delivered</p>
-            </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <div class="closed-kpi-card orders-kpi-accent-slate">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Total Redemptions</p>
+                <p class="closed-kpi-val orders-kpi-num" id="coupon-kpi-redeemed">0 Uses</p>
+                <p class="closed-kpi-sub">Claimed by customers</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg>
+              </div>
             </div>
           </div>
 
-          <div class="adm-stat" style="border-left:4px solid #ec4899;">
-            <div>
-              <p class="adm-stat-label">🔥 Top Promo Code</p>
-              <p class="adm-stat-value" id="coupon-kpi-top-code" style="color:#db2777;font-size:1.4rem;">—</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Most popular coupon</p>
+          <div class="closed-kpi-card orders-kpi-accent-amber">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Total Discount Given</p>
+                <p class="closed-kpi-val orders-kpi-num" id="coupon-kpi-discount-given" style="color:#b45309;">₹0.00</p>
+                <p class="closed-kpi-sub">Customer savings delivered</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
-            <div class="adm-stat-icon red" style="background:#fdf2f8;color:#ec4899;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+          </div>
+
+          <div class="closed-kpi-card orders-kpi-accent-emerald">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Top Promo Code</p>
+                <p class="closed-kpi-val orders-kpi-num" id="coupon-kpi-top-code" style="font-size:1.3rem;">—</p>
+                <p class="closed-kpi-sub">Most popular coupon</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+              </div>
             </div>
           </div>
         </div>
 
         <!-- 2. Smart Filters & Search Bar -->
-        <div class="adm-card" style="padding:1rem;margin-bottom:1rem;display:flex;flex-direction:column;gap:.75rem;">
-          <!-- Top Row: Status Presets -->
+        <div class="closed-toolbar catalog-toolbar">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
             <div id="coupons-status-presets" class="pos-cat-pill-bar" style="margin:0;padding:0;">
-              <button type="button" class="pos-cat-pill active" data-status="all">🏷️ All Coupons</button>
-              <button type="button" class="pos-cat-pill" data-status="active">✅ Active &amp; Live</button>
-              <button type="button" class="pos-cat-pill" data-status="expired">⏳ Expired / Depleted</button>
-              <button type="button" class="pos-cat-pill" data-status="autosend">📢 WhatsApp Auto-Promo</button>
+              <button type="button" class="pos-cat-pill active" data-status="all">All Coupons</button>
+              <button type="button" class="pos-cat-pill" data-status="active">Active &amp; Live</button>
+              <button type="button" class="pos-cat-pill" data-status="expired">Expired / Depleted</button>
+              <button type="button" class="pos-cat-pill" data-status="autosend">WhatsApp Auto-Promo</button>
             </div>
           </div>
-
-          <!-- Bottom Row: Search, Sort -->
-          <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
-            <input type="search" id="coupons-search" class="adm-input" placeholder="🔍 Search coupon code, discount %, or minimum order..." style="flex:1;min-width:240px;" />
-            
-            <select id="coupons-sort-filter" class="adm-select" style="min-width:180px;">
-              <option value="default">📋 Default Order</option>
-              <option value="pct_desc">💎 Highest Discount %</option>
-              <option value="uses_desc">👥 Most Redemptions</option>
-              <option value="min_desc">🪙 Min Order (High to Low)</option>
-              <option value="expiry_asc">⏱️ Expiry Date (Soonest First)</option>
-              <option value="code_asc">🔤 Code (A-Z)</option>
+          <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;width:100%;">
+            <input type="search" id="coupons-search" class="adm-input orders-hub-search" placeholder="Search coupon code, discount %, or minimum order..." style="flex:1;min-width:240px;" />
+            <select id="coupons-sort-filter" class="adm-select orders-hub-select" style="min-width:185px;">
+              <option value="default">Default Order</option>
+              <option value="pct_desc">Highest Discount %</option>
+              <option value="uses_desc">Most Redemptions</option>
+              <option value="min_desc">Min Order (High to Low)</option>
+              <option value="expiry_asc">Expiry Date (Soonest First)</option>
+              <option value="code_asc">Code (A-Z)</option>
             </select>
           </div>
         </div>
 
         <!-- 3. Summary Metric Bar -->
-        <div id="coupons-summary-bar" style="margin-bottom:1rem;padding:.7rem 1.1rem;background:#fff;border:1px solid var(--adm-border);border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;font-size:.85rem;box-shadow:0 1px 3px rgba(0,0,0,.04);">
+        <div id="coupons-summary-bar" class="closed-summary-ribbon catalog-summary-bar">
           <div style="display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;">
-            <span>Coupons Displayed: <strong id="coupons-count-label" style="color:var(--adm-text);">0 coupons</strong></span>
-            <span>Total Potential Uses: <strong id="coupons-total-uses-label" style="color:#6366f1;">0 uses</strong></span>
+            <span><span style="color:#64748b;">Coupons Displayed:</span> <strong id="coupons-count-label" style="color:#0f172a;">0 coupons</strong></span>
+            <span><span style="color:#64748b;">Total Potential Uses:</span> <strong id="coupons-total-uses-label" style="color:#0f766e;">0 uses</strong></span>
           </div>
-          <span style="font-size:.78rem;color:var(--adm-muted);">Click <strong>🔗 Share</strong> to send via WhatsApp or <strong>✏️ Edit</strong> to adjust terms</span>
+          <span style="font-size:.78rem;color:#64748b;">Click Share to send via WhatsApp or Edit to adjust terms</span>
         </div>
 
         <!-- 4. Coupons Cards Grid -->
-        <div id="coupons-grid" class="adm-food-grid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(300px, 1fr));gap:1.25rem;margin-bottom:1.5rem;"></div>
+        <div id="coupons-grid" class="adm-food-grid catalog-food-grid" style="margin-bottom:1.5rem;"></div>
 
         <!-- 5. Coupons Table View -->
-        <div class="adm-card adm-table-wrap" style="border-radius:14px;overflow:hidden;">
-          <table class="adm-table" id="coupons-table">
+        <div class="adm-card adm-table-wrap orders-hub-table-card">
+          <table class="adm-table closed-orders-table" id="coupons-table">
             <thead>
               <tr>
                 <th>Coupon Code</th>
@@ -2905,131 +3159,142 @@
             <tbody id="coupons-table-body"></tbody>
           </table>
         </div>
+          </div>
+        </div>
       </section>
 
       <!-- Combos & Meal Deals Management Section -->
-      <section id="panel-combos" class="adm-panel">
-        <div class="adm-page-head">
+      <section id="panel-combos" class="adm-panel catalog-hub-redesign">
+        <div class="adm-page-head catalog-hub-head">
           <div>
-            <h1 class="adm-page-title">🍿 Combos &amp; Meal Deals Management</h1>
-            <p class="adm-page-sub">Create money-saving meal bundles, set combo pricing, and manage package deals</p>
+            <h1 class="adm-page-title">Combos &amp; Meal Deals</h1>
+            <p class="adm-page-sub">Create value meal bundles, configure package pricing, and manage combo availability</p>
           </div>
           <div style="display:flex;gap:0.5rem;align-items:center;flex-wrap:wrap;">
-            <button type="button" id="combos-export-btn" class="adm-btn adm-btn-primary" style="background:#10b981;border-color:#10b981;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>📥</span> Export Combos (.csv)
+            <button type="button" id="combos-export-btn" class="adm-btn adm-btn-outline catalog-btn-secondary">
+              <span>Export Combos (.csv)</span>
             </button>
-            <button type="button" id="btn-create-combo" class="adm-btn adm-btn-primary" style="background:#6366f1;border-color:#6366f1;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
-              <span>➕</span> Create Combo Pack
+            <button type="button" id="btn-create-combo" class="adm-btn adm-btn-primary catalog-btn-primary">
+              <span>+</span> Create Combo Pack
             </button>
           </div>
         </div>
 
-        <!-- Menu & Catalog Consolidated Subnav -->
-        <div class="adm-workspace-subnav">
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="foods" onclick="switchPanel('foods')">
-            🍲 Dishes &amp; Pricing
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="combos" onclick="switchPanel('combos')">
-            🍱 Combos &amp; Meals
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
-            🎟️ Promo Coupons
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="places" onclick="switchPanel('places')">
-            📍 Delivery Places &amp; Charges
-          </button>
-          <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn" style="margin-left:auto;text-decoration:none;">
-            📱 QR Table Admin ↗
-          </a>
-        </div>
-
-        <!-- 1. Executive KPI Stat Cards -->
-        <div class="adm-stats" style="grid-template-columns:repeat(auto-fit, minmax(200px, 1fr));margin-bottom:1.25rem;">
-          <div class="adm-stat" style="border-left:4px solid #6366f1;">
-            <div>
-              <p class="adm-stat-label">Total Combo Deals</p>
-              <p class="adm-stat-value" id="combo-kpi-total" style="color:#4f46e5;">0 Deals</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Configured bundles</p>
+        <div class="catalog-split-shell">
+          <!-- Left Navigation Rail: Dishes & Pricing, Combos, Coupons, Delivery Places -->
+          <aside class="catalog-left-rail">
+            <div class="adm-workspace-subnav orders-hub-subnav catalog-left-subnav">
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="foods" onclick="switchPanel('foods')">
+                Dishes &amp; Pricing
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="combos" onclick="switchPanel('combos')">
+                Combos &amp; Meals
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
+                Promo Coupons
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="places" onclick="switchPanel('places')">
+                Delivery Places &amp; Charges
+              </button>
+              <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn catalog-qr-link" style="text-decoration:none;">
+                QR Table Admin ↗
+              </a>
             </div>
-            <div class="adm-stat-icon indigo" style="background:#eef2ff;color:#6366f1;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+          </aside>
+
+          <!-- Right Main Content Area -->
+          <div class="catalog-main-content">
+            <!-- 1. Executive KPI Stat Cards -->
+            <div class="closed-kpi-grid catalog-kpi-grid catalog-kpi-compact">
+          <div class="closed-kpi-card orders-kpi-accent-slate">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Total Combo Deals</p>
+                <p class="closed-kpi-val orders-kpi-num" id="combo-kpi-total">0 Deals</p>
+                <p class="closed-kpi-sub">Configured bundles</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M19 11H5m14 0a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2m14 0V9a2 2 0 00-2-2M5 11V9a2 2 0 012-2m0 0V5a2 2 0 012-2h6a2 2 0 012 2v2M7 7h10"/></svg>
+              </div>
             </div>
           </div>
 
-          <div class="adm-stat" style="border-left:4px solid #10b981;">
-            <div>
-              <p class="adm-stat-label">Active / Live Deals</p>
-              <p class="adm-stat-value" id="combo-kpi-active" style="color:#059669;">0 Active</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Visible to customers</p>
-            </div>
-            <div class="adm-stat-icon green">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
-            </div>
-          </div>
-
-          <div class="adm-stat" style="border-left:4px solid #f59e0b;">
-            <div>
-              <p class="adm-stat-label">Avg. Combo Price</p>
-              <p class="adm-stat-value" id="combo-kpi-avg-price" style="color:#d97706;">₹0.00</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Per package deal</p>
-            </div>
-            <div class="adm-stat-icon orange">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+          <div class="closed-kpi-card orders-kpi-accent-teal">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Active / Live Deals</p>
+                <p class="closed-kpi-val orders-kpi-num" id="combo-kpi-active" style="color:#0f766e;">0 Active</p>
+                <p class="closed-kpi-sub">Visible to customers</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
           </div>
 
-          <div class="adm-stat" style="border-left:4px solid #06b6d4;">
-            <div>
-              <p class="adm-stat-label">Avg. Customer Savings</p>
-              <p class="adm-stat-value" id="combo-kpi-avg-savings" style="color:#0891b2;">0% OFF</p>
-              <p style="font-size:0.75rem;color:var(--adm-muted);margin-top:2px;">Across combo deals</p>
+          <div class="closed-kpi-card orders-kpi-accent-amber">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Avg. Combo Price</p>
+                <p class="closed-kpi-val orders-kpi-num" id="combo-kpi-avg-price" style="color:#b45309;">₹0.00</p>
+                <p class="closed-kpi-sub">Per package deal</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg>
+              </div>
             </div>
-            <div class="adm-stat-icon blue" style="background:#ecfeff;color:#06b6d4;">
-              <svg class="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+          </div>
+
+          <div class="closed-kpi-card orders-kpi-accent-emerald">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.75rem;">
+              <div>
+                <p class="closed-kpi-title">Avg. Customer Savings</p>
+                <p class="closed-kpi-val orders-kpi-num" id="combo-kpi-avg-savings" style="color:#15803d;">0% OFF</p>
+                <p class="closed-kpi-sub">Across combo deals</p>
+              </div>
+              <div class="closed-kpi-icon">
+                <svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z"/></svg>
+              </div>
             </div>
           </div>
         </div>
 
         <!-- 2. Smart Filters & Search Bar -->
-        <div class="adm-card" style="padding:1rem;margin-bottom:1rem;display:flex;flex-direction:column;gap:.75rem;">
-          <!-- Top Row: Status Presets -->
+        <div class="closed-toolbar catalog-toolbar">
           <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;">
             <div id="combos-status-presets" class="pos-cat-pill-bar" style="margin:0;padding:0;">
-              <button type="button" class="pos-cat-pill active" data-status="all">🍿 All Combos</button>
-              <button type="button" class="pos-cat-pill" data-status="active">✅ Live &amp; In-Stock</button>
-              <button type="button" class="pos-cat-pill" data-status="inactive">🚫 Paused / Out of Stock</button>
+              <button type="button" class="pos-cat-pill active" data-status="all">All Combos</button>
+              <button type="button" class="pos-cat-pill" data-status="active">Live &amp; In-Stock</button>
+              <button type="button" class="pos-cat-pill" data-status="inactive">Paused / Out of Stock</button>
             </div>
           </div>
-
-          <!-- Bottom Row: Search, Sort -->
-          <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;">
-            <input type="search" id="combos-search" class="adm-input" placeholder="🔍 Search combo name, description, or included dishes..." style="flex:1;min-width:240px;" />
-            
-            <select id="combos-sort-filter" class="adm-select" style="min-width:180px;">
-              <option value="default">📋 Default Order</option>
-              <option value="price_desc">💎 Highest Price</option>
-              <option value="price_asc">🪙 Lowest Price</option>
-              <option value="savings_desc">🏷️ Highest Savings (%)</option>
-              <option value="name_asc">🔤 Combo Name (A-Z)</option>
+          <div style="display:flex;gap:.5rem;align-items:center;flex-wrap:wrap;width:100%;">
+            <input type="search" id="combos-search" class="adm-input orders-hub-search" placeholder="Search combo name, description, or included dishes..." style="flex:1;min-width:240px;" />
+            <select id="combos-sort-filter" class="adm-select orders-hub-select" style="min-width:185px;">
+              <option value="default">Default Order</option>
+              <option value="price_desc">Highest Price</option>
+              <option value="price_asc">Lowest Price</option>
+              <option value="savings_desc">Highest Savings (%)</option>
+              <option value="name_asc">Combo Name (A-Z)</option>
             </select>
           </div>
         </div>
 
         <!-- 3. Summary Metric Bar -->
-        <div id="combos-summary-bar" style="margin-bottom:1rem;padding:.7rem 1.1rem;background:#fff;border:1px solid var(--adm-border);border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.75rem;font-size:.85rem;box-shadow:0 1px 3px rgba(0,0,0,.04);">
+        <div id="combos-summary-bar" class="closed-summary-ribbon catalog-summary-bar">
           <div style="display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;">
-            <span>Combo Packages: <strong id="combos-count-label" style="color:var(--adm-text);">0 packages</strong></span>
-            <span>Total Menu Value: <strong id="combos-total-val-label" style="color:#059669;font-size:.95rem;">₹0.00</strong></span>
+            <span><span style="color:#64748b;">Combo Packages:</span> <strong id="combos-count-label" style="color:#0f172a;">0 packages</strong></span>
+            <span><span style="color:#64748b;">Total Menu Value:</span> <strong id="combos-total-val-label" style="color:#0f766e;font-size:.95rem;">₹0.00</strong></span>
           </div>
-          <span style="font-size:.78rem;color:var(--adm-muted);">Click <strong>✏️ Edit</strong> or use toggles to manage combo availability</span>
+          <span style="font-size:.78rem;color:#64748b;">Click Edit or use inline toggles to manage combo availability</span>
         </div>
 
         <!-- 4. Combos Cards Grid -->
-        <div id="combos-grid" class="adm-food-grid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(300px, 1fr));gap:1.25rem;margin-bottom:1.5rem;"></div>
+        <div id="combos-grid" class="adm-food-grid catalog-food-grid" style="margin-bottom:1.5rem;"></div>
 
         <!-- 5. Combos Table View -->
-        <div class="adm-card adm-table-wrap" style="border-radius:14px;overflow:hidden;">
-          <table class="adm-table" id="combos-table">
+        <div class="adm-card adm-table-wrap orders-hub-table-card">
+          <table class="adm-table closed-orders-table" id="combos-table">
             <thead>
               <tr>
                 <th>Combo Name</th>
@@ -3043,58 +3308,64 @@
             <tbody id="combos-table-body"></tbody>
           </table>
         </div>
+          </div>
+        </div>
       </section>
 
-      <section id="panel-places" class="adm-panel">
-        <div class="adm-page-head">
+      <section id="panel-places" class="adm-panel catalog-hub-redesign">
+        <div class="adm-page-head catalog-hub-head">
           <div>
-            <h1 class="adm-page-title" style="font-size:1.4rem;font-weight:700;color:#0f172a;letter-spacing:-0.02em;">Places &amp; Delivery Charges</h1>
-            <p class="adm-page-sub" style="font-size:0.82rem;color:#64748b;margin-top:2px;"><span id="places-count" style="font-weight:700;color:#0f172a;">0</span> delivery places configured with distance fees</p>
+            <h1 class="adm-page-title">Places &amp; Delivery Charges</h1>
+            <p class="adm-page-sub"><span id="places-count" style="font-weight:700;color:#0f172a;">0</span> delivery locations configured with distance fees</p>
           </div>
-          <button type="button" id="btn-create-place" class="adm-btn adm-btn-primary" style="font-weight:700;padding:0.6rem 1.25rem;font-size:0.84rem;display:inline-flex;align-items:center;gap:.4rem;">
-            <span>➕</span> Add New Place
+          <button type="button" id="btn-create-place" class="adm-btn adm-btn-primary catalog-btn-primary">
+            <span>+</span> Add New Place
           </button>
         </div>
 
-        <!-- Menu & Catalog Consolidated Subnav -->
-        <div class="adm-workspace-subnav">
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="foods" onclick="switchPanel('foods')">
-            🍲 Dishes &amp; Pricing
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="combos" onclick="switchPanel('combos')">
-            🍱 Combos &amp; Meals
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
-            🎟️ Promo Coupons
-          </button>
-          <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="places" onclick="switchPanel('places')">
-            📍 Delivery Places &amp; Charges
-          </button>
-          <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn" style="margin-left:auto;text-decoration:none;">
-            📱 QR Table Admin ↗
-          </a>
-        </div>
+        <div class="catalog-split-shell">
+          <!-- Left Navigation Rail: Dishes & Pricing, Combos, Coupons, Delivery Places -->
+          <aside class="catalog-left-rail">
+            <div class="adm-workspace-subnav orders-hub-subnav catalog-left-subnav">
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="foods" onclick="switchPanel('foods')">
+                Dishes &amp; Pricing
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="combos" onclick="switchPanel('combos')">
+                Combos &amp; Meals
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn" data-subnav-panel="coupons" onclick="switchPanel('coupons')">
+                Promo Coupons
+              </button>
+              <button type="button" class="adm-workspace-subnav-btn active" data-subnav-panel="places" onclick="switchPanel('places')">
+                Delivery Places &amp; Charges
+              </button>
+              <a href="/table/qr-admin.html" target="_blank" class="adm-workspace-subnav-btn catalog-qr-link" style="text-decoration:none;">
+                QR Table Admin ↗
+              </a>
+            </div>
+          </aside>
 
-        <div class="adm-filters" style="margin-top:1.25rem; margin-bottom: 0;">
-          <div style="position:relative;max-width:340px;width:100%;">
-            <input type="search" id="places-search" class="adm-input" placeholder="Search places or village..." style="width:100%;padding-left:2.2rem;border-radius:8px;border-color:#e2e8f0;font-size:.84rem;" />
-            <span style="position:absolute;left:.75rem;top:50%;transform:translateY(-50%);color:#94a3b8;pointer-events:none;font-size:.85rem;">🔍</span>
+          <!-- Right Main Content Area -->
+          <div class="catalog-main-content">
+            <div class="closed-toolbar catalog-toolbar" style="margin-bottom:1rem;">
+              <input type="search" id="places-search" class="adm-input orders-hub-search" placeholder="Search places or village..." style="max-width:360px;" />
+            </div>
+            
+            <div class="adm-card adm-table-wrap orders-hub-table-card">
+              <table class="adm-table closed-orders-table" id="places-table" style="min-width:600px;width:100%;">
+                <thead>
+                  <tr>
+                    <th style="min-width:220px;">Place / Village Name</th>
+                    <th style="text-align:right;min-width:140px;">Delivery Fee (₹)</th>
+                    <th style="text-align:center;min-width:160px;">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="places-table-body">
+                  <!-- Rendered Dynamically -->
+                </tbody>
+              </table>
+            </div>
           </div>
-        </div>
-        
-        <div class="adm-card" style="margin-top:1rem;overflow-x:auto;border-radius:12px;border:1px solid #e2e8f0;box-shadow:0 1px 2px rgba(0,0,0,0.03);">
-          <table class="adm-table" id="places-table" style="min-width:600px;width:100%;">
-            <thead>
-              <tr>
-                <th style="min-width:220px;">Place / Village Name</th>
-                <th style="text-align:right;min-width:140px;">Delivery Fee (₹)</th>
-                <th style="text-align:center;min-width:160px;">Actions</th>
-              </tr>
-            </thead>
-            <tbody id="places-table-body">
-              <!-- Rendered Dynamically -->
-            </tbody>
-          </table>
         </div>
       </section>
 
@@ -4270,10 +4541,11 @@
         <div class="adm-edit-modal-field">
           <label class="adm-label" style="font-weight:700;">Role / Designation *</label>
           <select id="staff-modal-role" class="adm-select" style="width:100%;margin-top:.3rem;">
-            <option value="Store Manager">Store Manager</option>
+            <option value="Waiter">Waiter</option>
+            <option value="Service Captain">Service Captain / Waiter</option>
             <option value="POS Cashier">POS Cashier</option>
             <option value="Head Chef / Kitchen">Head Chef / Kitchen</option>
-            <option value="Service Captain">Service Captain / Waiter</option>
+            <option value="Store Manager">Store Manager</option>
             <option value="Delivery Rider">Delivery Rider</option>
           </select>
         </div>
@@ -4304,8 +4576,8 @@
       </div>
 
       <div class="adm-edit-modal-field" style="margin-bottom:1.5rem;">
-        <label class="adm-label" style="font-weight:700;">Operational Notes / Assigned Vehicles</label>
-        <input type="text" id="staff-modal-notes" class="adm-input" placeholder="e.g. Counter #1 billing, Rider vehicle DL-3S-8821" style="width:100%;margin-top:.3rem;" />
+        <label class="adm-label" style="font-weight:700;">Assigned Work / Responsibilities &amp; Notes</label>
+        <input type="text" id="staff-modal-notes" class="adm-input" placeholder="e.g. Hall Tables T1-T8, Counter #1 billing, Rider vehicle DL-3S-8821" style="width:100%;margin-top:.3rem;" />
       </div>
 
       <div class="adm-edit-modal-actions" style="display:flex;justify-content:flex-end;gap:0.5rem;">
@@ -4494,7 +4766,10 @@
       <!-- Category & Food Type -->
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;">
         <div class="adm-edit-modal-field">
-          <label class="adm-edit-modal-label">Category *</label>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <label class="adm-edit-modal-label">Category *</label>
+            <button type="button" id="edit-modal-new-cat-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="padding:0.12rem 0.45rem;font-size:0.75rem;min-height:24px !important;">+ New Category</button>
+          </div>
           <select id="edit-modal-item-category" class="adm-edit-modal-input" required>
             <option value="soup">🍲 Soups</option>
             <option value="veg-starters">🥗 Veg Starters</option>
@@ -4639,7 +4914,10 @@
 
       <div style="display:grid;grid-template-columns:1fr 1fr;gap:.75rem;">
         <div>
-          <label class="adm-label">Category *</label>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <label class="adm-label">Category *</label>
+            <button type="button" id="add-dish-new-cat-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="padding:0.12rem 0.45rem;font-size:0.75rem;min-height:24px !important;">+ New</button>
+          </div>
           <select id="add-dish-category" class="adm-select" required style="width:100%;margin-top:3px;">
             <option value="soup">🍲 Soups</option>
             <option value="veg-starters">🥗 Veg Starters</option>
@@ -4743,15 +5021,53 @@
   </div>
 </div>
 
+<!-- Add & Manage Menu Categories Modal -->
+<div id="adm-add-category-modal" class="adm-edit-modal" style="z-index:10060;">
+  <div class="adm-edit-modal-content" style="max-width:460px;">
+    <div class="adm-edit-modal-header" style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem;">
+      <h3 class="adm-edit-modal-title" style="margin:0;">Add &amp; Manage Menu Category</h3>
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm" id="add-category-close-btn" style="border:none;font-size:1.05rem;cursor:pointer;">✕</button>
+    </div>
+    <form id="adm-add-category-form" style="display:flex;flex-direction:column;gap:0.85rem;">
+      <div style="display:grid;grid-template-columns:88px 1fr;gap:0.65rem;">
+        <div>
+          <label class="adm-label" style="font-weight:700;">Icon / Emoji</label>
+          <input type="text" id="new-category-emoji" class="adm-input" value="🍽️" maxlength="6" style="width:100%;margin-top:3px;text-align:center;font-size:1.1rem;" />
+        </div>
+        <div>
+          <label class="adm-label" style="font-weight:700;">Category Name *</label>
+          <input type="text" id="new-category-name" class="adm-input" required placeholder="e.g. Rolls &amp; Wraps, Pizza, Tea &amp; Coffee" style="width:100%;margin-top:3px;" />
+        </div>
+      </div>
+
+      <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.65rem 0.8rem;">
+        <div style="font-size:0.75rem;font-weight:700;color:#64748b;text-transform:uppercase;margin-bottom:0.45rem;">Your Custom Categories</div>
+        <div id="custom-categories-list" style="display:flex;flex-wrap:wrap;gap:0.4rem;"></div>
+      </div>
+
+      <div style="display:flex;gap:0.5rem;justify-content:flex-end;margin-top:0.35rem;">
+        <button type="button" id="add-category-cancel-btn" class="adm-btn adm-btn-outline">Close</button>
+        <button type="submit" class="adm-btn adm-btn-primary" style="font-weight:700;">Save Category</button>
+      </div>
+    </form>
+  </div>
+</div>
+
 <!-- Manage & Edit Items in Hold Order / Table Session Modal -->
 <div id="adm-hold-add-modal" class="adm-hold-modal">
   <div class="adm-hold-modal-content" style="max-width:1060px;width:95vw;height:90vh;max-height:860px;display:flex;flex-direction:column;overflow:hidden;">
     <!-- Modal Header -->
     <div style="padding:0.9rem 1.25rem;background:#1e293b;color:#fff;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:.5rem;flex-shrink:0;">
       <div>
-        <h3 id="hold-modal-title" style="font-size:1.15rem;font-weight:800;margin:0;display:flex;align-items:center;gap:.5rem;">
-          <span>🍽️ Manage &amp; Edit Dishes</span>
-        </h3>
+        <div style="display:flex;align-items:center;gap:.65rem;flex-wrap:wrap;">
+          <h3 id="hold-modal-title" style="font-size:1.1rem;font-weight:800;margin:0;display:flex;align-items:center;gap:.5rem;">
+            <span>🍽️ Manage &amp; Edit Dishes</span>
+          </h3>
+          <div id="hold-modal-table-edit-wrap" style="display:none;align-items:center;gap:.35rem;background:rgba(255,255,255,0.12);padding:.2rem .55rem;border-radius:8px;border:1px solid rgba(255,255,255,0.18);">
+            <span style="font-size:0.75rem;color:#cbd5e1;font-weight:700;">⇄ Table:</span>
+            <select id="hold-modal-table-switcher" style="background:#0f172a;color:#fff;border:1px solid #475569;border-radius:6px;font-size:.76rem;font-weight:800;padding:.18rem .4rem;cursor:pointer;" title="Change table number while on Hold"></select>
+          </div>
+        </div>
         <p id="hold-modal-sub" style="font-size:.8rem;color:#94a3b8;margin:2px 0 0 0;">Edit quantities, cancel unwanted items, or add new dishes to this order</p>
       </div>
       
@@ -4790,12 +5106,16 @@
           </div>
         </div>
 
-        <!-- VIEW B: Menu Browser (Add New Dishes) -->
-        <div id="hold-modal-view-add" style="display:none;flex-direction:column;gap:.65rem;flex:1;min-height:0;overflow:hidden;height:100%;">
-          <!-- Search & Filter (Fixed) -->
-          <div style="display:flex;gap:.5rem;align-items:center;flex-shrink:0;">
-            <input type="search" id="hold-modal-search" class="adm-input" placeholder="🔍 Search dishes by name or category..." style="flex:1;font-size:.85rem;" />
-            <span id="hold-modal-items-count" style="font-size:.75rem;font-weight:700;color:#6366f1;background:#eef2ff;padding:.3rem .6rem;border-radius:999px;white-space:nowrap;">202 Dishes</span>
+        <!-- VIEW B: Menu Browser (Add New Dishes — Fast Quick-Add) -->
+        <div id="hold-modal-view-add" style="display:none;flex-direction:column;gap:.55rem;flex:1;min-height:0;overflow:hidden;height:100%;">
+          <!-- Search, Veg Filter & Fast Hint (Fixed) -->
+          <div style="display:flex;gap:.45rem;align-items:center;flex-shrink:0;flex-wrap:wrap;">
+            <input type="search" id="hold-modal-search" class="adm-input" placeholder="⚡ Type dish name &amp; press Enter to instant-add (Esc / search)..." style="flex:1;min-width:200px;font-size:.85rem;" autocomplete="off" />
+            <button type="button" id="hold-modal-veg-btn" class="pos-veg-toggle-pill" data-veg-only="false" style="min-height:36px;padding:0.25rem 0.65rem;" title="Filter Vegetarian only">
+              <span class="pos-veg-dot-sm"></span>
+              <span>Veg Only</span>
+            </button>
+            <span id="hold-modal-items-count" style="font-size:.75rem;font-weight:700;color:#0f766e;background:#f0fdfa;border:1px solid #99f6e4;padding:.3rem .6rem;border-radius:999px;white-space:nowrap;">0 Dishes</span>
           </div>
 
           <!-- Category Pills (Fixed) -->
@@ -5413,12 +5733,14 @@
               <span id="cust-modal-tier-badge" class="pos-tile-badge" style="position:static;font-size:0.75rem;padding:.15rem .5rem;border-radius:999px;">👑 VIP</span>
             </div>
             <div style="font-size:.82rem;color:var(--adm-muted);margin-top:2px;">
-              📱 <a id="cust-modal-phone-link" href="#" style="color:#6366f1;text-decoration:none;font-weight:600;">+91 9999999999</a>
+              📱 <a id="cust-modal-phone-link" href="#" style="color:#0f766e;text-decoration:none;font-weight:700;">+91 9999999999</a>
+              <span id="cust-modal-address-text" style="margin-left:0.65rem;color:#475569;"></span>
             </div>
+            <div id="cust-modal-notes-text" style="font-size:.76rem;color:#64748b;margin-top:3px;"></div>
           </div>
         </div>
 
-        <div style="display:flex;gap:1.5rem;align-items:center;">
+        <div style="display:flex;gap:1.25rem;align-items:center;flex-wrap:wrap;">
           <div>
             <span style="font-size:0.75rem;color:var(--adm-muted);display:block;">Lifetime Spend</span>
             <strong id="cust-modal-lifetime-spend" style="font-size:1.1rem;color:#059669;">₹0.00</strong>
@@ -5427,6 +5749,9 @@
             <span style="font-size:0.75rem;color:var(--adm-muted);display:block;">Total Visits</span>
             <strong id="cust-modal-total-visits" style="font-size:1.1rem;color:#111827;">0</strong>
           </div>
+          <button type="button" id="cust-modal-edit-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="font-weight:700;border-color:#cbd5e1;">
+            ✏️ Edit Profile
+          </button>
         </div>
       </div>
 
@@ -5455,6 +5780,130 @@
         </table>
       </div>
 
+    </div>
+  </div>
+</div>
+
+<!-- Customer Add / Edit Profile Modal -->
+<div id="adm-customer-edit-modal" class="adm-hold-modal">
+  <div class="adm-hold-modal-content" style="max-width:480px;">
+    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+      <h3 id="cust-edit-modal-title" style="font-size:1.05rem;font-weight:800;margin:0;">✏️ Edit Customer Profile</h3>
+      <button type="button" id="cust-edit-modal-close-btn" style="background:rgba(255,255,255,0.12);border:none;color:#fff;font-size:1.1rem;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
+    </div>
+    <form id="cust-edit-form" style="padding:1.15rem 1.25rem;display:flex;flex-direction:column;gap:0.85rem;background:#fff;">
+      <input type="hidden" id="cust-edit-orig-phone" />
+      <div>
+        <label style="display:block;font-size:0.78rem;font-weight:700;color:#334155;margin-bottom:4px;">Customer Name <span style="color:#ef4444;">*</span></label>
+        <input type="text" id="cust-edit-name" class="adm-input" required placeholder="e.g. Rajesh Kumar" style="width:100%;" />
+      </div>
+      <div>
+        <label style="display:block;font-size:0.78rem;font-weight:700;color:#334155;margin-bottom:4px;">Mobile Number <span style="color:#ef4444;">*</span></label>
+        <input type="tel" id="cust-edit-phone" class="adm-input" required placeholder="e.g. 9876543210" maxlength="15" style="width:100%;" />
+      </div>
+      <div>
+        <label style="display:block;font-size:0.78rem;font-weight:700;color:#334155;margin-bottom:4px;">Email (Optional)</label>
+        <input type="email" id="cust-edit-email" class="adm-input" placeholder="e.g. guest@example.com" style="width:100%;" />
+      </div>
+      <div>
+        <label style="display:block;font-size:0.78rem;font-weight:700;color:#334155;margin-bottom:4px;">Saved Address / Place</label>
+        <input type="text" id="cust-edit-address" class="adm-input" placeholder="e.g. Egra Bazar, Near Bus Stand" style="width:100%;" />
+      </div>
+      <div>
+        <label style="display:block;font-size:0.78rem;font-weight:700;color:#334155;margin-bottom:4px;">Customer Notes / Preference</label>
+        <textarea id="cust-edit-notes" class="adm-input" rows="2" placeholder="e.g. Prefers less spicy, regular Dine-In Table 4..." style="width:100%;"></textarea>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:0.5rem;padding-top:0.5rem;border-top:1px solid #e2e8f0;">
+        <button type="button" id="cust-edit-cancel-btn" class="adm-btn adm-btn-outline">Cancel</button>
+        <button type="submit" id="cust-edit-save-btn" class="adm-btn adm-btn-primary">💾 Save Profile</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ═══ WAITER PERFORMANCE & DINE-IN REPORT MODAL ═══ -->
+<div id="adm-waiter-report-modal" class="adm-modal-backdrop adm-hidden">
+  <div class="adm-modal-box" style="max-width:980px;width:95%;max-height:92vh;display:flex;flex-direction:column;">
+    <div class="adm-modal-head" style="background:#fff;border-bottom:1px solid #e2e8f0;padding:1rem 1.25rem;display:flex;align-items:center;justify-content:space-between;gap:1rem;">
+      <div>
+        <h3 style="margin:0;font-size:1.05rem;font-weight:800;color:#0f172a;">🧑‍💼 Dine-In Waiter Performance &amp; Table Log</h3>
+        <p style="margin:0.15rem 0 0;font-size:0.78rem;color:#64748b;">Track tables handled, exact order items, timestamps &amp; revenue by Date, Month or Year</p>
+      </div>
+      <button type="button" id="waiter-report-close-btn" class="adm-modal-close" aria-label="Close">✕</button>
+    </div>
+
+    <div class="adm-modal-body" style="padding:1rem 1.25rem;overflow-y:auto;background:#f8fafc;display:flex;flex-direction:column;gap:0.9rem;">
+      <!-- Period & Waiter Filter Toolbar -->
+      <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:0.75rem 0.9rem;display:flex;flex-direction:column;gap:0.65rem;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:0.6rem;flex-wrap:wrap;">
+          <div id="waiter-report-period-pills" style="display:flex;gap:0.35rem;flex-wrap:wrap;">
+            <button type="button" class="adm-btn adm-btn-sm adm-btn-primary waiter-period-btn" data-period="today">Today</button>
+            <button type="button" class="adm-btn adm-btn-sm adm-btn-outline waiter-period-btn" data-period="date">Specific Date</button>
+            <button type="button" class="adm-btn adm-btn-sm adm-btn-outline waiter-period-btn" data-period="range">Any Date Range</button>
+            <button type="button" class="adm-btn adm-btn-sm adm-btn-outline waiter-period-btn" data-period="month">Monthly</button>
+            <button type="button" class="adm-btn adm-btn-sm adm-btn-outline waiter-period-btn" data-period="year">Yearly</button>
+            <button type="button" class="adm-btn adm-btn-sm adm-btn-outline waiter-period-btn" data-period="all">All Time</button>
+          </div>
+          <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+            <label style="font-size:0.76rem;font-weight:700;color:#475569;">Waiter:</label>
+            <select id="waiter-report-waiter-filter" class="adm-select" style="min-width:155px;min-height:32px;font-size:0.8rem;">
+              <option value="all">All Waiters</option>
+            </select>
+            <button type="button" id="waiter-report-add-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="min-height:32px;font-size:0.78rem;">+ Add Waiter</button>
+          </div>
+        </div>
+
+        <!-- Contextual Date/Month/Year Pickers -->
+        <div id="waiter-report-date-controls" style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;border-top:1px dashed #e2e8f0;padding-top:0.55rem;">
+          <div id="waiter-ctrl-date" style="display:none;align-items:center;gap:0.4rem;">
+            <label style="font-size:0.76rem;font-weight:700;color:#475569;">Date:</label>
+            <input type="date" id="waiter-filter-date" class="adm-input" style="min-height:32px;font-size:0.8rem;padding:0.25rem 0.5rem;" />
+          </div>
+          <div id="waiter-ctrl-range" style="display:none;align-items:center;gap:0.4rem;flex-wrap:wrap;">
+            <label style="font-size:0.76rem;font-weight:700;color:#475569;">From:</label>
+            <input type="date" id="waiter-filter-from" class="adm-input" style="min-height:32px;font-size:0.8rem;padding:0.25rem 0.5rem;" />
+            <label style="font-size:0.76rem;font-weight:700;color:#475569;">To:</label>
+            <input type="date" id="waiter-filter-to" class="adm-input" style="min-height:32px;font-size:0.8rem;padding:0.25rem 0.5rem;" />
+          </div>
+          <div id="waiter-ctrl-month" style="display:none;align-items:center;gap:0.4rem;">
+            <label style="font-size:0.76rem;font-weight:700;color:#475569;">Select Month:</label>
+            <input type="month" id="waiter-filter-month" class="adm-input" style="min-height:32px;font-size:0.8rem;padding:0.25rem 0.5rem;" />
+          </div>
+          <div id="waiter-ctrl-year" style="display:none;align-items:center;gap:0.4rem;">
+            <label style="font-size:0.76rem;font-weight:700;color:#475569;">Select Year:</label>
+            <select id="waiter-filter-year" class="adm-select" style="min-height:32px;font-size:0.8rem;min-width:110px;"></select>
+          </div>
+          <span id="waiter-report-active-label" style="font-size:0.76rem;font-weight:700;color:#0f766e;margin-left:auto;">Showing Today</span>
+        </div>
+      </div>
+
+      <!-- Waiter Summary Cards Grid -->
+      <div id="waiter-report-cards" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:0.65rem;"></div>
+
+      <!-- Detailed Order Log Table -->
+      <div class="adm-card adm-table-wrap" style="background:#fff;padding:0;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+        <div style="padding:0.65rem 0.9rem;border-bottom:1px solid #e2e8f0;display:flex;align-items:center;justify-content:space-between;background:#f8fafc;">
+          <strong style="font-size:0.85rem;color:#0f172a;">📋 Waiter Order History &amp; Table Details</strong>
+          <span id="waiter-report-log-count" style="font-size:0.75rem;font-weight:700;color:#64748b;">0 orders</span>
+        </div>
+        <div style="overflow-x:auto;max-height:360px;">
+          <table class="adm-table" style="margin:0;">
+            <thead>
+              <tr>
+                <th>Date &amp; Time</th>
+                <th>Waiter</th>
+                <th>Table</th>
+                <th>Order #</th>
+                <th>Items Ordered</th>
+                <th>Status</th>
+                <th style="text-align:right;">Total</th>
+                <th style="text-align:right;">Action</th>
+              </tr>
+            </thead>
+            <tbody id="waiter-report-tbody"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
   </div>
 </div>

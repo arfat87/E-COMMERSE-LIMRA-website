@@ -178,10 +178,14 @@ export function buildEscPosBill(order = {}, items = [], settings = {}, options =
 
   // 6. Item Rows
   let itemsSubtotal = 0;
+  let totalMrpSavings = 0;
   (items || []).forEach(item => {
     const name = item.item_name || item.name || 'Item';
     const qty = Number(item.quantity || item.qty || 1);
     const price = Number(item.unit_price || item.price || 0);
+    const mrp = Number(item.resolved_mrp || item.mrp || 0);
+    const discUnit = mrp > price ? Math.round((mrp - price) * 100) / 100 : 0;
+    if (discUnit > 0) totalMrpSavings += discUnit * qty;
     const lineTotal = Number(item.line_total || (qty * price) || 0);
     itemsSubtotal += lineTotal;
 
@@ -207,8 +211,13 @@ export function buildEscPosBill(order = {}, items = [], settings = {}, options =
       }
     }
 
-    if (item.notes) {
-      out += `  * ${item.notes}`.slice(0, width) + COMMANDS.LINE_FEED;
+    if (discUnit > 0) {
+      out += `  MRP:${mrp.toFixed(0)} Disc:-${discUnit.toFixed(0)} Net:${price.toFixed(0)}`.slice(0, width) + COMMANDS.LINE_FEED;
+    }
+
+    const cleanNote = String(item.clean_item_note || item.notes || '').replace(/\[MRP:[^\]]+\]/gi, '').trim();
+    if (cleanNote) {
+      out += `  * ${cleanNote}`.slice(0, width) + COMMANDS.LINE_FEED;
     }
   });
 
@@ -265,6 +274,9 @@ export function buildEscPosBill(order = {}, items = [], settings = {}, options =
   out += formatTwoColumns('GRAND TOTAL:', formatBillAmount(grandTotal), width) + COMMANDS.LINE_FEED;
   out += COMMANDS.NORMAL;
   out += doubleSeparator + COMMANDS.LINE_FEED;
+  if (totalMrpSavings > 0) {
+    out += COMMANDS.BOLD_ON + formatTwoColumns('YOU SAVED (MRP):', `₹${totalMrpSavings.toFixed(2)}`, width) + COMMANDS.BOLD_OFF + COMMANDS.LINE_FEED;
+  }
 
   // 8. Payment Mode
   const paymentMode = (order.payment_method || order.payment_mode || 'CASH').toUpperCase();

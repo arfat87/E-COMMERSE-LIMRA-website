@@ -89,7 +89,8 @@ const TEST_STEPS = [
   { name: "45. Order Management Actions & POS Workstation Integration (Phase 5)", cmd: "node --test backend/tests/order-management-actions-phase5.test.mjs" },
   { name: "46. Order Detail Drawer & Advanced Management (Phase 6)", cmd: "node --test backend/tests/order-detail-drawer-phase6.test.mjs" },
   { name: "47. Online Orders Security, Permissions & Offline Safety (Phase 7)", cmd: "node --test backend/tests/online-orders-security-phase7.test.mjs" },
-  { name: "48. Online Orders E2E Integration & Release Readiness (Phase 8)", cmd: "node --test backend/tests/online-orders-e2e-phase8.test.mjs" }
+  { name: "48. Online Orders E2E Integration & Release Readiness (Phase 8)", cmd: "node --test backend/tests/online-orders-e2e-phase8.test.mjs" },
+  { name: "49. POS Professional Upgrade Suite (9 Requirements)", cmd: "node --test backend/tests/pos-professional-upgrade.test.mjs" }
 ];
 
 let allPassed = true;
