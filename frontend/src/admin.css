@@ -8041,8 +8041,8 @@ html, body {
 /* Catalog Grid & Cards Clean Refinement */
 .catalog-food-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(265px, 1fr));
-  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(215px, 1fr));
+  gap: 0.75rem;
 }
 
 .catalog-hub-redesign .adm-food-card {
@@ -8058,6 +8058,29 @@ html, body {
   box-shadow: 0 4px 12px rgba(15, 23, 42, 0.06) !important;
 }
 
+.catalog-hub-redesign .adm-food-card .adm-food-card-img-box {
+  height: 110px !important;
+}
+
+.catalog-hub-redesign .adm-food-card .adm-food-card-body {
+  padding: 0.65rem 0.75rem !important;
+  gap: 0.25rem !important;
+}
+
+.catalog-hub-redesign .adm-food-card .adm-food-card-title {
+  font-size: 0.86rem !important;
+  line-height: 1.25 !important;
+}
+
+.catalog-hub-redesign .adm-food-card .adm-food-card-price {
+  font-size: 1rem !important;
+}
+
+.catalog-hub-redesign .adm-food-card .adm-food-card-footer {
+  padding-top: 0.5rem !important;
+  gap: 0.35rem !important;
+}
+
 .catalog-hub-redesign .adm-food-btn-edit {
   border-radius: 7px;
   border-color: #cbd5e1;
@@ -8069,48 +8092,31 @@ html, body {
   background: #f1f5f9;
 }
 
-/* Menu & Catalog: Left Rail Navigation + Compact Top KPI Strip */
+/* Menu & Catalog: Top Subnav Bar + Backward Compatibility */
+.catalog-top-subnav {
+  margin-bottom: 0.85rem;
+}
+
 .catalog-split-shell {
-  display: flex;
-  align-items: flex-start;
-  gap: 1.15rem;
+  display: block;
+  width: 100%;
 }
 .catalog-left-rail {
-  flex: 0 0 210px;
-  width: 210px;
-  position: sticky;
-  top: 0.5rem;
+  display: none;
 }
 .catalog-left-subnav {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
+  align-items: center;
   gap: 0.35rem;
   background: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
-  padding: 0.5rem;
-  margin-bottom: 0;
+  padding: 0.35rem 0.5rem;
+  margin-bottom: 0.85rem;
   box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
 }
-.catalog-left-subnav .adm-workspace-subnav-btn {
-  width: 100%;
-  text-align: left;
-  justify-content: flex-start;
-  padding: 0.55rem 0.75rem;
-  font-size: 0.82rem;
-  border-radius: 7px;
-  margin-left: 0 !important;
-}
-.catalog-left-subnav .catalog-qr-link {
-  border-top: 1px dashed #e2e8f0;
-  margin-top: 0.2rem;
-  padding-top: 0.65rem;
-  color: #0f766e;
-  font-weight: 700;
-}
 .catalog-main-content {
-  flex: 1 1 auto;
+  width: 100%;
   min-width: 0;
 }
 

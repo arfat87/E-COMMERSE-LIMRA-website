@@ -242,10 +242,10 @@ describe('LIMRA POS Professional Upgrade Suite (9 Requirements)', () => {
     assert.ok(adminCss.includes('height: 40px;') && adminCss.includes('flex: 0 0 40px;'), 'POS topbar uses compact 40px height to maximize menu area');
   });
 
-  it('Phase 3 Req #2: Menu & Catalog has Add Category support, left-side navigation rail, and compact KPIs', () => {
+  it('Phase 3 Req #2: Menu & Catalog has Add Category support, top subnav bar, and compact KPIs', () => {
     assert.ok(adminHtml.includes('id="foods-add-category-btn"'), 'Menu & Catalog header must expose + Add Category button');
     assert.ok(adminHtml.includes('id="adm-add-category-modal"'), 'Custom Menu Category modal must exist');
-    assert.ok(adminHtml.includes('class="catalog-split-shell"') && adminHtml.includes('class="catalog-left-rail"'), 'Catalog panels must move subnav to left-side rail');
+    assert.ok(adminHtml.includes('catalog-top-subnav') && adminHtml.includes('data-subnav-panel="foods"'), 'Catalog panels must have consolidated subnav at top');
     assert.ok(adminHtml.includes('catalog-kpi-compact'), 'Menu KPI cards must use compact .catalog-kpi-compact layout');
     assert.ok(adminJs.includes('hydrateCustomMenuCategories') && adminJs.includes('limra_custom_menu_categories_v1'), 'Custom menu categories persist and sync with filters/modals');
   });

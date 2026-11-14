@@ -12498,34 +12498,34 @@ function renderFoods() {
     const dietIcon = item.is_veg || item.diet === 'veg' ? '🟢 Veg' : '🍗 Non-Veg';
 
     return `
-      <div class="adm-card adm-food-card ${isAvailable ? '' : 'adm-food-card-disabled'}" data-item-id="${item.id}" style="display:flex;flex-direction:column;padding:0;overflow:hidden;border-radius:14px;border:1px solid var(--adm-border);background:#fff;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.04);">
+      <div class="adm-card adm-food-card ${isAvailable ? '' : 'adm-food-card-disabled'}" data-item-id="${item.id}" style="display:flex;flex-direction:column;padding:0;overflow:hidden;border-radius:12px;border:1px solid var(--adm-border);background:#fff;transition:box-shadow .2s;box-shadow:0 1px 3px rgba(0,0,0,.04);">
         
         <!-- Image & Badges -->
-        <div style="position:relative;width:100%;height:150px;background:#f1f5f9;overflow:hidden;">
+        <div class="adm-food-card-img-box" style="position:relative;width:100%;height:115px;background:#f1f5f9;overflow:hidden;">
           ${img
             ? `<img src="${img}" alt="${escapeHtml(item.name)}" style="width:100%;height:100%;object-fit:cover;" onerror="this.src='/images/food_starters.png'" />`
-            : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:3.5rem;">${item.emoji || '🍽️'}</div>`}
+            : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;font-size:2.8rem;">${item.emoji || '🍽️'}</div>`}
           
-          <div style="position:absolute;top:8px;left:8px;display:flex;gap:4px;flex-wrap:wrap;">
-            <span style="background:rgba(0,0,0,0.7);backdrop-filter:blur(4px);color:#fff;font-size:0.75rem;font-weight:700;padding:.15rem .45rem;border-radius:6px;">
+          <div style="position:absolute;top:6px;left:6px;display:flex;gap:3px;flex-wrap:wrap;">
+            <span style="background:rgba(0,0,0,0.7);backdrop-filter:blur(4px);color:#fff;font-size:0.75rem;font-weight:700;padding:.1rem .35rem;border-radius:5px;">
               ${dietIcon}
             </span>
-            ${item.gst_applicable === false ? '<span style="background:#0284c7;color:#fff;font-size:0.75rem;font-weight:800;padding:.15rem .45rem;border-radius:6px;">🧾 No GST</span>' : '<span style="background:rgba(16,185,129,0.85);color:#fff;font-size:0.75rem;font-weight:700;padding:.15rem .45rem;border-radius:6px;">🧾 5% GST</span>'}
-            ${isFeatured ? '<span style="background:#f59e0b;color:#fff;font-size:0.75rem;font-weight:800;padding:.15rem .45rem;border-radius:6px;">⭐ Special</span>' : ''}
-            ${isCustom ? '<span style="background:#6366f1;color:#fff;font-size:0.75rem;font-weight:800;padding:.15rem .45rem;border-radius:6px;">✨ Custom Dish</span>' : ''}
+            ${item.gst_applicable === false ? '<span style="background:#0284c7;color:#fff;font-size:0.75rem;font-weight:800;padding:.1rem .35rem;border-radius:5px;">🧾 No GST</span>' : ''}
+            ${isFeatured ? '<span style="background:#f59e0b;color:#fff;font-size:0.75rem;font-weight:800;padding:.1rem .35rem;border-radius:5px;">⭐ Special</span>' : ''}
+            ${isCustom ? '<span style="background:#6366f1;color:#fff;font-size:0.75rem;font-weight:800;padding:.1rem .35rem;border-radius:5px;">✨ Custom</span>' : ''}
           </div>
 
-          <div style="position:absolute;top:8px;right:8px;">
-            <span style="background:${isAvailable ? '#10b981' : '#ef4444'};color:#fff;font-size:0.75rem;font-weight:800;padding:.15rem .5rem;border-radius:6px;">
-              ${isAvailable ? 'In Stock' : 'Out of Stock'}
+          <div style="position:absolute;top:6px;right:6px;">
+            <span style="background:${isAvailable ? '#10b981' : '#ef4444'};color:#fff;font-size:0.75rem;font-weight:800;padding:.1rem .4rem;border-radius:5px;">
+              ${isAvailable ? 'In Stock' : 'Out'}
             </span>
           </div>
         </div>
 
         <!-- Info Body -->
-        <div style="padding:1rem;display:flex;flex-direction:column;gap:.4rem;flex:1;">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.5rem;">
-            <strong style="font-size:.95rem;color:#111827;line-height:1.3;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">
+        <div class="adm-food-card-body" style="padding:0.65rem 0.75rem;display:flex;flex-direction:column;gap:.25rem;flex:1;">
+          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:.35rem;">
+            <strong class="adm-food-card-title" style="font-size:.88rem;color:#111827;line-height:1.25;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:34px;">
               ${escapeHtml(item.name)}
             </strong>
           </div>
@@ -12534,20 +12534,20 @@ function renderFoods() {
             ${escapeHtml(catName)}
           </span>
 
-          <div style="display:flex;align-items:baseline;gap:.5rem;margin-top:2px;">
-            <strong style="font-size:1.15rem;color:#059669;font-weight:800;">₹${Number(item.price).toFixed(2)}</strong>
-            ${item.mrp ? `<span style="font-size:.82rem;color:#9ca3af;text-decoration:line-through;">₹${Number(item.mrp).toFixed(2)}</span>` : ''}
+          <div style="display:flex;align-items:baseline;gap:.4rem;margin-top:1px;">
+            <strong class="adm-food-card-price" style="font-size:1.05rem;color:#059669;font-weight:800;">₹${Number(item.price).toFixed(2)}</strong>
+            ${item.mrp ? `<span style="font-size:.78rem;color:#9ca3af;text-decoration:line-through;">₹${Number(item.mrp).toFixed(2)}</span>` : ''}
           </div>
 
-          ${item.description ? `<p style="font-size:.78rem;color:#6b7280;margin:0;line-height:1.4;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.description)}</p>` : ''}
+          ${item.description ? `<p style="font-size:.75rem;color:#6b7280;margin:0;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;">${escapeHtml(item.description)}</p>` : ''}
           
           <!-- Controls Footer -->
-          <div style="margin-top:auto;padding-top:.75rem;border-top:1px solid #f1f5f9;display:flex;flex-direction:column;gap:.5rem;">
+          <div class="adm-food-card-footer" style="margin-top:auto;padding-top:.55rem;border-top:1px solid #f1f5f9;display:flex;flex-direction:column;gap:.4rem;">
             <div style="display:flex;justify-content:space-between;align-items:center;">
               <label class="adm-toggle-label" style="font-size:.75rem;">
                 <input type="checkbox" class="adm-toggle-available" ${isAvailable ? 'checked' : ''} />
                 <span class="adm-toggle-slider"></span>
-                <span class="adm-toggle-text">${isAvailable ? 'In Stock' : 'Out of Stock'}</span>
+                <span class="adm-toggle-text">${isAvailable ? 'In Stock' : 'Out'}</span>
               </label>
 
               <label class="adm-toggle-label" style="font-size:.75rem;">
@@ -12557,11 +12557,11 @@ function renderFoods() {
               </label>
             </div>
 
-            <div style="display:flex;gap:.4rem;width:100%;">
-              <button type="button" class="adm-btn adm-btn-outline adm-btn-sm adm-food-btn-edit" style="flex:1;font-size:.78rem;padding:.3rem;justify-content:center;" title="Edit dish details, price, name, and photo">
+            <div style="display:flex;gap:.35rem;width:100%;">
+              <button type="button" class="adm-btn adm-btn-outline adm-btn-sm adm-food-btn-edit" style="flex:1;font-size:.76rem;padding:.25rem;justify-content:center;min-height:30px;" title="Edit dish details, price, name, and photo">
                 ✏️ Edit Dish
               </button>
-              <button type="button" class="adm-btn adm-btn-outline adm-btn-sm adm-food-btn-delete" style="color:#ef4444;border-color:#fecaca;padding:.3rem .55rem;font-size:.78rem;" title="Delete dish from menu">
+              <button type="button" class="adm-btn adm-btn-outline adm-btn-sm adm-food-btn-delete" style="color:#ef4444;border-color:#fecaca;padding:.25rem .5rem;font-size:.76rem;min-height:30px;" title="Delete dish from menu">
                 🗑️
               </button>
             </div>
