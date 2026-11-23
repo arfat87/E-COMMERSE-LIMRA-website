@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { requireRole } from "./lib/auth-middleware.js";
+import { checkRateLimit } from "./lib/rate-limiter.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -30,6 +32,17 @@ export default async function handler(req, res) {
     if (req.method !== "POST") {
       return res.status(405).json({ success: false, error: "Method Not Allowed. Use POST." });
     }
+
+    const rl = checkRateLimit(req, { windowMs: 60000, maxRequests: 30, keyPrefix: "upload_image" });
+    if (!rl.allowed) {
+      return res.status(429).json({
+        success: false,
+        error: `Too many upload requests. Please try again in ${rl.resetInSeconds} seconds.`
+      });
+    }
+
+    const auth = await requireRole(req, res, ["owner", "manager", "admin"]);
+    if (!auth) return;
 
     const { image, filename } = req.body || {};
 

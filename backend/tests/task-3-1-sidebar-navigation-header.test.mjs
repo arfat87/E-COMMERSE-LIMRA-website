@@ -208,7 +208,7 @@ describe('TASK 3.1: Non-Blocking Incoming Order Alert Card', () => {
     assert.ok(adminHtml.includes('id="incoming-order-accept-btn"'), '#incoming-order-accept-btn must be preserved');
     assert.ok(adminHtml.includes('id="incoming-order-reject-btn"'), '#incoming-order-reject-btn must be preserved');
     assert.ok(adminHtml.includes('id="incoming-order-close-btn"'), '#incoming-order-close-btn must be preserved');
-    assert.ok(adminJs.includes('playNewOrderSound()'), 'triggerIncomingOrderPrompt must preserve playNewOrderSound()');
+    assert.ok(adminJs.includes('playNotificationChime()'), 'incoming order alert flow must preserve sound chime (playNotificationChime())');
     assert.ok(adminJs.includes('acceptIncomingOnlineOrder'), 'acceptIncomingOnlineOrder handler must be preserved');
     assert.ok(adminJs.includes('rejectIncomingOnlineOrder'), 'rejectIncomingOnlineOrder handler must be preserved');
   });

@@ -320,7 +320,7 @@ export default async function handler(req, res) {
             .eq("code", couponCode)
             .eq("active", true)
             .maybeSingle();
-          if (cData && (!cData.expiry_date || new Date(cData.expiry_date) > new Date())) {
+          if (cData && (!cData.expiry_date || new Date(cData.expiry_date) > new Date()) && (!cData.max_uses || (cData.used_count || 0) < cData.max_uses)) {
             verifiedCoupon = cData;
           }
         } catch (cErr) {
@@ -550,8 +550,8 @@ export default async function handler(req, res) {
           : `🛒 New Order #${assignedOrderNumber}`;
         const notifMsg = tableNumber
           ? isSubsequentRound
-            ? `Table ${tableNumber} placed Round ${computedRound} (${orderItems.length} items · ₹${serverCalculatedSubtotal})`
-            : `New Dine-In Order received for ₹${serverCalculatedSubtotal} at Table ${tableNumber}`
+            ? `Table ${tableNumber} placed Round ${computedRound} (${orderItems.length} items · ₹${serverCalculatedGrandTotal})`
+            : `New Dine-In Order received for ₹${serverCalculatedGrandTotal} at Table ${tableNumber}`
           : `New Order #${assignedOrderNumber} from ${finalCustomerName}`;
 
         await supabase.from("notifications").insert([
@@ -579,7 +579,8 @@ export default async function handler(req, res) {
           table_number: numTable,
           round_number: computedRound,
           is_subsequent_round: computedRound > 1,
-          total_amount: serverCalculatedSubtotal,
+          total_amount: serverCalculatedGrandTotal,
+          subtotal_amount: serverCalculatedSubtotal,
           items: orderItems,
           status: "pending",
           payment_status: cleanPayStatus,
@@ -999,9 +1000,32 @@ export default async function handler(req, res) {
                 error: errMsg
               });
             }
+            if (errMsg.includes("ORDER_NOT_FOUND")) {
+              return res.status(404).json({
+                success: false,
+                code: "ORDER_NOT_FOUND",
+                error: errMsg
+              });
+            }
+            return res.status(500).json({
+              success: false,
+              code: "SETTLEMENT_FAILED",
+              error: errMsg || "Atomic settlement RPC failed."
+            });
           }
+
+          return res.status(400).json({
+            success: false,
+            code: settleRes?.code || "SETTLEMENT_FAILED",
+            error: settleRes?.error || "Atomic settlement was rejected."
+          });
         } catch (rpcEx) {
-          console.warn("[settle_order_atomic RPC Notice]:", rpcEx.message);
+          console.error("[settle_order_atomic RPC Error]:", rpcEx.message);
+          return res.status(500).json({
+            success: false,
+            code: "SETTLEMENT_FAILED",
+            error: rpcEx.message || "Atomic settlement error."
+          });
         }
       }
 

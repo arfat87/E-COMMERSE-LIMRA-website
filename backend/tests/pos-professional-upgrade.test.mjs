@@ -268,4 +268,10 @@ describe('LIMRA POS Professional Upgrade Suite (9 Requirements)', () => {
     assert.ok(adminJs.includes('setHoldModalTileMode') && adminJs.includes('limra_hold_tile_mode'), 'Hold Add Items modal persists and toggles compact/photo dish mode');
     assert.ok(adminJs.includes('hold-dish-photo-tile') && adminJs.includes('hold-dish-img-box'), 'Normal mode in Hold Add Items renders photo dish cards');
   });
+
+  it('Phase 7: Printed bills, Hold edit, and Closed edit preserve Cold Coffee / Coffee items (no unanchored fee regex)', () => {
+    assert.ok(!adminJs.includes('!/delivery|discount|tax|fee/i.test'), 'Must not use unanchored /delivery|discount|tax|fee/i regex that drops Cold Coffee');
+    assert.ok(adminJs.includes('(allItems || []).filter(isFoodDishItem)'), 'generateBillWithTaxHtml uses anchored isFoodDishItem filter');
+    assert.ok(adminJs.includes('(items || []).filter(isFoodDishItem)'), 'printOrderReceiptWithTax filters ESC/POS & HTML items consistently with isFoodDishItem');
+  });
 });

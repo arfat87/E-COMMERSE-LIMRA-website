@@ -340,7 +340,8 @@ export default async function handler(req, res) {
     // Staff role restrictions:
     // Kitchen staff can only read orders, order_items, stock_items and update order status
     if (userRole === "kitchen") {
-      if (["delete", "insert"].includes(action) && ["orders", "order_items", "payment_history"].includes(cleanTable)) {
+      const isKitchenWrite = ["delete", "insert"].includes(action) || (!action && ["DELETE", "POST"].includes(req.method));
+      if (isKitchenWrite && ["orders", "order_items", "payment_history"].includes(cleanTable)) {
         return res.status(403).json({
           data: null,
           error: { message: "Forbidden. Kitchen staff cannot create or delete orders or financial records." }
@@ -371,7 +372,8 @@ export default async function handler(req, res) {
     }
 
     // Only 'owner' can modify admin_users table
-    if (cleanTable === "admin_users" && action !== "select") {
+    const isReadAction = action === "select" || (!action && req.method === "GET");
+    if (cleanTable === "admin_users" && !isReadAction) {
       if (userRole !== "owner") {
         return res.status(403).json({
           data: null,

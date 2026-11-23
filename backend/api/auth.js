@@ -1,5 +1,27 @@
 import { createHmac } from "node:crypto";
 import { supabase, SUPABASE_SERVICE_KEY } from "./lib/supabase.js";
+import { checkRateLimit } from "./lib/rate-limiter.js";
+
+/**
+ * Paginated lookup for Supabase Auth user by email (listUsers defaults to 50/page).
+ */
+async function findAuthUserByEmail(email, profileId = null) {
+  if (profileId && typeof supabase.auth.admin.getUserById === "function") {
+    try {
+      const { data } = await supabase.auth.admin.getUserById(profileId);
+      if (data?.user) return data.user;
+    } catch (e) {}
+  }
+  const perPage = 1000;
+  for (let page = 1; page <= 50; page++) {
+    const { data: usersData, error } = await supabase.auth.admin.listUsers({ page, perPage });
+    if (error || !usersData?.users?.length) break;
+    const match = usersData.users.find(u => u.email === email);
+    if (match) return match;
+    if (usersData.users.length < perPage) break;
+  }
+  return null;
+}
 
 /**
  * Generate a deterministic secure password for a phone number using the server's private secret key.
@@ -249,6 +271,14 @@ export default async function handler(req, res) {
   // ACTION 2: VERIFY OTP
   // ─────────────────────────────────────────────────────────────
   if (action === "verify-otp" || action === "complete-registration") {
+    const rl = checkRateLimit(req, { windowMs: 60000, maxRequests: 15, keyPrefix: "auth_verify_otp" });
+    if (!rl.allowed) {
+      return res.status(429).json({
+        success: false,
+        message: `Too many verification attempts. Please wait ${rl.resetInSeconds} seconds.`
+      });
+    }
+
     const cleanOtp = String(otp || "").trim();
     if (!cleanOtp || cleanOtp.length !== 6) {
       return res.status(400).json({ success: false, message: "Please enter a valid 6-digit OTP code." });
@@ -315,9 +345,8 @@ export default async function handler(req, res) {
       const mockEmail = `${cleanPhone}@limraresturent.in`;
       const deterministicPassword = getDeterministicPassword(cleanPhone);
 
-      // Check if Supabase auth user exists
-      const { data: usersData } = await supabase.auth.admin.listUsers();
-      let authUser = usersData?.users?.find(u => u.email === mockEmail);
+      // Check if Supabase auth user exists (paginated lookup beyond default 50 users)
+      let authUser = await findAuthUserByEmail(mockEmail, existingProfile?.id || null);
 
       // If user does not exist in customer_profiles or auth.users
       if (!existingProfile && !authUser && action !== "complete-registration" && !name) {
@@ -407,7 +436,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         success: true,
         isNewUser: !existingProfile,
-        profile: savedProfile || profileData,
+        profile: savedProfile || existingProfile || null,
         credentials: {
           email: mockEmail,
           token: deterministicPassword

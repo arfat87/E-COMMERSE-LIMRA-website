@@ -534,6 +534,7 @@ export function getItemLots(data, sku) {
     if (ev.e?.id === '__preview__') continue;
     const qty = roundQty(ev.e.qty);
     if (ev.type === 'IN') {
+      const prevRate = lastRate;
       const cost = safeNum(ev.e.costPrice, lastRate);
       lastRate = cost;
       let remaining = qty;
@@ -541,7 +542,7 @@ export function getItemLots(data, sku) {
       let defVariance = 0;
       if (deficit > EPS) {
         defSettled = Math.min(deficit, remaining);
-        defVariance = round2(defSettled * (cost - lastRate));
+        defVariance = round2(defSettled * (cost - prevRate));
         deficit = roundQty(deficit - defSettled);
         remaining = roundQty(remaining - defSettled);
       }
@@ -566,6 +567,7 @@ export function getItemLots(data, sku) {
         party: ev.e.supplier || '',
         notes: ev.e.notes || '',
         deficitCoveredQty: defSettled,
+        deficitVariance: defVariance,
         missingRate: cost <= 0
       });
     } else {

@@ -421,6 +421,7 @@ function parseNotesMetadata(notes, order = null) {
     couponCode: '',
     cgstRate: null,
     sgstRate: null,
+    isInterstate: false,
     payment: '',
     paymentStatus: '',
     customNote: '',
@@ -535,6 +536,11 @@ function parseNotesMetadata(notes, order = null) {
     const sNum = parseFloat(sgstMatch[1]);
     if (!isNaN(sNum)) result.sgstRate = sNum;
   }
+
+  const igstMatch = notes.match(/\[IGST:\s*([^\]|%]+)%?\]/i);
+  if (igstMatch) {
+    result.isInterstate = true;
+  }
   
   const paymentMatch = notes.match(/\[PAYMENT:\s*([^\]|]+)\]/i);
   if (paymentMatch) {
@@ -571,6 +577,7 @@ function parseNotesMetadata(notes, order = null) {
     .replace(/\[DISCOUNT_AMT:[^\]]+\]/gi, '')
     .replace(/\[CGST:[^\]]+\]/gi, '')
     .replace(/\[SGST:[^\]]+\]/gi, '')
+    .replace(/\[IGST:[^\]]+\]/gi, '')
     .replace(/\[SELF PICKUP\]/gi, '')
     .replace(/\[PAYMENT:[^\]]+\]/gi, '')
     .replace(/\[PAYMENT_STATUS:[^\]]+\]/gi, '')
@@ -603,6 +610,61 @@ function parseNotesMetadata(notes, order = null) {
   }
 
   return result;
+}
+
+/**
+ * Collect discount, tax, waiter, coupon, and source metadata across an order or table session's orders
+ * so confirming/settling hold orders never strips waiter attribution or POS discounts.
+ */
+function extractSessionBillingAndTags(ordersOrOrder) {
+  const list = Array.isArray(ordersOrOrder) ? ordersOrOrder : [ordersOrOrder].filter(Boolean);
+  let discountPct = 0;
+  let discountAmt = 0;
+  let couponCode = '';
+  let waiterName = '';
+  let sourceTag = '';
+  let isInterstate = false;
+  let cgstRate = null;
+  let sgstRate = null;
+  let deliveryFee = 0;
+
+  for (const ord of list) {
+    if (!ord) continue;
+    const meta = parseNotesMetadata(ord.notes, ord);
+    const bMeta = parseNotesBillingMetadata(ord.notes);
+    if (!discountPct) discountPct = (Number(ord.discount_pct) > 0 ? Number(ord.discount_pct) : 0) || meta.discountPct || bMeta.discountPct || 0;
+    if (!discountAmt) discountAmt = (Number(ord.discount_amount) > 0 ? Number(ord.discount_amount) : 0) || meta.discountAmt || bMeta.discountAmt || 0;
+    if (!couponCode) couponCode = meta.couponCode || bMeta.couponCode || '';
+    if (!waiterName && meta.waiterName) waiterName = meta.waiterName;
+    if (!sourceTag && typeof ord.notes === 'string') {
+      const m = ord.notes.match(/\[SOURCE:\s*[^\]]+\]/i);
+      if (m) sourceTag = m[0];
+    }
+    if (meta.isInterstate || bMeta.isInterstate) isInterstate = true;
+    if (cgstRate === null && (meta.cgstRate !== null || bMeta.cgstRate !== null)) cgstRate = meta.cgstRate ?? bMeta.cgstRate;
+    if (sgstRate === null && (meta.sgstRate !== null || bMeta.sgstRate !== null)) sgstRate = meta.sgstRate ?? bMeta.sgstRate;
+    if (!deliveryFee) deliveryFee = (Number(ord.delivery_fee) > 0 ? Number(ord.delivery_fee) : 0) || meta.deliveryFee || bMeta.deliveryFee || 0;
+  }
+
+  const preservedTags = [];
+  if (sourceTag) preservedTags.push(sourceTag);
+  if (waiterName) preservedTags.push(`[WAITER: ${waiterName}]`);
+  if (couponCode) preservedTags.push(`[COUPON: ${couponCode}]`);
+  if (discountPct > 0) preservedTags.push(`[DISCOUNT_PCT: ${discountPct}%]`);
+  if (discountAmt > 0) preservedTags.push(`[DISCOUNT_AMT: ${discountAmt}]`);
+
+  return {
+    discountPct,
+    discountAmt,
+    couponCode,
+    waiterName,
+    sourceTag,
+    isInterstate,
+    cgstRate,
+    sgstRate,
+    deliveryFee,
+    preservedTagsStr: preservedTags.join(' ')
+  };
 }
 
 function getOrderRoundInfo(order, allOrders = orders) {
@@ -7625,13 +7687,16 @@ function initCustomersListeners() {
         o.customer_name = name;
         o.customer_phone = phone;
       });
+      persistOrdersCache();
       try {
-        await insforge.database
+        const { error: custUpdErr } = await insforge.database
           .from('orders')
           .update({ customer_name: name, customer_phone: phone })
           .eq('customer_phone', targetPhone);
+        if (custUpdErr) throw custUpdErr;
       } catch (err) {
         console.warn('[Customer Edit DB sync notice]:', err?.message || err);
+        showAdminToast(`Saved locally, but cloud order sync failed: ${err?.message || 'DB error'}`, 'warning');
       }
     }
 
@@ -7781,11 +7846,15 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
   // 1. Consolidate all items across all KOTs in this session
   const consolidatedItems = session.consolidatedItems || consolidateOrderItems(session.items);
   const s = getBillSettings();
+  const sessionMeta = extractSessionBillingAndTags(session.orders);
   const billing = calculateOrderBilling({
     items: consolidatedItems,
     deliveryFee: 0,
-    cgstRate: s.cgstRate ?? 2.5,
-    sgstRate: s.sgstRate ?? 2.5
+    discountPct: sessionMeta.discountPct,
+    discountAmt: sessionMeta.discountAmt,
+    cgstRate: sessionMeta.cgstRate ?? (s.cgstRate ?? 2.5),
+    sgstRate: sessionMeta.sgstRate ?? (s.sgstRate ?? 2.5),
+    isInterstate: sessionMeta.isInterstate
   });
   const subtotal = billing.subtotal;
   const cgst = billing.cgstAmt;
@@ -7799,6 +7868,10 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
 
   const kotNumbersText = session.kots.map(k => `#${k.orderNumber}`).join(' + ');
   const nowIso = new Date().toISOString();
+  const taxTag = billing.isInterstate
+    ? `[IGST: ${billing.totalGstRate}%]`
+    : `[CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%]`;
+  const preservedPrefix = sessionMeta.preservedTagsStr ? `${sessionMeta.preservedTagsStr} ` : '';
 
   const finalBillOrder = {
     ...primaryOrder,
@@ -7818,7 +7891,7 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
     settled_at: nowIso,
     payment_method: validMethod,
     payment_mode: validMethod,
-    notes: `[TABLE: ${tableNum}] [FINAL_BILL] [KOTS: ${kotNumbersText}] [CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%] [PAYMENT: ${validMethod}]${upiRefNote}`
+    notes: `${preservedPrefix}[TABLE: ${tableNum}] [FINAL_BILL] [KOTS: ${kotNumbersText}] ${taxTag} [PAYMENT: ${validMethod}]${upiRefNote}`.trim()
   };
 
   // 2. Concurrency Check: Check if table session was already closed
@@ -8055,13 +8128,15 @@ async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '
   }
 
   // 1. ATOMIC SETTLEMENT IN DATABASE FIRST VIA settle_order_atomic RPC
+  let rpcResult = null;
   try {
-    const { data: rpcResult, error: rpcError } = await insforge.database.rpc('settle_order_atomic', {
+    const { data: settleData, error: rpcError } = await insforge.database.rpc('settle_order_atomic', {
       p_order_id: order.id,
       p_payment_method: validMethod,
       p_notes: updatedNotes,
       p_idempotency_key: settleIdempotencyKey
     });
+    rpcResult = settleData;
 
     if (rpcError) {
       const errMsg = String(rpcError.message || '');
@@ -8930,14 +9005,18 @@ async function confirmHeldOrder(orderId) {
   }
 
   const s = getBillSettings();
+  const orderBillingMeta = extractSessionBillingAndTags(order);
   const isDelivery = order.order_type === 'delivery' || meta.type === 'delivery';
-  const deliveryFee = isDelivery ? (meta.deliveryFee ?? s.deliveryCharge ?? 0) : 0;
+  const deliveryFee = isDelivery ? Math.max(0, Number(orderBillingMeta.deliveryFee || meta.deliveryFee || s.deliveryCharge || 0)) : 0;
 
   const billing = calculateOrderBilling({
     items,
     deliveryFee,
-    cgstRate: s.cgstRate ?? 2.5,
-    sgstRate: s.sgstRate ?? 2.5
+    discountPct: orderBillingMeta.discountPct,
+    discountAmt: orderBillingMeta.discountAmt,
+    cgstRate: orderBillingMeta.cgstRate ?? (s.cgstRate ?? 2.5),
+    sgstRate: orderBillingMeta.sgstRate ?? (s.sgstRate ?? 2.5),
+    isInterstate: orderBillingMeta.isInterstate
   });
 
   let grandTotal = billing.grandTotal;
@@ -8946,16 +9025,23 @@ async function confirmHeldOrder(orderId) {
   }
 
   const typeTag = isDelivery ? '[DELIVERY]' : '[SELF PICKUP]';
-  const billNotes = (order.notes || '') + ` ${typeTag} [FINAL_BILL] [BILLED_UNPAID] [CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%]`;
+  const taxTag = billing.isInterstate
+    ? `[IGST: ${billing.totalGstRate}%]`
+    : `[CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%]`;
+  const billNotes = ((order.notes || '') + ` ${typeTag} [FINAL_BILL] [BILLED_UNPAID] ${taxTag}`).trim();
   const updatedAt = new Date().toISOString();
 
   // 1. Cloud Database update
   const updatePayload = {
     total_amount: grandTotal,
     subtotal_amount: billing.subtotal || grandTotal,
+    discount_pct: billing.discountPct || 0,
+    discount_amount: billing.discountAmt || 0,
     taxable_amount: billing.taxableAmount || grandTotal,
     cgst_amount: billing.cgstAmount || 0,
     sgst_amount: billing.sgstAmount || 0,
+    delivery_fee: billing.deliveryFee || 0,
+    round_off_amount: billing.roundOff || 0,
     status: 'confirmed',
     payment_status: 'unpaid',
     ticket_status: 'BILLED',
@@ -9045,11 +9131,15 @@ async function confirmHeldTableOrder(tableNum) {
       return;
     }
     const s = getBillSettings();
+    const sessionMeta = extractSessionBillingAndTags(session.orders);
     const billing = calculateOrderBilling({
       items: consolidatedItems,
       deliveryFee: 0,
-      cgstRate: s.cgstRate ?? 2.5,
-      sgstRate: s.sgstRate ?? 2.5
+      discountPct: sessionMeta.discountPct,
+      discountAmt: sessionMeta.discountAmt,
+      cgstRate: sessionMeta.cgstRate ?? (s.cgstRate ?? 2.5),
+      sgstRate: sessionMeta.sgstRate ?? (s.sgstRate ?? 2.5),
+      isInterstate: sessionMeta.isInterstate
     });
 
     let grandTotal = billing.grandTotal;
@@ -9060,7 +9150,11 @@ async function confirmHeldTableOrder(tableNum) {
     }
 
     const kotNumbersText = session.kots.map(k => `#${k.orderNumber}`).join(' + ');
-    const billNotes = `[TABLE: ${tableNum}] [FINAL_BILL] [BILLED_UNPAID] [KOTS: ${kotNumbersText}] [CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%]`;
+    const taxTag = billing.isInterstate
+      ? `[IGST: ${billing.totalGstRate}%]`
+      : `[CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%]`;
+    const preservedPrefix = sessionMeta.preservedTagsStr ? `${sessionMeta.preservedTagsStr} ` : '';
+    const billNotes = `${preservedPrefix}[TABLE: ${tableNum}] [FINAL_BILL] [BILLED_UNPAID] [KOTS: ${kotNumbersText}] ${taxTag}`.trim();
     const updatedAt = new Date().toISOString();
 
     const pPayload = {
@@ -9068,9 +9162,13 @@ async function confirmHeldTableOrder(tableNum) {
       table_number: tableNum,
       total_amount: grandTotal,
       subtotal_amount: billing.subtotal || grandTotal,
+      discount_pct: billing.discountPct || 0,
+      discount_amount: billing.discountAmt || 0,
       taxable_amount: billing.taxableAmount || grandTotal,
       cgst_amount: billing.cgstAmount || 0,
       sgst_amount: billing.sgstAmount || 0,
+      delivery_fee: 0,
+      round_off_amount: billing.roundOff || 0,
       status: 'confirmed',
       payment_status: 'unpaid',
       ticket_status: 'BILLED',
@@ -14086,7 +14184,7 @@ async function renderClosedOrdersPanel() {
         <td style="font-size:.78rem;color:#64748b;white-space:nowrap;">${dateStr}</td>
         <td style="text-align:right;position:sticky;right:0;background:#ffffff;z-index:1;box-shadow:-4px 0 8px rgba(0,0,0,0.04);padding-right:.75rem;">
           <div class="closed-actions-wrap">
-            <button type="button" class="closed-action-btn edit closed-edit-btn" data-id="${o.id}" onclick="openClosedOrderEditModal('${o.id}')" title="Edit and correct dishes or bill for this order">
+            <button type="button" class="closed-action-btn edit closed-edit-btn" data-id="${o.id}" title="Edit and correct dishes or bill for this order">
               ✏️ Edit
             </button>
             <button type="button" class="closed-action-btn bill closed-bill-btn" data-id="${o.id}" title="Reprint final tax receipt">
@@ -14360,7 +14458,7 @@ async function openClosedOrderEditModal(orderId) {
     }
   }
 
-  const cleanItems = (rawItems || []).filter(i => i && !/delivery|discount|tax|fee/i.test(i.item_name || i.name || ''));
+  const cleanItems = (rawItems || []).filter(isFoodDishItem);
   closedEditingCart = cleanItems.map(i => ({
     order_item_id: i.id,
     id: i.menu_item_id || null,
@@ -14614,9 +14712,19 @@ async function saveClosedOrderCorrections(orderId, shouldReprint = false, provid
     order.customer_name = rpcResult?.customer_name || custName;
     order.customer_phone = rpcResult?.customer_phone || custPhone;
     order.total_amount = rpcResult?.total_amount !== undefined ? Number(rpcResult.total_amount) : newGrandTotal;
+    order.subtotal_amount = rpcResult?.subtotal_amount !== undefined ? Number(rpcResult.subtotal_amount) : updatedFieldsPayload.subtotal_amount;
+    order.taxable_amount = rpcResult?.taxable_amount !== undefined ? Number(rpcResult.taxable_amount) : updatedFieldsPayload.taxable_amount;
+    order.cgst_amount = rpcResult?.cgst_amount !== undefined ? Number(rpcResult.cgst_amount) : updatedFieldsPayload.cgst_amount;
+    order.sgst_amount = rpcResult?.sgst_amount !== undefined ? Number(rpcResult.sgst_amount) : updatedFieldsPayload.sgst_amount;
+    order.discount_amount = rpcResult?.discount_amount !== undefined ? Number(rpcResult.discount_amount) : updatedFieldsPayload.discount_amount;
+    order.discount_pct = rpcResult?.discount_pct !== undefined ? Number(rpcResult.discount_pct) : updatedFieldsPayload.discount_pct;
+    order.delivery_fee = rpcResult?.delivery_fee !== undefined ? Number(rpcResult.delivery_fee) : updatedFieldsPayload.delivery_fee;
+    order.round_off_amount = rpcResult?.round_off_amount !== undefined ? Number(rpcResult.round_off_amount) : updatedFieldsPayload.round_off_amount;
     order.order_type = rpcResult?.order_type || newType;
     order.table_number = rpcResult?.table_number !== undefined ? rpcResult.table_number : updatedFieldsPayload.table_number;
     order.notes = rpcResult?.notes || updatedNotes;
+    order.updated_at = rpcResult?.updated_at || new Date().toISOString();
+    delete order._cachedMeta;
     order._amendIdempotencyKey = null;
 
     const otherItems = orderItems.filter(i => String(i.order_id) !== String(orderId));
@@ -14641,6 +14749,7 @@ async function saveClosedOrderCorrections(orderId, shouldReprint = false, provid
         }));
     orderItems.length = 0;
     orderItems.push(...otherItems, ...freshOrderItems);
+    persistOrdersCache();
 
     showAdminToast(`Order #${formatDailyOrderNumber(order)} amended and recorded in audit log! ✅`, 'success');
 
@@ -16856,7 +16965,7 @@ function setupCouponEventListeners() {
           coupon.active = isChecked;
           await saveCoupon(coupon);
           showAdminToast(`Coupon ${code} status updated: ${isChecked ? 'Active ✅' : 'Inactive 🚫'}`, 'success');
-          loadAndRenderCoupons();
+          loadAndRenderCoupons(true);
         }
       } catch (err) {
         showAdminToast('Failed to update coupon: ' + err.message, 'error');
@@ -16876,7 +16985,7 @@ function setupCouponEventListeners() {
           coupon.is_auto_send = isChecked;
           await saveCoupon(coupon);
           showAdminToast(`WhatsApp auto-promo ${isChecked ? 'enabled ★' : 'disabled'} for ${code}`, 'success');
-          loadAndRenderCoupons();
+          loadAndRenderCoupons(true);
         }
       } catch (err) {
         showAdminToast('Failed to set auto-send: ' + err.message, 'error');
@@ -16940,7 +17049,7 @@ function setupCouponEventListeners() {
       try {
         await deleteCoupon(code);
         showAdminToast(`Coupon ${code} deleted successfully.`, 'success');
-        loadAndRenderCoupons();
+        loadAndRenderCoupons(true);
       } catch (err) {
         showAdminToast('Failed to delete coupon: ' + err.message, 'error');
       }
@@ -17059,6 +17168,9 @@ function setupCouponModalListeners() {
     saveBtn.textContent = 'Saving...';
     
     try {
+      const existingCoupon = editingCouponCode
+        ? adminCoupons.find(c => c.code === editingCouponCode || c.code === code)
+        : null;
       const coupon = {
         code,
         discount_pct: pct,
@@ -17066,12 +17178,13 @@ function setupCouponModalListeners() {
         max_uses: maxUses,
         expiry_date: new Date(expiry).toISOString(),
         is_auto_send: autoSend,
-        active: true
+        active: existingCoupon ? Boolean(existingCoupon.active) : true
       };
       
       await saveCoupon(coupon);
+      editingCouponCode = null;
       modal.classList.remove('active');
-      loadAndRenderCoupons();
+      loadAndRenderCoupons(true);
     } catch (err) {
       alert('Failed to save coupon: ' + err.message);
     } finally {
@@ -17355,7 +17468,7 @@ function setupComboEventListeners() {
           combo.available = isChecked;
           await saveCombo(combo);
           showAdminToast(`Combo availability updated: ${isChecked ? 'In Stock ✅' : 'Paused 🚫'}`, 'success');
-          loadAndRenderCombos();
+          loadAndRenderCombos(true);
         }
       } catch (err) {
         showAdminToast('Failed to update combo: ' + err.message, 'error');
@@ -17409,7 +17522,7 @@ function setupComboEventListeners() {
       try {
         await deleteCombo(id);
         showAdminToast('Combo deleted successfully.', 'success');
-        loadAndRenderCombos();
+        loadAndRenderCombos(true);
       } catch (err) {
         showAdminToast('Failed to delete combo: ' + err.message, 'error');
       }
@@ -17488,23 +17601,29 @@ function populateComboItemsChecklist(selectedItems = []) {
   
   const searchInput = $('combo-items-search');
   if (searchInput) searchInput.value = '';
+
+  const allDishes = (typeof getCombinedFoodItems === 'function' ? getCombinedFoodItems() : menuItems)
+    .filter(item => item && !item.isCombo && !item.is_combo);
   
-  container.innerHTML = menuItems.map(item => {
-    const matched = selectedItems.find(s => s.id === item.id);
+  container.innerHTML = allDishes.map(item => {
+    const matched = selectedItems.find(s => String(s.id) === String(item.id));
     const isChecked = !!matched;
     const qty = matched ? (matched.qty || 1) : 1;
+    const safeId = escapeHtml(String(item.id));
+    const safeName = escapeHtml(item.name || '');
+    const safeCat = escapeHtml(item.category || '');
     
     return `
-      <div class="combo-item-row" data-name="${item.name.toLowerCase()}" data-category="${item.category.toLowerCase()}" style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.25rem 0;border-bottom:1px solid rgba(255,255,255,0.03)">
+      <div class="combo-item-row" data-name="${escapeHtml(String(item.name || '').toLowerCase())}" data-category="${escapeHtml(String(item.category || '').toLowerCase())}" style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.25rem 0;border-bottom:1px solid rgba(255,255,255,0.03)">
         <div style="display:flex;align-items:center;gap:0.5rem;flex:1">
-          <input type="checkbox" class="combo-item-checkbox" id="chk-combo-item-${item.id}" data-id="${item.id}" data-name="${item.name}" ${isChecked ? 'checked' : ''} style="cursor:pointer;width:14px;height:14px" />
-          <label for="chk-combo-item-${item.id}" style="cursor:pointer;font-size:0.8rem;color:var(--adm-text)" class="select-none">
-            ${item.name} <span style="color:var(--adm-muted)">(${item.category})</span>
+          <input type="checkbox" class="combo-item-checkbox" id="chk-combo-item-${safeId}" data-id="${safeId}" data-name="${safeName}" ${isChecked ? 'checked' : ''} style="cursor:pointer;width:14px;height:14px" />
+          <label for="chk-combo-item-${safeId}" style="cursor:pointer;font-size:0.8rem;color:var(--adm-text)" class="select-none">
+            ${safeName} <span style="color:var(--adm-muted)">(${safeCat})</span>
           </label>
         </div>
         <div style="display:flex;align-items:center;gap:0.35rem">
           <span style="font-size:0.75rem;color:var(--adm-muted)">Qty:</span>
-          <input type="number" class="combo-item-qty" data-id="${item.id}" min="1" max="99" value="${qty}" style="width:45px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:2px 4px;font-size:0.75rem;text-align:center" />
+          <input type="number" class="combo-item-qty" data-id="${safeId}" min="1" max="99" value="${qty}" style="width:45px;background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);color:#fff;border-radius:4px;padding:2px 4px;font-size:0.75rem;text-align:center" />
         </div>
       </div>
     `;
@@ -17561,15 +17680,42 @@ function setupComboModalListeners() {
     if (uploadBtn) uploadBtn.disabled = true;
 
     try {
-      const { data, error } = await insforge.storage.from('combos').uploadAuto(file);
-      if (error) throw error;
+      const safeName = (file.name || 'combo')
+        .replace(/\.[^/.]+$/, '')
+        .replace(/[^a-zA-Z0-9_-]/g, '_')
+        .slice(0, 50);
+      const ext = (file.name && file.name.includes('.'))
+        ? file.name.split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '')
+        : 'webp';
+      const targetFileName = `${safeName}_${Date.now()}.${ext || 'webp'}`;
+      let uploadedUrl = '';
+
+      try {
+        const { data: uploadData, error } = await insforge.storage
+          .from('combos')
+          .upload(targetFileName, file, {
+            contentType: file.type || 'image/webp',
+            upsert: true
+          });
+        if (error) throw error;
+        if (uploadData) {
+          const { data: urlData } = insforge.storage.from('combos').getPublicUrl(targetFileName);
+          uploadedUrl = urlData?.publicUrl || '';
+        }
+      } catch (bucketErr) {
+        console.warn('[Combo Upload] combos bucket fallback:', bucketErr?.message || bucketErr);
+      }
+
+      if (!uploadedUrl) {
+        uploadedUrl = await uploadDishPhotoToStorage(file, file.name || `${safeName}.webp`);
+      }
 
       statusSpan.textContent = 'Uploaded successfully!';
       if (urlInput) {
-        urlInput.value = data.url;
+        urlInput.value = uploadedUrl;
         // Trigger preview update
         if (previewImg && placeholderImg) {
-          previewImg.src = data.url;
+          previewImg.src = uploadedUrl;
           previewImg.style.display = 'block';
           placeholderImg.style.display = 'none';
         }
@@ -17646,9 +17792,10 @@ function setupComboModalListeners() {
     const checkboxes = form.querySelectorAll('.combo-item-checkbox:checked');
     
     checkboxes.forEach(cb => {
-      const itemId = parseInt(cb.dataset.id, 10);
+      const rawId = cb.dataset.id;
+      const itemId = /^\d+$/.test(String(rawId)) ? parseInt(rawId, 10) : rawId;
       const itemName = cb.dataset.name;
-      const qtyInput = form.querySelector(`.combo-item-qty[data-id="${itemId}"]`);
+      const qtyInput = Array.from(form.querySelectorAll('.combo-item-qty')).find(q => q.dataset.id === String(rawId));
       const qty = qtyInput ? (parseInt(qtyInput.value, 10) || 1) : 1;
       
       selectedItems.push({
@@ -17668,13 +17815,14 @@ function setupComboModalListeners() {
     saveBtn.textContent = 'Saving...';
     
     try {
+      const existingCombo = id ? adminCombos.find(c => String(c.id) === String(id)) : null;
       const combo = {
         name,
         description: desc,
         price,
         mrp: mrpVal,
         items: selectedItems,
-        available: true,
+        available: existingCombo ? (existingCombo.available !== false) : true,
         image_url: imageUrl || null
       };
       
@@ -17682,7 +17830,7 @@ function setupComboModalListeners() {
       
       await saveCombo(combo);
       modal.classList.remove('active');
-      loadAndRenderCombos();
+      loadAndRenderCombos(true);
     } catch (err) {
       alert('Failed to save combo: ' + err.message);
     } finally {
@@ -19106,7 +19254,7 @@ async function generateBillPreviewHtml(order, items) {
   const rowPadding = isUltraCompact ? '1.5px 0' : (isCompact ? '2.5px 0' : '3.5px 0');
 
   // Filter out any non-food items
-  const foodItems = enrichBillItemsWithMrp(items.filter(i => !/delivery|discount|tax|fee/i.test(i.item_name || i.name || '')));
+  const foodItems = enrichBillItemsWithMrp((items || []).filter(isFoodDishItem));
   const totalMrpSavings = Math.round(foodItems.reduce((s, i) => s + Number(i.mrp_discount_total || 0), 0) * 100) / 100;
   const subtotal = foodItems.reduce((s, i) => s + (i.price * i.qty), 0);
   
@@ -21262,7 +21410,8 @@ async function buildOrderFromPos(action) {
 
       try {
         if (!cloudUpdateFailed) {
-          await insforge.database.from('order_items').delete().eq('order_id', posEditingOrderId);
+          const { error: delItemsErr } = await insforge.database.from('order_items').delete().eq('order_id', posEditingOrderId);
+          if (delItemsErr) throw delItemsErr;
           const { data: insItems, error: insErr } = await insforge.database.from('order_items').insert(itemRows).select();
           if (insErr) throw insErr;
           orderItems = orderItems.filter(i => String(i.order_id) !== String(posEditingOrderId));
@@ -21716,22 +21865,24 @@ function resolveItemMrpPricing(item = {}, catalogItems = null) {
   const noteStr = String(item.notes || '');
   const noteMrpMatch = noteStr.match(/\[MRP:\s*([\d.]+)\]/i);
   let resolvedMrp = Number(item.resolved_mrp || item.mrp || (noteMrpMatch ? noteMrpMatch[1] : 0) || 0);
+  let resolvedGstApplicable = item.gst_applicable;
 
-  if (!resolvedMrp || resolvedMrp <= actualUnit) {
-    const list = Array.isArray(catalogItems) ? catalogItems : (typeof getCombinedFoodItems === 'function' ? getCombinedFoodItems() : (menuItems || []));
-    const parsed = typeof parseItemNameAndNotes === 'function' ? parseItemNameAndNotes(item.item_name || item.name || '') : { name: item.item_name || item.name || '' };
-    const cleanName = String(parsed.name || item.item_name || item.name || '')
-      .replace(/^🍱\s*\[COMBO\]\s*/i, '')
-      .trim()
-      .toLowerCase();
-    const matched = list.find(m =>
-      (item.menu_item_id && String(m.id) === String(item.menu_item_id)) ||
-      (item.id && String(m.id) === String(item.id)) ||
-      (cleanName && String(m.name || '').trim().toLowerCase() === cleanName)
-    );
-    if (matched && Number(matched.mrp || 0) > actualUnit) {
-      resolvedMrp = Number(matched.mrp);
-    }
+  const list = Array.isArray(catalogItems) ? catalogItems : (typeof getCombinedFoodItems === 'function' ? getCombinedFoodItems() : (menuItems || []));
+  const parsed = typeof parseItemNameAndNotes === 'function' ? parseItemNameAndNotes(item.item_name || item.name || '') : { name: item.item_name || item.name || '' };
+  const cleanName = String(parsed.name || item.item_name || item.name || '')
+    .replace(/^🍱\s*\[COMBO\]\s*/i, '')
+    .trim()
+    .toLowerCase();
+  const matched = list.find(m =>
+    (item.menu_item_id && String(m.id) === String(item.menu_item_id)) ||
+    (item.id && String(m.id) === String(item.id)) ||
+    (cleanName && String(m.name || '').trim().toLowerCase() === cleanName)
+  );
+  if ((!resolvedMrp || resolvedMrp <= actualUnit) && matched && Number(matched.mrp || 0) > actualUnit) {
+    resolvedMrp = Number(matched.mrp);
+  }
+  if (resolvedGstApplicable === undefined && matched && matched.gst_applicable === false) {
+    resolvedGstApplicable = false;
   }
 
   const hasMrpDiscount = resolvedMrp > actualUnit && actualUnit >= 0;
@@ -21744,6 +21895,7 @@ function resolveItemMrpPricing(item = {}, catalogItems = null) {
     actualUnit,
     discUnit,
     discTotal,
+    gstApplicable: resolvedGstApplicable !== false && !noteStr.includes('[NO_GST]'),
     cleanItemNote: noteStr.replace(/\[MRP:[^\]]+\]/gi, '').trim()
   };
 }
@@ -21754,6 +21906,7 @@ function enrichBillItemsWithMrp(items = []) {
     const info = resolveItemMrpPricing(i, catalogItems);
     return {
       ...i,
+      gst_applicable: i.gst_applicable === false ? false : info.gstApplicable,
       resolved_mrp: info.mrpUnit,
       mrp_discount_unit: info.discUnit,
       mrp_discount_total: info.discTotal,
@@ -21796,8 +21949,8 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const parsedMeta = parseNotesMetadata(order.notes, order);
   const allItems = (itemsList && itemsList.length > 0) ? itemsList : (order.id ? getItemsForOrder(order.id) : []);
   
-  // Strictly filter items to food & drinks only, then consolidate duplicate rounds and enrich MRP
-  const rawItems = (allItems || []).filter(i => i && !/delivery|discount|tax|fee/i.test(i.item_name || i.name || ''));
+  // Strictly filter items to food & drinks only (using anchored isFoodDishItem so items like Cold Coffee are preserved)
+  const rawItems = (allItems || []).filter(isFoodDishItem);
   const items = enrichBillItemsWithMrp(consolidateOrderItems(rawItems));
   const totalMrpSavings = Math.round(items.reduce((sum, i) => sum + Number(i.mrp_discount_total || 0), 0) * 100) / 100;
   const subtotal = items.reduce((sum, i) => sum + Number(i.line_total || (i.price * i.qty) || 0), 0);
@@ -21806,11 +21959,13 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const orderTypeRaw = (order.order_type || parsedMeta.type || '').toLowerCase();
   const isDelivery = orderTypeRaw === 'delivery' || parsedMeta.type === 'delivery';
   const isPickup = orderTypeRaw === 'pickup' || orderTypeRaw === 'takeaway' || parsedMeta.type === 'pickup' || parsedMeta.type === 'takeaway';
-  const deliveryFee = isDelivery ? Math.max(0, Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0)) : 0;
-  const discountPct = parsedMeta.discountPct || 0;
-  const discountAmt = parsedMeta.discountAmt || 0;
-  const cgstRate = parsedMeta.cgstRate ?? (p.cgst_rate || 2.5);
-  const sgstRate = parsedMeta.sgstRate ?? (p.sgst_rate || 2.5);
+  const billingMeta = parseNotesBillingMetadata(order.notes);
+  const deliveryFee = isDelivery ? Math.max(0, Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? billingMeta.deliveryFee ?? 0)) : 0;
+  const discountPct = (Number(order.discount_pct) > 0 ? Number(order.discount_pct) : 0) || parsedMeta.discountPct || billingMeta.discountPct || 0;
+  const discountAmt = (Number(order.discount_amount) > 0 ? Number(order.discount_amount) : 0) || parsedMeta.discountAmt || billingMeta.discountAmt || 0;
+  const cgstRate = parsedMeta.cgstRate ?? billingMeta.cgstRate ?? (p.cgst_rate || 2.5);
+  const sgstRate = parsedMeta.sgstRate ?? billingMeta.sgstRate ?? (p.sgst_rate || 2.5);
+  const isInterstate = Boolean(parsedMeta.isInterstate || billingMeta.isInterstate);
 
   const billing = calculateOrderBilling({
     items,
@@ -21818,7 +21973,8 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
     discountPct,
     discountAmt,
     cgstRate,
-    sgstRate
+    sgstRate,
+    isInterstate
   });
 
   const taxableSubtotal = items.reduce((sum, i) => {
@@ -21952,15 +22108,19 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
       <!-- COMPACT TOTALS & TAX BREAKDOWN -->
       <div style="font-size:${fontSizePx};line-height:${lineSpacing};color:#000;">
         <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Subtotal:</span><span>₹${subtotal.toFixed(2)}</span></div>
-        ${discountAmt > 0 ? `
-          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Discount (${discountPct}%):</span><span>-₹${discountAmt.toFixed(2)}</span></div>
+        ${billing.discountAmt > 0 ? `
+          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Discount${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}:</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>
         ` : ''}
         ${taxableSubtotal < subtotal ? `
           <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Taxable (5%):</span><span>₹${taxable.toFixed(2)}</span></div>
           <div style="display:flex;justify-content:space-between;font-weight:700;font-size:${subFontSize};"><span>GST Exempt (0%):</span><span>₹${nonTaxableSubtotal.toFixed(2)}</span></div>
-        ` : (discountAmt > 0 ? `<div style="display:flex;justify-content:space-between;font-weight:700;"><span>Net Taxable:</span><span>₹${taxable.toFixed(2)}</span></div>` : '')}
-        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>CGST @${cgstRate}%:</span><span>₹${cgst.toFixed(2)}</span></div>
-        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>SGST @${sgstRate}%:</span><span>₹${sgst.toFixed(2)}</span></div>
+        ` : (billing.discountAmt > 0 ? `<div style="display:flex;justify-content:space-between;font-weight:700;"><span>Net Taxable:</span><span>₹${taxable.toFixed(2)}</span></div>` : '')}
+        ${billing.isInterstate ? `
+          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>IGST @${billing.totalGstRate}%:</span><span>₹${billing.totalGst.toFixed(2)}</span></div>
+        ` : `
+          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>CGST @${cgstRate}%:</span><span>₹${cgst.toFixed(2)}</span></div>
+          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>SGST @${sgstRate}%:</span><span>₹${sgst.toFixed(2)}</span></div>
+        `}
         ${deliveryFee > 0 ? `
           <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Delivery Fee:</span><span>₹${deliveryFee.toFixed(2)}</span></div>
         ` : ''}
@@ -22049,7 +22209,8 @@ async function printOrderReceiptWithTax(order, itemsList, options = {}) {
     }
 
     const p = printerSettings;
-    const enrichedEscposItems = enrichBillItemsWithMrp(items);
+    const filteredFoodItems = (items || []).filter(isFoodDishItem);
+    const enrichedEscposItems = enrichBillItemsWithMrp(filteredFoodItems);
     const html = await generateBillWithTaxHtml(order, enrichedEscposItems, options);
     let escposText = '';
     try {
@@ -22503,7 +22664,7 @@ async function openHoldEditModal(idOrTableNum, initialTab = 'edit') {
   }
 
   // Filter food items and map to editable existing items
-  const cleanItems = (rawItems || []).filter(i => i && !/delivery|discount|tax|fee/i.test(i.item_name || i.name || ''));
+  const cleanItems = (rawItems || []).filter(isFoodDishItem);
   holdModalContext.existingItems = cleanItems.map(it => {
     const unitP = Number(it.unit_price ?? it.price ?? (it.quantity > 0 ? (it.line_total / it.quantity) : 0) ?? 0);
     const q = Number(it.quantity ?? it.qty ?? 1);
@@ -23246,7 +23407,11 @@ async function saveHoldOrderCorrections(shouldPrintKitchenSlip = false) {
         await printViaNativeDriver(cancelHtml, printerSettings.kot_paper_width || 80, printerSettings.kot_side_gap ?? 2);
       }
       if (newItems.length > 0) {
-        await printKOT(primaryOrder, newItems, true);
+        let nextRound = 2;
+        while (hasAdminJobBeenPrinted(`kot:${primaryOrder.id}:${nextRound}`) || inFlightPrintJobs.has(`kot:${primaryOrder.id}:${nextRound}`)) {
+          nextRound += 1;
+        }
+        await printKOT(primaryOrder, newItems, { isNewOnly: true, isReprint: false, roundNumber: nextRound });
       }
     }
 
@@ -25289,7 +25454,7 @@ function renderStaffList() {
   // 2. Filter Staff
   let filtered = staff;
   if (roleFilter !== 'all') {
-    filtered = filtered.filter(s => s.role === roleFilter);
+    filtered = filtered.filter(s => roleMatchesStaffFilter(s.role, roleFilter));
   }
   if (statusFilter !== 'all') {
     filtered = filtered.filter(s => s.status === statusFilter);

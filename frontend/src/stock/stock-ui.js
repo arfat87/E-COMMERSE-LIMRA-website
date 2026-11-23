@@ -18,6 +18,9 @@ import {
   todayKey,
   dayName,
   shortDate,
+  startOfDay,
+  endOfDay,
+  parseEntryDate,
   safeNum
 } from './stock-engine.js';
 
@@ -27,27 +30,62 @@ let selectedDailyDate = todayKey();
 let itemSearchQuery = '';
 let categoryFilter = 'all';
 let movementOnlyFilter = false;
+let showArchivedItems = false;
 let weeklyMovementFilter = 'all'; // 'all' | 'in' | 'out'
 let moreMenuOpen = false;
 
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function getAllCategories(data, period = null) {
+  const set = new Set(CATEGORIES);
+  (data?.items || []).forEach(i => {
+    if (i.category && String(i.category).trim()) set.add(String(i.category).trim());
+  });
+  if (period?.byCategory) {
+    Object.keys(period.byCategory).forEach(cat => {
+      if (cat && String(cat).trim()) set.add(String(cat).trim());
+    });
+  }
+  return Array.from(set);
+}
+
 function formatMovementDateTime(dateVal, createdVal) {
   if (!dateVal && !createdVal) return '—';
-  const d = dateVal ? new Date(dateVal) : new Date(createdVal);
+  const d = dateVal ? parseEntryDate(dateVal, createdVal) : new Date(createdVal);
   const dateStr = d.toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' });
   if (createdVal) {
     const timeStr = new Date(createdVal).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit' });
-    return `${dateStr} <span style="font-size:0.75rem;color:#64748b;display:block;">${timeStr}</span>`;
+    return `${escapeHtml(dateStr)} <span style="font-size:0.75rem;color:#64748b;display:block;">${escapeHtml(timeStr)}</span>`;
   }
-  return dateStr;
+  return escapeHtml(dateStr);
 }
 
 let _stockUiInitialized = false;
+let _globalClickBound = false;
 let _lastStockSyncTime = 0;
 
 // ───────────── Mount / Initialization ─────────────
 export function initStockUI() {
   const panel = document.getElementById('panel-stock');
   if (!panel) return;
+
+  if (!_globalClickBound && typeof document !== 'undefined') {
+    _globalClickBound = true;
+    document.addEventListener('click', (e) => {
+      if (moreMenuOpen && !e.target?.closest?.('.stk-dropdown')) {
+        moreMenuOpen = false;
+        const menu = document.getElementById('stk-more-menu');
+        if (menu) menu.style.display = 'none';
+      }
+    });
+  }
 
   if (!_stockUiInitialized) {
     _stockUiInitialized = true;
@@ -81,10 +119,16 @@ function render() {
   const panel = document.getElementById('panel-stock');
   if (!panel) return;
 
+  const prevSearch = document.getElementById('stk-search-input');
+  const hadSearchFocus = typeof document !== 'undefined' && document.activeElement === prevSearch;
+  const selStart = hadSearchFocus ? prevSearch.selectionStart : null;
+  const selEnd = hadSearchFocus ? prevSearch.selectionEnd : null;
+
   const data = stockStore.getData();
   const period = computePeriod(data, currentWeek.start, currentWeek.end);
   const nowData = computeNow(data);
   const liveValuation = nowData.totals.closeValue;
+  const activeItemsCount = data.items.filter(i => i.isAvailable !== false).length;
 
   panel.innerHTML = `
     <div class="stk-wrap">
@@ -102,7 +146,7 @@ function render() {
         <div class="stk-week-nav">
           <button type="button" class="stk-btn-icon" id="stk-prev-week" title="Previous Week">◀</button>
           <span class="stk-week-label">
-            ${currentWeek.title} (${currentWeek.rangeLabel})
+            ${escapeHtml(currentWeek.title)} (${escapeHtml(currentWeek.rangeLabel)})
           </span>
           <button type="button" class="stk-btn-icon" id="stk-next-week" title="Next Week">▶</button>
           <button type="button" class="stk-btn-icon" id="stk-current-week" style="margin-left:0.25rem;">This Week</button>
@@ -220,7 +264,7 @@ function render() {
           </div>
         </div>
         <div class="stk-formula-date-tag">
-          🗓️ ${currentWeek.title} (${currentWeek.rangeLabel})
+          🗓️ ${escapeHtml(currentWeek.title)} (${escapeHtml(currentWeek.rangeLabel)})
         </div>
       </div>
 
@@ -266,7 +310,7 @@ function render() {
             📅 Daily Log
           </button>
           <button type="button" class="stk-tab-btn ${activeTab === 'items' ? 'active' : ''}" data-tab="items">
-            📦 All Items (${data.items.length})
+            📦 All Items (${activeItemsCount})
           </button>
           <button type="button" class="stk-tab-btn ${activeTab === 'reports' ? 'active' : ''}" data-tab="reports">
             📊 Reports &amp; Alerts
@@ -276,13 +320,13 @@ function render() {
         <!-- Search Bar -->
         <div class="stk-search-wrap">
           <span>🔍</span>
-          <input type="text" id="stk-search-input" class="stk-search-input" placeholder="Search item or SKU..." value="${itemSearchQuery}" />
+          <input type="text" id="stk-search-input" class="stk-search-input" placeholder="Search item or SKU..." value="${escapeHtml(itemSearchQuery)}" />
         </div>
       </div>
 
       <!-- 6. Tab Content -->
       <div id="stk-tab-container">
-        ${renderTabContent(period, data)}
+        ${renderTabContent(period, data, nowData)}
       </div>
     </div>
 
@@ -291,24 +335,46 @@ function render() {
   `;
 
   bindEvents();
+
+  if (hadSearchFocus) {
+    const nextSearch = document.getElementById('stk-search-input');
+    if (nextSearch) {
+      nextSearch.focus();
+      if (selStart !== null && selEnd !== null) {
+        try { nextSearch.setSelectionRange(selStart, selEnd); } catch (e) {}
+      }
+    }
+  }
+}
+
+function renderActiveTabOnly() {
+  const container = document.getElementById('stk-tab-container');
+  if (!container) return render();
+  const data = stockStore.getData();
+  const period = computePeriod(data, currentWeek.start, currentWeek.end);
+  const nowData = computeNow(data);
+  container.innerHTML = renderTabContent(period, data, nowData);
+  bindTabEvents(container);
 }
 
 // ───────────── Tab Content Renderers ─────────────
-function renderTabContent(period, data) {
-  if (activeTab === 'weekly') return renderWeeklyTab(period);
+function renderTabContent(period, data, nowData = null) {
+  const liveNow = nowData || computeNow(data);
+  if (activeTab === 'weekly') return renderWeeklyTab(period, data);
   if (activeTab === 'daily') return renderDailyTab(period, data);
   if (activeTab === 'items') return renderItemsTab(data);
-  if (activeTab === 'reports') return renderReportsTab(period, data);
+  if (activeTab === 'reports') return renderReportsTab(period, data, liveNow);
   return '';
 }
 
-function renderWeeklyTab(period) {
+function renderWeeklyTab(period, data) {
   const q = itemSearchQuery.toLowerCase().trim();
+  const allCats = getAllCategories(data, period);
   const filtered = period.rows.filter(r => {
     if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
     if (movementOnlyFilter && !r.hasMovement) return false;
     if (q) {
-      const match = r.name.toLowerCase().includes(q) || r.sku.toLowerCase().includes(q) || r.category.toLowerCase().includes(q);
+      const match = (r.name || '').toLowerCase().includes(q) || (r.sku || '').toLowerCase().includes(q) || (r.category || '').toLowerCase().includes(q);
       if (!match) return false;
     }
     return true;
@@ -352,7 +418,7 @@ function renderWeeklyTab(period) {
     if (weeklyMovementFilter === 'in' && m.type !== 'IN') return false;
     if (weeklyMovementFilter === 'out' && m.type !== 'OUT') return false;
     if (q) {
-      const match = m.name.toLowerCase().includes(q) || m.sku.toLowerCase().includes(q) || m.party.toLowerCase().includes(q);
+      const match = (m.name || '').toLowerCase().includes(q) || (m.sku || '').toLowerCase().includes(q) || (m.party || '').toLowerCase().includes(q);
       if (!match) return false;
     }
     return true;
@@ -363,9 +429,9 @@ function renderWeeklyTab(period) {
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.6rem;margin-bottom:0.85rem;">
       <div style="display:flex;gap:0.4rem;flex-wrap:wrap;">
         <button type="button" class="stk-cat-pill ${categoryFilter === 'all' ? 'active' : ''}" data-cat="all">All Categories</button>
-        ${CATEGORIES.map(c => `
-          <button type="button" class="stk-cat-pill ${categoryFilter === c ? 'active' : ''}" data-cat="${c}">
-            <span>${CATEGORY_ICONS[c] || '📦'}</span> <span>${c}</span>
+        ${allCats.map(c => `
+          <button type="button" class="stk-cat-pill ${categoryFilter === c ? 'active' : ''}" data-cat="${escapeHtml(c)}">
+            <span>${CATEGORY_ICONS[c] || '📦'}</span> <span>${escapeHtml(c)}</span>
           </button>
         `).join('')}
       </div>
@@ -428,17 +494,17 @@ function renderWeeklyTab(period) {
                     <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;">
                       <div>
                         <div class="stk-item-name">
-                          ${r.name}
-                          ${r.hasDiscrepancy ? `<span class="stk-pill warn" style="font-size:0.65rem;padding:0.1rem 0.35rem;margin-left:4px;" title="Physical stock differs from movement ledger">⚠️ Discrepancy</span>` : ''}
-                          ${r.missingRate ? `<span class="stk-pill warn" style="font-size:0.65rem;padding:0.1rem 0.35rem;margin-left:4px;background:#fef3c7;color:#92400e;" title="Zero purchase rate on record">⚠️ Missing Rate</span>` : ''}
+                          ${escapeHtml(r.name)}
+                          ${r.hasDiscrepancy ? `<span class="stk-pill warn" style="font-size:0.75rem;padding:0.1rem 0.35rem;margin-left:4px;" title="Physical stock differs from movement ledger">⚠️ Discrepancy</span>` : ''}
+                          ${r.missingRate ? `<span class="stk-pill warn" style="font-size:0.75rem;padding:0.1rem 0.35rem;margin-left:4px;background:#fef3c7;color:#92400e;" title="Zero purchase rate on record">⚠️ Missing Rate</span>` : ''}
                         </div>
-                        <div class="stk-item-sku">${r.sku}</div>
+                        <div class="stk-item-sku">${escapeHtml(r.sku)}</div>
                       </div>
-                      <button type="button" class="stk-btn-view-batch" data-view-batch="${r.sku}" title="View FIFO Batches &amp; History">📦 Batches</button>
+                      <button type="button" class="stk-btn-view-batch" data-view-batch="${escapeHtml(r.sku)}" title="View FIFO Batches &amp; History">📦 Batches</button>
                     </div>
                   </td>
-                  <td><span class="stk-pill-cat">${r.category}</span></td>
-                  <td class="stk-cell-unit">${r.unit}</td>
+                  <td><span class="stk-pill-cat">${escapeHtml(r.category)}</span></td>
+                  <td class="stk-cell-unit">${escapeHtml(r.unit)}</td>
                   <td class="num stk-cell-rate">₹ ${r.rate.toFixed(2)}</td>
 
                   <!-- Opening Stock -->
@@ -456,22 +522,22 @@ function renderWeeklyTab(period) {
                   <!-- Closing Balance -->
                   <td class="num font-mono stk-cell-close-qty">
                     ${fmtQty(r.closeQty)}
-                    ${r.closeDeficitQty > 0 ? `<div style="font-size:0.7rem;color:#dc2626;font-weight:700;">Deficit: -${fmtQty(r.closeDeficitQty)}</div>` : ''}
+                    ${r.closeDeficitQty > 0 ? `<div style="font-size:0.75rem;color:#dc2626;font-weight:700;">Deficit: -${fmtQty(r.closeDeficitQty)}</div>` : ''}
                   </td>
                   <td class="num font-mono stk-cell-close-val">
                     ${inr(r.closeValue)}
-                    ${r.closeDeficitValue > 0 ? `<div style="font-size:0.7rem;color:#dc2626;font-weight:700;">-${inr(r.closeDeficitValue)}</div>` : ''}
+                    ${r.closeDeficitValue > 0 ? `<div style="font-size:0.75rem;color:#dc2626;font-weight:700;">-${inr(r.closeDeficitValue)}</div>` : ''}
                   </td>
 
                   <!-- Status -->
                   <td style="text-align:center;">
-                    <span class="stk-pill ${r.status.toLowerCase()}">${r.status}</span>
+                    <span class="stk-pill ${r.status.toLowerCase()}">${escapeHtml(r.status)}</span>
                   </td>
 
                   <!-- Quick Actions -->
                   <td style="text-align:center;white-space:nowrap;">
-                    <button type="button" class="stk-btn-quick-in" data-quick-in="${r.sku}" title="Quick Stock IN">+IN</button>
-                    <button type="button" class="stk-btn-quick-out" data-quick-out="${r.sku}" title="Quick Stock OUT">−OUT</button>
+                    <button type="button" class="stk-btn-quick-in" data-quick-in="${escapeHtml(r.sku)}" title="Quick Stock IN">+IN</button>
+                    <button type="button" class="stk-btn-quick-out" data-quick-out="${escapeHtml(r.sku)}" title="Quick Stock OUT">−OUT</button>
                   </td>
                 </tr>
               `).join('')
@@ -535,34 +601,34 @@ function renderWeeklyTab(period) {
             </thead>
             <tbody>
               ${filteredMovements.length === 0
-                ? `<tr><td colspan="9" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:700;">No movements recorded for ${currentWeek.rangeLabel}. Click "+ Stock IN" or "− Stock OUT" above to add.</td></tr>`
+                ? `<tr><td colspan="9" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:700;">No movements recorded for ${escapeHtml(currentWeek.rangeLabel)}. Click "+ Stock IN" or "− Stock OUT" above to add.</td></tr>`
                 : filteredMovements.map(m => `
                   <tr>
                     <td>${formatMovementDateTime(m.date, m.createdAt)}</td>
                     <td style="text-align:center;">
-                      <span class="stk-pill ${m.type === 'IN' ? 'ok' : 'low'}" style="font-size:0.72rem;padding:0.2rem 0.55rem;">
+                      <span class="stk-pill ${m.type === 'IN' ? 'ok' : 'low'}" style="font-size:0.75rem;padding:0.2rem 0.55rem;">
                         ${m.displayType}
                       </span>
                     </td>
                     <td>
-                      <div style="font-weight:800;color:#0f172a;">${m.name}</div>
-                      <div style="font-size:0.72rem;font-family:monospace;color:#4f46e5;">${m.sku}</div>
+                      <div style="font-weight:800;color:#0f172a;">${escapeHtml(m.name)}</div>
+                      <div style="font-size:0.75rem;font-family:monospace;color:#4f46e5;">${escapeHtml(m.sku)}</div>
                     </td>
                     <td class="num font-mono" style="font-weight:800;color:${m.type === 'IN' ? '#047857' : '#d97706'};">
-                      ${m.type === 'IN' ? '+' : '−'} ${fmtQty(m.qty)} ${m.unit}
+                      ${m.type === 'IN' ? '+' : '−'} ${fmtQty(m.qty)} ${escapeHtml(m.unit)}
                     </td>
                     <td class="num font-mono">
                       <div>₹ ${safeNum(m.rate).toFixed(2)}</div>
-                      <div style="font-size:0.7rem;color:#64748b;">${m.type === 'IN' ? 'Purchase Rate' : 'FIFO Consumed'}</div>
+                      <div style="font-size:0.75rem;color:#64748b;">${m.type === 'IN' ? 'Purchase Rate' : 'FIFO Consumed'}</div>
                     </td>
                     <td class="num font-mono" style="font-weight:900;color:${m.type === 'IN' ? '#047857' : '#d97706'};">
                       ${m.type === 'IN' ? '+' : '−'} ${inr(m.amount)}
                     </td>
-                    <td style="font-size:0.82rem;font-weight:600;color:#334155;">${m.party || '—'}</td>
-                    <td style="font-size:0.78rem;color:#64748b;">${m.notes || '—'}</td>
+                    <td style="font-size:0.82rem;font-weight:600;color:#334155;">${escapeHtml(m.party || '—')}</td>
+                    <td style="font-size:0.78rem;color:#64748b;">${escapeHtml(m.notes || '—')}</td>
                     <td style="text-align:center;white-space:nowrap;">
-                      <button type="button" class="stk-btn-view-batch" data-view-batch="${m.sku}" title="Inspect FIFO Batches">📦 Batches</button>
-                      <button type="button" class="stk-btn-icon" data-del-${m.type.toLowerCase()}="${m.id}" title="Delete entry" style="color:#e11d48;margin-left:0.25rem;">🗑️</button>
+                      <button type="button" class="stk-btn-view-batch" data-view-batch="${escapeHtml(m.sku)}" title="Inspect FIFO Batches">📦 Batches</button>
+                      <button type="button" class="stk-btn-icon" data-del-${m.type.toLowerCase()}="${escapeHtml(m.id)}" title="Delete entry" style="color:#e11d48;margin-left:0.25rem;">🗑️</button>
                     </td>
                   </tr>
                 `).join('')
@@ -589,17 +655,23 @@ function renderWeeklyTab(period) {
 }
 
 function renderDailyTab(period, data) {
-  const dayIns = period.ins.filter(e => dayKey(e.entryDate) === selectedDailyDate);
-  const dayOuts = period.outs.filter(e => dayKey(e.entryDate) === selectedDailyDate);
+  const selDate = parseEntryDate(selectedDailyDate);
+  const dayPeriod = computePeriod(data, startOfDay(selDate), endOfDay(selDate));
+  const q = itemSearchQuery.toLowerCase().trim();
+  const matchesQ = (e) => !q || (e.name || e.description || '').toLowerCase().includes(q) || (e.sku || '').toLowerCase().includes(q) || (e.supplier || e.usedBy || '').toLowerCase().includes(q);
+  const dayIns = dayPeriod.ins.filter(e => dayKey(e.entryDate) === selectedDailyDate && matchesQ(e));
+  const dayOuts = dayPeriod.outs.filter(e => dayKey(e.entryDate) === selectedDailyDate && matchesQ(e));
   const totalIn = dayIns.reduce((s, e) => s + e.amount, 0);
   const totalOut = dayOuts.reduce((s, e) => s + e.amount, 0);
 
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
-      <div style="display:flex;align-items:center;gap:0.5rem;">
+      <div style="display:flex;align-items:center;gap:0.5rem;flex-wrap:wrap;">
         <label for="stk-daily-date-picker" style="font-size:0.85rem;font-weight:700;color:#334155;">Select Date:</label>
-        <input type="date" id="stk-daily-date-picker" value="${selectedDailyDate}" class="stk-input" style="width:160px;font-family:monospace;" />
+        <input type="date" id="stk-daily-date-picker" value="${escapeHtml(selectedDailyDate)}" class="stk-input" style="width:160px;font-family:monospace;" />
         <button type="button" class="stk-btn-subtle" id="stk-btn-daily-today">Today</button>
+        <button type="button" class="stk-btn-quick-in" id="stk-btn-daily-in" style="padding:0.42rem 0.75rem;font-size:0.8rem;">+ Stock IN (${escapeHtml(selectedDailyDate)})</button>
+        <button type="button" class="stk-btn-quick-out" id="stk-btn-daily-out" style="padding:0.42rem 0.75rem;font-size:0.8rem;">− Stock OUT (${escapeHtml(selectedDailyDate)})</button>
       </div>
 
       <div style="display:flex;gap:0.65rem;">
@@ -628,18 +700,19 @@ function renderDailyTab(period, data) {
             </thead>
             <tbody>
               ${dayIns.length === 0
-                ? `<tr><td colspan="5" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:600;">No purchase entries on this day.</td></tr>`
+                ? `<tr><td colspan="5" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:600;">No purchase entries on ${escapeHtml(selectedDailyDate)}.</td></tr>`
                 : dayIns.map(e => `
                   <tr>
                     <td>
-                      <div style="font-weight:800;color:#0f172a;">${e.name || e.description}</div>
-                      <div style="font-size:0.72rem;font-family:monospace;color:#4f46e5;">${e.sku} ${e.supplier ? '· ' + e.supplier : ''}</div>
+                      <div style="font-weight:800;color:#0f172a;">${escapeHtml(e.name || e.description)}</div>
+                      <div style="font-size:0.75rem;font-family:monospace;color:#4f46e5;">${escapeHtml(e.sku)} ${e.supplier ? '· ' + escapeHtml(e.supplier) : ''}</div>
+                      ${e.notes ? `<div style="font-size:0.75rem;color:#64748b;margin-top:2px;">📝 ${escapeHtml(e.notes)}</div>` : ''}
                     </td>
-                    <td class="num font-mono font-bold" style="color:#047857;">+${fmtQty(e.qty)} ${e.unit || ''}</td>
+                    <td class="num font-mono font-bold" style="color:#047857;">+${fmtQty(e.qty)} ${escapeHtml(e.unit || '')}</td>
                     <td class="num font-mono" style="color:#475569;">₹ ${safeNum(e.rate, 0).toFixed(2)}</td>
                     <td class="num font-mono font-bold" style="color:#047857;">${inr(e.amount)}</td>
                     <td style="text-align:center;">
-                      <button type="button" class="stk-btn-icon" data-del-in="${e.id}" style="color:#be123c;" title="Delete">✕</button>
+                      <button type="button" class="stk-btn-icon" data-del-in="${escapeHtml(e.id)}" style="color:#be123c;" title="Delete">✕</button>
                     </td>
                   </tr>
                 `).join('')
@@ -668,18 +741,19 @@ function renderDailyTab(period, data) {
             </thead>
             <tbody>
               ${dayOuts.length === 0
-                ? `<tr><td colspan="5" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:600;">No usage entries on this day.</td></tr>`
+                ? `<tr><td colspan="5" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:600;">No usage entries on ${escapeHtml(selectedDailyDate)}.</td></tr>`
                 : dayOuts.map(e => `
                   <tr>
                     <td>
-                      <div style="font-weight:800;color:#0f172a;">${e.name || e.description}</div>
-                      <div style="font-size:0.72rem;font-family:monospace;color:#4f46e5;">${e.sku}</div>
+                      <div style="font-weight:800;color:#0f172a;">${escapeHtml(e.name || e.description)}</div>
+                      <div style="font-size:0.75rem;font-family:monospace;color:#4f46e5;">${escapeHtml(e.sku)}</div>
+                      ${e.notes ? `<div style="font-size:0.75rem;color:#64748b;margin-top:2px;">📝 ${escapeHtml(e.notes)}</div>` : ''}
                     </td>
-                    <td style="font-size:0.78rem;font-weight:600;color:#64748b;">${e.usedBy || 'Kitchen Prep'}</td>
-                    <td class="num font-mono font-bold" style="color:#b45309;">−${fmtQty(e.qty)} ${e.unit || ''}</td>
+                    <td style="font-size:0.78rem;font-weight:600;color:#64748b;">${escapeHtml(e.usedBy || 'Kitchen Prep')}</td>
+                    <td class="num font-mono font-bold" style="color:#b45309;">−${fmtQty(e.qty)} ${escapeHtml(e.unit || '')}</td>
                     <td class="num font-mono font-bold" style="color:#b45309;">${inr(e.amount)}</td>
                     <td style="text-align:center;">
-                      <button type="button" class="stk-btn-icon" data-del-out="${e.id}" style="color:#be123c;" title="Delete">✕</button>
+                      <button type="button" class="stk-btn-icon" data-del-out="${escapeHtml(e.id)}" style="color:#be123c;" title="Delete">✕</button>
                     </td>
                   </tr>
                 `).join('')
@@ -694,17 +768,43 @@ function renderDailyTab(period, data) {
 
 function renderItemsTab(data) {
   const q = itemSearchQuery.toLowerCase().trim();
+  const allCats = getAllCategories(data);
+  const archivedCount = data.items.filter(i => i.isAvailable === false).length;
   const items = data.items.filter(i => {
+    if (!showArchivedItems && i.isAvailable === false) return false;
+    if (categoryFilter !== 'all' && i.category !== categoryFilter) return false;
     if (q) {
-      return i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q) || i.category.toLowerCase().includes(q);
+      return (i.name || '').toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q) || (i.category || '').toLowerCase().includes(q) || (i.supplier || '').toLowerCase().includes(q);
     }
     return true;
   });
 
+  const totalCatalogValue = items.reduce((s, i) => s + (safeNum(i.storedQty, 0) * safeNum(i.cost, 0)), 0);
+  const lowOrOutCount = items.filter(i => i.storedQty <= 0 || (i.min > 0 && i.storedQty <= i.min)).length;
+
   return `
-    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:0.75rem;">
-      <span style="font-size:0.85rem;font-weight:700;color:#64748b;">Total ${items.length} Registered Catalog Items</span>
+    <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.65rem;margin-bottom:0.75rem;">
+      <div style="display:flex;align-items:center;gap:0.75rem;flex-wrap:wrap;">
+        <span style="font-size:0.85rem;font-weight:700;color:#334155;">Showing ${items.length} Catalog Items</span>
+        <span class="stk-pill ok" style="font-size:0.75rem;">Valuation: ${inr(totalCatalogValue)}</span>
+        ${lowOrOutCount > 0 ? `<span class="stk-pill low" style="font-size:0.75rem;">⚠️ ${lowOrOutCount} Low/Out</span>` : ''}
+        ${archivedCount > 0 ? `
+          <label style="font-size:0.8rem;font-weight:700;color:#475569;display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
+            <input type="checkbox" id="stk-chk-archived" ${showArchivedItems ? 'checked' : ''} style="cursor:pointer;" />
+            Show Archived (${archivedCount})
+          </label>
+        ` : ''}
+      </div>
       <button type="button" class="stk-btn-in" id="stk-btn-add-item-tab" style="padding:0.45rem 0.95rem;font-size:0.82rem;">+ Add New Item</button>
+    </div>
+
+    <div style="display:flex;gap:0.4rem;flex-wrap:wrap;margin-bottom:0.85rem;">
+      <button type="button" class="stk-cat-pill ${categoryFilter === 'all' ? 'active' : ''}" data-cat="all">All Categories</button>
+      ${allCats.map(c => `
+        <button type="button" class="stk-cat-pill ${categoryFilter === c ? 'active' : ''}" data-cat="${escapeHtml(c)}">
+          <span>${CATEGORY_ICONS[c] || '📦'}</span> <span>${escapeHtml(c)}</span>
+        </button>
+      `).join('')}
     </div>
 
     <div class="stk-table-card">
@@ -721,33 +821,42 @@ function renderItemsTab(data) {
               <th class="num">Stock Value (₹)</th>
               <th class="num">Min Alert</th>
               <th style="text-align:center;">Status</th>
-              <th style="text-align:center;">Edit</th>
+              <th style="text-align:center;">Actions</th>
             </tr>
           </thead>
           <tbody>
-            ${items.map(i => {
-              const val = i.storedQty * i.cost;
-              const isLow = i.min > 0 && i.storedQty <= i.min;
-              const isOut = i.storedQty <= 0;
-              return `
-                <tr>
-                  <td class="font-mono font-bold" style="color:#6366f1;">${i.sku}</td>
-                  <td style="font-weight:700;">${i.name}</td>
-                  <td><span class="stk-pill" style="background:#f1f5f9;color:#334155;">${i.category}</span></td>
-                  <td style="font-family:monospace;font-size:0.75rem;color:#64748b;">${i.unit}</td>
-                  <td class="num font-mono font-bold" style="color:${isOut ? '#be123c' : isLow ? '#b45309' : '#0f172a'};">${fmtQty(i.storedQty)}</td>
-                  <td class="num font-mono">₹ ${i.cost.toFixed(2)}</td>
-                  <td class="num font-mono font-bold">${inr(val)}</td>
-                  <td class="num font-mono" style="color:#64748b;">${fmtQty(i.min)}</td>
-                  <td style="text-align:center;">
-                    <span class="stk-pill ${isOut ? 'out' : isLow ? 'low' : 'ok'}">${isOut ? 'Out of Stock' : isLow ? 'Low Stock' : 'Good'}</span>
-                  </td>
-                  <td style="text-align:center;">
-                    <button type="button" class="stk-btn-icon" data-edit-item="${i.id}">✏️ Edit</button>
-                  </td>
-                </tr>
-              `;
-            }).join('')}
+            ${items.length === 0
+              ? `<tr><td colspan="10" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:700;">No catalog items match your filters.</td></tr>`
+              : items.map(i => {
+                const val = safeNum(i.storedQty, 0) * safeNum(i.cost, 0);
+                const isLow = i.min > 0 && i.storedQty <= i.min;
+                const isOut = i.storedQty <= 0;
+                const isNeg = i.storedQty < 0;
+                const isArchived = i.isAvailable === false;
+                return `
+                  <tr style="${isArchived ? 'opacity:0.65;background:#f8fafc;' : ''}">
+                    <td class="font-mono font-bold" style="color:#6366f1;">${escapeHtml(i.sku)}</td>
+                    <td style="font-weight:700;">
+                      ${escapeHtml(i.name)}
+                      ${isArchived ? '<span class="stk-pill" style="background:#e2e8f0;color:#475569;margin-left:4px;">Archived</span>' : ''}
+                    </td>
+                    <td><span class="stk-pill" style="background:#f1f5f9;color:#334155;">${escapeHtml(i.category)}</span></td>
+                    <td style="font-family:monospace;font-size:0.75rem;color:#64748b;">${escapeHtml(i.unit)}</td>
+                    <td class="num font-mono font-bold" style="color:${isOut ? '#be123c' : isLow ? '#b45309' : '#0f172a'};">${fmtQty(i.storedQty)}</td>
+                    <td class="num font-mono">₹ ${safeNum(i.cost, 0).toFixed(2)}</td>
+                    <td class="num font-mono font-bold">${inr(val)}</td>
+                    <td class="num font-mono" style="color:#64748b;">${fmtQty(i.min)}</td>
+                    <td style="text-align:center;">
+                      <span class="stk-pill ${isNeg ? 'negative' : isOut ? 'out' : isLow ? 'low' : 'ok'}">${isNeg ? 'Negative' : isOut ? 'Out of Stock' : isLow ? 'Low Stock' : 'Good'}</span>
+                    </td>
+                    <td style="text-align:center;white-space:nowrap;">
+                      <button type="button" class="stk-btn-icon" data-edit-item="${escapeHtml(i.id)}" title="Edit item">✏️ Edit</button>
+                      <button type="button" class="stk-btn-icon" data-toggle-avail="${escapeHtml(i.id)}" title="${isArchived ? 'Restore to active stock' : 'Archive / hide item'}" style="margin-left:0.2rem;">${isArchived ? '♻️' : '📦'}</button>
+                      <button type="button" class="stk-btn-icon" data-delete-item="${escapeHtml(i.id)}" title="Delete catalog item" style="color:#e11d48;margin-left:0.2rem;">🗑️</button>
+                    </td>
+                  </tr>
+                `;
+              }).join('')}
           </tbody>
         </table>
       </div>
@@ -755,25 +864,40 @@ function renderItemsTab(data) {
   `;
 }
 
-function renderReportsTab(period, data) {
-  const lowItems = period.rows.filter(r => r.min > 0 && r.closeQty <= r.min);
-  const agingItems = period.rows.filter(r => r.closeQty > 0 && r.oldestLot);
+function renderReportsTab(period, data, nowData) {
+  const live = nowData || computeNow(data);
+  const lowItems = live.rows.filter(r => r.min > 0 && r.closeQty <= r.min);
+  const agingItems = live.rows
+    .filter(r => r.closeQty > 0 && r.oldestLot)
+    .map(r => {
+      const lotDate = r.oldestLot instanceof Date ? r.oldestLot : new Date(r.oldestLot);
+      const isValidDate = !Number.isNaN(lotDate.getTime()) && lotDate.getFullYear() > 1975;
+      const ageDays = isValidDate ? Math.max(0, Math.floor((Date.now() - lotDate.getTime()) / 86400000)) : null;
+      return { ...r, lotDate, isValidDate, ageDays };
+    })
+    .sort((a, b) => (b.ageDays ?? -1) - (a.ageDays ?? -1));
+  const auditAnomalies = live.rows.filter(r => r.hasDiscrepancy || r.missingRate || r.closeDeficitQty > 0);
+  const allCats = getAllCategories(data, period);
+  const recentLogs = (data.logs || []).slice(0, 40);
 
   return `
     <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(360px, 1fr));gap:1rem;">
-      <!-- Low Stock Reorder Alerts -->
+      <!-- Live Reorder Alerts -->
       <div class="stk-table-card" style="padding:1rem;">
         <h3 style="margin:0 0 0.5rem;font-size:0.95rem;color:#b45309;display:flex;align-items:center;gap:0.4rem;">
-          <span>🚨</span> Reorder Alerts (${lowItems.length})
+          <span>🚨</span> Live Reorder Alerts (${lowItems.length})
         </h3>
-        <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Items that have reached or fallen below minimum stock thresholds.</p>
+        <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Live items today that have reached or fallen below minimum stock thresholds.</p>
         <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:300px;overflow-y:auto;">
           ${lowItems.length === 0
             ? `<div style="color:#047857;font-size:0.8rem;padding:1rem;text-align:center;background:#ecfdf5;border-radius:10px;">✅ All items are currently above minimum threshold!</div>`
             : lowItems.map(r => `
-              <div style="display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0.75rem;background:#fffbeb;border-radius:8px;font-size:0.82rem;">
-                <span style="font-weight:700;">${r.name}</span>
-                <span style="font-family:monospace;font-weight:800;color:#b45309;">${fmtQty(r.closeQty)} ${r.unit} (Min: ${r.min})</span>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.5rem 0.75rem;background:#fffbeb;border-radius:8px;font-size:0.82rem;">
+                <span style="font-weight:700;">${escapeHtml(r.name)}</span>
+                <div style="display:flex;align-items:center;gap:0.5rem;">
+                  <span style="font-family:monospace;font-weight:800;color:#b45309;">${fmtQty(r.closeQty)} ${escapeHtml(r.unit)} (Min: ${r.min})</span>
+                  <button type="button" class="stk-btn-quick-in" data-quick-in="${escapeHtml(r.sku)}" title="Restock item">+IN</button>
+                </div>
               </div>
             `).join('')
           }
@@ -785,28 +909,232 @@ function renderReportsTab(period, data) {
         <h3 style="margin:0 0 0.5rem;font-size:0.95rem;color:#4338ca;display:flex;align-items:center;gap:0.4rem;">
           <span>🏷️</span> Category-Wise Spend &amp; Usage
         </h3>
-        <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Purchases (IN) and consumption (OUT) across stock groups for ${currentWeek.rangeLabel}.</p>
-        <div style="display:flex;flex-direction:column;gap:0.5rem;">
-          ${CATEGORIES.map(cat => {
+        <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Purchases (IN) and consumption (OUT) across all stock groups for ${escapeHtml(currentWeek.rangeLabel)}.</p>
+        <div style="display:flex;flex-direction:column;gap:0.5rem;max-height:300px;overflow-y:auto;">
+          ${allCats.map(cat => {
             const c = period.byCategory[cat] || { inValue: 0, outValue: 0, closeValue: 0 };
             return `
-              <div style="display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0.75rem;border-bottom:1px solid #f1f5f9;font-size:0.82rem;">
-                <span style="font-weight:700;color:#0f172a;">${CATEGORY_ICONS[cat] || ''} ${cat}</span>
-                <div style="display:flex;gap:0.5rem;font-family:ui-monospace,monospace;align-items:center;">
-                  <span class="stk-pill ok" style="font-size:0.72rem;padding:0.18rem 0.5rem;">IN: + ${inr(c.inValue)}</span>
-                  <span class="stk-pill low" style="font-size:0.72rem;padding:0.18rem 0.5rem;">OUT: − ${inr(c.outValue)}</span>
-                  <span class="stk-pill" style="background:#e0e7ff;color:#3730a3;font-size:0.72rem;padding:0.18rem 0.5rem;border:1px solid #c7d2fe;">Close: ${inr(c.closeValue)}</span>
+              <div style="display:flex;align-items:center;justify-content:space-between;padding:0.5rem 0.75rem;border-bottom:1px solid #f1f5f9;font-size:0.82rem;gap:0.5rem;flex-wrap:wrap;">
+                <span style="font-weight:700;color:#0f172a;">${CATEGORY_ICONS[cat] || '📦'} ${escapeHtml(cat)}</span>
+                <div style="display:flex;gap:0.4rem;font-family:ui-monospace,monospace;align-items:center;flex-wrap:wrap;">
+                  <span class="stk-pill ok" style="font-size:0.75rem;padding:0.18rem 0.5rem;">IN: + ${inr(c.inValue)}</span>
+                  <span class="stk-pill low" style="font-size:0.75rem;padding:0.18rem 0.5rem;">OUT: − ${inr(c.outValue)}</span>
+                  <span class="stk-pill" style="background:#e0e7ff;color:#3730a3;font-size:0.75rem;padding:0.18rem 0.5rem;border:1px solid #c7d2fe;">Close: ${inr(c.closeValue)}</span>
                 </div>
               </div>
             `;
           }).join('')}
         </div>
       </div>
+
+      <!-- Stock Aging Report -->
+      <div class="stk-table-card" style="padding:1rem;">
+        <h3 style="margin:0 0 0.5rem;font-size:0.95rem;color:#0f766e;display:flex;align-items:center;gap:0.4rem;">
+          <span>⏳</span> FIFO Stock Aging Report (${agingItems.length})
+        </h3>
+        <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Oldest remaining unconsumed FIFO purchase batch per item.</p>
+        <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:300px;overflow-y:auto;">
+          ${agingItems.length === 0
+            ? `<div style="color:#64748b;font-size:0.8rem;padding:1rem;text-align:center;background:#f8fafc;border-radius:10px;">No aged stock batches on hand.</div>`
+            : agingItems.slice(0, 30).map(r => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.5rem 0.75rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;font-size:0.8rem;">
+                <div>
+                  <div style="font-weight:700;color:#0f172a;">${escapeHtml(r.name)}</div>
+                  <div style="font-size:0.75rem;color:#64748b;">Oldest batch: ${r.isValidDate ? escapeHtml(r.lotDate.toLocaleDateString('en-GB')) : 'Opening Base'}</div>
+                </div>
+                <div style="display:flex;align-items:center;gap:0.5rem;">
+                  <span class="stk-pill ${r.ageDays !== null && r.ageDays >= 14 ? 'low' : 'ok'}" style="font-size:0.75rem;">
+                    ${r.ageDays !== null ? `${r.ageDays}d old` : 'Base'} · ${inr(r.closeValue)}
+                  </span>
+                  <button type="button" class="stk-btn-view-batch" data-view-batch="${escapeHtml(r.sku)}">📦 Batches</button>
+                </div>
+              </div>
+            `).join('')
+          }
+        </div>
+      </div>
+
+      <!-- Ledger Discrepancy & Missing Rate Audit -->
+      <div class="stk-table-card" style="padding:1rem;">
+        <h3 style="margin:0 0 0.5rem;font-size:0.95rem;color:#be123c;display:flex;align-items:center;gap:0.4rem;">
+          <span>🛡️</span> Discrepancy &amp; Missing Rate Audit (${auditAnomalies.length})
+        </h3>
+        <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Items with ₹0 purchase rate, ledger variance, or negative stock deficit.</p>
+        <div style="display:flex;flex-direction:column;gap:0.4rem;max-height:300px;overflow-y:auto;">
+          ${auditAnomalies.length === 0
+            ? `<div style="color:#047857;font-size:0.8rem;padding:1rem;text-align:center;background:#ecfdf5;border-radius:10px;">✅ No ledger discrepancies or missing rates detected!</div>`
+            : auditAnomalies.map(r => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding:0.5rem 0.75rem;background:#fff1f2;border:1px solid #fecdd3;border-radius:8px;font-size:0.8rem;">
+                <div>
+                  <div style="font-weight:700;color:#0f172a;">${escapeHtml(r.name)} (${escapeHtml(r.sku)})</div>
+                  <div style="font-size:0.75rem;color:#9f1239;">
+                    ${r.missingRate ? '₹0 Cost Rate' : ''}
+                    ${r.hasDiscrepancy ? ` · Ledger Variance: ${fmtQty(r.ledgerVariance)} ${escapeHtml(r.unit)}` : ''}
+                    ${r.closeDeficitQty > 0 ? ` · Deficit: −${fmtQty(r.closeDeficitQty)} ${escapeHtml(r.unit)}` : ''}
+                  </div>
+                </div>
+                <div style="display:flex;gap:0.35rem;">
+                  <button type="button" class="stk-btn-icon" data-edit-item="${escapeHtml(r.id)}" title="Edit item & fix rate">✏️ Fix</button>
+                  <button type="button" class="stk-btn-view-batch" data-view-batch="${escapeHtml(r.sku)}">📦</button>
+                </div>
+              </div>
+            `).join('')
+          }
+        </div>
+      </div>
+    </div>
+
+    <!-- Activity & Audit Log Feed (stock_logs) -->
+    <div class="stk-table-card" style="padding:1rem;margin-top:1rem;">
+      <h3 style="margin:0 0 0.5rem;font-size:0.95rem;color:#0f172a;display:flex;align-items:center;gap:0.4rem;">
+        <span>🧾</span> System Stock Activity &amp; Audit Log (${recentLogs.length})
+      </h3>
+      <p style="font-size:0.75rem;color:#64748b;margin:0 0 0.85rem;">Audit trail of POS order deductions, stock overrides, catalog updates, and manual reversals.</p>
+      <div class="stk-table-scroll" style="max-height:280px;">
+        <table class="stk-table">
+          <thead>
+            <tr style="background:#f8fafc;">
+              <th style="min-width:130px;">Date &amp; Time</th>
+              <th style="min-width:150px;">Action</th>
+              <th>Details</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${recentLogs.length === 0
+              ? `<tr><td colspan="3" style="text-align:center;padding:1.75rem;color:#94a3b8;font-weight:600;">No audit logs recorded yet.</td></tr>`
+              : recentLogs.map(log => `
+                <tr>
+                  <td style="font-family:monospace;font-size:0.78rem;color:#475569;">${escapeHtml(log.date || '—')}</td>
+                  <td><span class="stk-pill" style="background:#f1f5f9;color:#1e293b;">${escapeHtml(log.type || log.itemName || 'LOG')}</span></td>
+                  <td style="font-size:0.8rem;color:#334155;">${escapeHtml(log.notes || '—')}</td>
+                </tr>
+              `).join('')
+            }
+          </tbody>
+        </table>
+      </div>
     </div>
   `;
 }
 
 // ───────────── Event Handlers ─────────────
+function bindTabEvents(scopeEl) {
+  const scope = scopeEl || document.getElementById('panel-stock');
+  if (!scope) return;
+
+  // Category filter pills
+  scope.querySelectorAll('[data-cat]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      categoryFilter = btn.dataset.cat;
+      renderActiveTabOnly();
+    });
+  });
+
+  // Movement filter checkbox
+  scope.querySelector('#stk-chk-movement')?.addEventListener('change', (e) => {
+    movementOnlyFilter = e.target.checked;
+    renderActiveTabOnly();
+  });
+
+  // Archived items checkbox
+  scope.querySelector('#stk-chk-archived')?.addEventListener('change', (e) => {
+    showArchivedItems = e.target.checked;
+    renderActiveTabOnly();
+  });
+
+  // Daily date picker & quick actions
+  const dp = scope.querySelector('#stk-daily-date-picker');
+  dp?.addEventListener('change', (e) => {
+    if (e.target.value) {
+      selectedDailyDate = e.target.value;
+      renderActiveTabOnly();
+    }
+  });
+  scope.querySelector('#stk-btn-daily-today')?.addEventListener('click', () => {
+    selectedDailyDate = todayKey();
+    renderActiveTabOnly();
+  });
+  scope.querySelector('#stk-btn-daily-in')?.addEventListener('click', () => openEntryModal('IN', null, selectedDailyDate));
+  scope.querySelector('#stk-btn-daily-out')?.addEventListener('click', () => openEntryModal('OUT', null, selectedDailyDate));
+
+  // Add item button inside Items tab
+  scope.querySelector('#stk-btn-add-item-tab')?.addEventListener('click', () => openItemModal());
+
+  // Quick IN / OUT buttons on table rows & alerts
+  scope.querySelectorAll('[data-quick-in]').forEach(b => {
+    b.addEventListener('click', () => openEntryModal('IN', b.dataset.quickIn));
+  });
+  scope.querySelectorAll('[data-quick-out]').forEach(b => {
+    b.addEventListener('click', () => openEntryModal('OUT', b.dataset.quickOut));
+  });
+
+  // Edit, toggle availability & delete item
+  scope.querySelectorAll('[data-edit-item]').forEach(b => {
+    b.addEventListener('click', () => openItemModal(b.dataset.editItem));
+  });
+  scope.querySelectorAll('[data-toggle-avail]').forEach(b => {
+    b.addEventListener('click', async () => {
+      try {
+        await stockStore.toggleItemAvailability(b.dataset.toggleAvail);
+      } catch (err) {
+        alert('Failed to update item availability: ' + (err?.message || err));
+      }
+    });
+  });
+  scope.querySelectorAll('[data-delete-item]').forEach(b => {
+    b.addEventListener('click', async () => {
+      const itm = stockStore.getData().items.find(x => x.id === b.dataset.deleteItem);
+      const label = itm ? `${itm.name} (${itm.sku})` : 'this catalog item';
+      if (!confirm(`Delete ${label} from catalog? Past movement records are preserved, or you can Archive instead.`)) return;
+      try {
+        await stockStore.deleteItem(b.dataset.deleteItem);
+      } catch (err) {
+        alert('Failed to delete item: ' + (err?.message || err));
+      }
+    });
+  });
+
+  // Delete entries (daily & weekly)
+  scope.querySelectorAll('[data-del-in]').forEach(b => {
+    b.addEventListener('click', async () => {
+      if (confirm('Delete this Stock IN entry?')) {
+        try {
+          await stockStore.deleteEntry('IN', b.dataset.delIn);
+        } catch (err) {
+          alert('Failed to delete entry: ' + (err?.message || err));
+        }
+      }
+    });
+  });
+  scope.querySelectorAll('[data-del-out]').forEach(b => {
+    b.addEventListener('click', async () => {
+      if (confirm('Delete this Stock OUT entry?')) {
+        try {
+          await stockStore.deleteEntry('OUT', b.dataset.delOut);
+        } catch (err) {
+          alert('Failed to delete entry: ' + (err?.message || err));
+        }
+      }
+    });
+  });
+
+  // Inspect active FIFO batches
+  scope.querySelectorAll('[data-view-batch]').forEach(b => {
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      openItemBatchModal(b.dataset.viewBatch);
+    });
+  });
+
+  // Weekly movement filter pills
+  scope.querySelectorAll('[data-mv-filter]').forEach(b => {
+    b.addEventListener('click', () => {
+      weeklyMovementFilter = b.dataset.mvFilter;
+      renderActiveTabOnly();
+    });
+  });
+}
+
 function bindEvents() {
   const panel = document.getElementById('panel-stock');
   if (!panel) return;
@@ -838,20 +1166,11 @@ function bindEvents() {
     if (menu) menu.style.display = moreMenuOpen ? 'flex' : 'none';
   });
 
-  document.addEventListener('click', () => {
-    if (moreMenuOpen) {
-      moreMenuOpen = false;
-      const menu = document.getElementById('stk-more-menu');
-      if (menu) menu.style.display = 'none';
-    }
-  }, { once: true });
-
   // Dropdown items
-  panel.querySelector('#stk-act-add-item')?.addEventListener('click', () => openItemModal());
-  panel.querySelector('#stk-btn-add-item-tab')?.addEventListener('click', () => openItemModal());
-  panel.querySelector('#stk-act-resync')?.addEventListener('click', () => stockStore.syncDB());
-  panel.querySelector('#stk-act-export-excel')?.addEventListener('click', () => exportExcel());
-  panel.querySelector('#stk-act-export-pdf')?.addEventListener('click', () => window.print());
+  panel.querySelector('#stk-act-add-item')?.addEventListener('click', () => { moreMenuOpen = false; openItemModal(); });
+  panel.querySelector('#stk-act-resync')?.addEventListener('click', () => { moreMenuOpen = false; stockStore.syncDB(); });
+  panel.querySelector('#stk-act-export-excel')?.addEventListener('click', () => { moreMenuOpen = false; exportExcel(); });
+  panel.querySelector('#stk-act-export-pdf')?.addEventListener('click', () => { moreMenuOpen = false; exportPDF(); });
 
   // Tabs
   panel.querySelectorAll('.stk-tab-btn').forEach(btn => {
@@ -870,101 +1189,33 @@ function bindEvents() {
     });
   });
 
-  // Daily date picker
-  const dp = panel.querySelector('#stk-daily-date-picker');
-  dp?.addEventListener('change', (e) => {
-    selectedDailyDate = e.target.value;
-    render();
-  });
-  panel.querySelector('#stk-btn-daily-today')?.addEventListener('click', () => {
-    selectedDailyDate = todayKey();
-    render();
-  });
-
-  // Search input
+  // Search input — update tab container only so cursor/selection never jumps
   const searchInput = panel.querySelector('#stk-search-input');
   searchInput?.addEventListener('input', (e) => {
     itemSearchQuery = e.target.value;
-    render();
-    // Re-focus search input
-    document.getElementById('stk-search-input')?.focus();
+    renderActiveTabOnly();
   });
 
-  // Category filter pills
-  panel.querySelectorAll('[data-cat]').forEach(btn => {
-    btn.addEventListener('click', () => {
-      categoryFilter = btn.dataset.cat;
-      render();
-    });
-  });
-
-  // Movement filter checkbox
-  panel.querySelector('#stk-chk-movement')?.addEventListener('change', (e) => {
-    movementOnlyFilter = e.target.checked;
-    render();
-  });
-
-  // Quick IN / OUT buttons on table rows
-  panel.querySelectorAll('[data-quick-in]').forEach(b => {
-    b.addEventListener('click', () => openEntryModal('IN', b.dataset.quickIn));
-  });
-  panel.querySelectorAll('[data-quick-out]').forEach(b => {
-    b.addEventListener('click', () => openEntryModal('OUT', b.dataset.quickOut));
-  });
-
-  // Edit item
-  panel.querySelectorAll('[data-edit-item]').forEach(b => {
-    b.addEventListener('click', () => openItemModal(b.dataset.editItem));
-  });
-
-  // Delete entries (daily & weekly)
-  panel.querySelectorAll('[data-del-in]').forEach(b => {
-    b.addEventListener('click', async () => {
-      if (confirm('Delete this Stock IN entry?')) {
-        await stockStore.deleteEntry('IN', b.dataset.delIn);
-      }
-    });
-  });
-  panel.querySelectorAll('[data-del-out]').forEach(b => {
-    b.addEventListener('click', async () => {
-      if (confirm('Delete this Stock OUT entry?')) {
-        await stockStore.deleteEntry('OUT', b.dataset.delOut);
-      }
-    });
-  });
-
-  // Inspect active FIFO batches
-  panel.querySelectorAll('[data-view-batch]').forEach(b => {
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      openItemBatchModal(b.dataset.viewBatch);
-    });
-  });
-
-  // Weekly movement filter pills
-  panel.querySelectorAll('[data-mv-filter]').forEach(b => {
-    b.addEventListener('click', () => {
-      weeklyMovementFilter = b.dataset.mvFilter;
-      render();
-    });
-  });
+  bindTabEvents(panel.querySelector('#stk-tab-container'));
 }
 
 // ───────────── Entry Modal (IN / OUT) ─────────────
-function openEntryModal(mode = 'IN', presetSku = null) {
+function openEntryModal(mode = 'IN', presetSku = null, presetDate = null) {
   const root = document.getElementById('stk-modal-root');
   if (!root) return;
 
   const data = stockStore.getData();
-  const sortedItems = [...data.items].sort((a, b) => a.name.localeCompare(b.name));
+  const activePool = data.items.filter(i => i.isAvailable !== false || i.sku === presetSku);
+  const sortedItems = [...(activePool.length > 0 ? activePool : data.items)].sort((a, b) => a.name.localeCompare(b.name));
   const defaultSku = presetSku || (sortedItems[0] ? sortedItems[0].sku : '');
   const selectedItem = sortedItems.find(i => i.sku === defaultSku) || sortedItems[0];
+  const initialDate = presetDate || todayKey();
 
   root.innerHTML = `
     <div class="stk-modal-backdrop" id="stk-entry-modal">
       <div class="stk-modal-card">
-        <div class="stk-modal-head ${mode.toLowerCase()}">
-          <h3 class="stk-modal-title">
+        <div class="stk-modal-head ${mode.toLowerCase()}" id="stk-entry-modal-head">
+          <h3 class="stk-modal-title" id="stk-entry-modal-title">
             ${mode === 'IN' ? '📥 Record Stock IN (Purchase)' : '📤 Record Stock OUT (Kitchen Usage)'}
           </h3>
           <button type="button" class="stk-modal-close" id="stk-modal-close-btn">&times;</button>
@@ -982,13 +1233,15 @@ function openEntryModal(mode = 'IN', presetSku = null) {
               </button>
             </div>
 
+            <div id="stk-entry-error" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:0.55rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;"></div>
+
             <!-- Item Selector -->
             <div>
               <label class="stk-label">Select Item *</label>
               <select id="stk-form-item" class="stk-select" required>
                 ${sortedItems.map(i => `
-                  <option value="${i.sku}" ${i.sku === defaultSku ? 'selected' : ''}>
-                    ${i.name} (${i.sku}) · Bal: ${fmtQty(i.storedQty)} ${i.unit}
+                  <option value="${escapeHtml(i.sku)}" ${i.sku === defaultSku ? 'selected' : ''}>
+                    ${escapeHtml(i.name)} (${escapeHtml(i.sku)}) · Bal: ${fmtQty(i.storedQty)} ${escapeHtml(i.unit)}
                   </option>
                 `).join('')}
               </select>
@@ -998,10 +1251,10 @@ function openEntryModal(mode = 'IN', presetSku = null) {
             <div class="stk-form-row">
               <div>
                 <label class="stk-label">Date *</label>
-                <input type="date" id="stk-form-date" class="stk-input" value="${todayKey()}" required />
+                <input type="date" id="stk-form-date" class="stk-input" value="${escapeHtml(initialDate)}" required />
               </div>
               <div>
-                <label class="stk-label">Quantity (<span id="stk-form-unit">${selectedItem?.unit || 'pcs'}</span>) *</label>
+                <label class="stk-label">Quantity (<span id="stk-form-unit">${escapeHtml(selectedItem?.unit || 'pcs')}</span>) *</label>
                 <input type="number" step="any" min="0.001" id="stk-form-qty" class="stk-input" placeholder="e.g. 10" required />
               </div>
             </div>
@@ -1011,19 +1264,19 @@ function openEntryModal(mode = 'IN', presetSku = null) {
               <div class="stk-form-row">
                 <div>
                   <label class="stk-label">Purchase Rate (₹ / unit) *</label>
-                  <input type="number" step="any" min="0.01" id="stk-form-cost" class="stk-input" value="${selectedItem?.cost || ''}" placeholder="0.00 (Required)" required />
-                  <span style="font-size:0.72rem;color:#059669;display:block;margin-top:2px;">💡 Required: FIFO uses this price to value inventory &amp; usage</span>
+                  <input type="number" step="any" min="0.01" id="stk-form-cost" class="stk-input" value="${selectedItem?.cost > 0 ? selectedItem.cost : ''}" placeholder="0.00 (Required)" ${mode === 'IN' ? 'required' : 'disabled'} />
+                  <span style="font-size:0.75rem;color:#059669;display:block;margin-top:2px;">💡 Required: FIFO uses this price to value inventory &amp; usage</span>
                 </div>
                 <div>
                   <label class="stk-label">Total Cost (₹)</label>
-                  <input type="number" step="any" min="0.01" id="stk-form-total" class="stk-input" placeholder="0.00" />
-                  <span style="font-size:0.72rem;color:#64748b;display:block;margin-top:2px;">Rate × Qty (Auto-calculated)</span>
+                  <input type="number" step="any" min="0.01" id="stk-form-total" class="stk-input" placeholder="0.00" ${mode !== 'IN' ? 'disabled' : ''} />
+                  <span style="font-size:0.75rem;color:#64748b;display:block;margin-top:2px;">Rate × Qty (Auto-calculated)</span>
                 </div>
               </div>
 
               <div>
                 <label class="stk-label">Supplier / Vendor</label>
-                <input type="text" id="stk-form-supplier" class="stk-input" placeholder="e.g. Royal Traders" value="${selectedItem?.supplier || ''}" />
+                <input type="text" id="stk-form-supplier" class="stk-input" placeholder="e.g. Royal Traders" value="${escapeHtml(selectedItem?.supplier || '')}" />
               </div>
 
               <label style="display:flex;align-items:center;gap:0.4rem;font-size:0.78rem;font-weight:600;color:#334155;cursor:pointer;">
@@ -1071,22 +1324,54 @@ function openEntryModal(mode = 'IN', presetSku = null) {
 
   // Bind modal interactive events
   let curMode = mode;
-  const modal = document.getElementById('stk-entry-modal');
+  let isSubmitting = false;
   const itemSelect = document.getElementById('stk-form-item');
   const qtyInput = document.getElementById('stk-form-qty');
   const costInput = document.getElementById('stk-form-cost');
   const totalInput = document.getElementById('stk-form-total');
+  const supplierInput = document.getElementById('stk-form-supplier');
   const unitSpan = document.getElementById('stk-form-unit');
   const inFields = document.getElementById('stk-in-fields');
   const outFields = document.getElementById('stk-out-fields');
   const submitBtn = document.getElementById('stk-modal-submit');
   const previewText = document.getElementById('stk-out-preview-text');
+  const modalHead = document.getElementById('stk-entry-modal-head');
+  const modalTitle = document.getElementById('stk-entry-modal-title');
+  const switchInBtn = document.getElementById('stk-switch-in');
+  const switchOutBtn = document.getElementById('stk-switch-out');
+  const errBox = document.getElementById('stk-entry-error');
+
+  const showEntryError = (msg) => {
+    if (!errBox) return alert(msg);
+    errBox.textContent = msg;
+    errBox.style.display = 'block';
+  };
 
   const updateModalState = (newMode) => {
     curMode = newMode;
     inFields.style.display = curMode === 'IN' ? 'flex' : 'none';
     outFields.style.display = curMode === 'OUT' ? 'flex' : 'none';
-    submitBtn.style.background = curMode === 'IN' ? '#059669' : '#d97706';
+    if (costInput) {
+      costInput.required = (curMode === 'IN');
+      costInput.disabled = (curMode !== 'IN');
+    }
+    if (totalInput) {
+      totalInput.disabled = (curMode !== 'IN');
+    }
+    if (modalHead) modalHead.className = `stk-modal-head ${curMode.toLowerCase()}`;
+    if (modalTitle) {
+      modalTitle.textContent = curMode === 'IN' ? '📥 Record Stock IN (Purchase)' : '📤 Record Stock OUT (Kitchen Usage)';
+    }
+    if (switchInBtn) {
+      switchInBtn.style.background = curMode === 'IN' ? '#059669' : 'transparent';
+      switchInBtn.style.color = curMode === 'IN' ? '#fff' : '#475569';
+    }
+    if (switchOutBtn) {
+      switchOutBtn.style.background = curMode === 'OUT' ? '#d97706' : 'transparent';
+      switchOutBtn.style.color = curMode === 'OUT' ? '#fff' : '#475569';
+    }
+    if (submitBtn) submitBtn.style.background = curMode === 'IN' ? '#059669' : '#d97706';
+    if (errBox) errBox.style.display = 'none';
     updatePreview();
   };
 
@@ -1108,12 +1393,12 @@ function openEntryModal(mode = 'IN', presetSku = null) {
         const lotsHtml = pv.lotsUsed && pv.lotsUsed.length > 0
           ? `<div style="margin-top:6px;padding:6px 10px;background:#fef3c7;border:1px solid #fde68a;border-radius:8px;font-size:0.76rem;color:#92400e;">
                <strong style="display:block;margin-bottom:3px;">📦 FIFO Batches Consumed (Oldest First):</strong>
-               ${pv.lotsUsed.map((l, i) => `• Batch #${i + 1} (${l.dateStr}): <strong>${fmtQty(l.qty)} ${itm.unit}</strong> @ ₹${l.cost.toFixed(2)} = ₹${l.amount.toFixed(2)}`).join('<br/>')}
+               ${pv.lotsUsed.map((l, i) => `• Batch #${i + 1} (${escapeHtml(l.dateStr)}): <strong>${fmtQty(l.qty)} ${escapeHtml(itm.unit)}</strong> @ ₹${l.cost.toFixed(2)} = ₹${l.amount.toFixed(2)}`).join('<br/>')}
              </div>`
           : '';
         previewText.innerHTML = `
-          Deducting <strong>${fmtQty(q)} ${itm.unit}</strong>: Total FIFO cost will be <strong>${inr(pv.cost)}</strong> (Avg ₹${pv.effectiveRate.toFixed(2)}/${itm.unit}).<br/>
-          New Stock Balance will be <strong style="color:${rem < 0 ? '#be123c' : '#047857'};">${fmtQty(rem)} ${itm.unit}</strong>.
+          Deducting <strong>${fmtQty(q)} ${escapeHtml(itm.unit)}</strong>: Total FIFO cost will be <strong>${inr(pv.cost)}</strong> (Avg ₹${pv.effectiveRate.toFixed(2)}/${escapeHtml(itm.unit)}).<br/>
+          New Stock Balance will be <strong style="color:${rem < 0 ? '#be123c' : '#047857'};">${fmtQty(rem)} ${escapeHtml(itm.unit)}</strong>.
           ${lotsHtml}
           ${rem < 0 ? '<span style="color:#be123c;display:block;margin-top:3px;font-weight:700;">⚠️ Insufficient balance! Negative stock will be logged.</span>' : ''}
         `;
@@ -1125,50 +1410,78 @@ function openEntryModal(mode = 'IN', presetSku = null) {
 
   itemSelect.addEventListener('change', () => {
     const itm = data.items.find(i => i.sku === itemSelect.value);
-    if (itm && costInput) costInput.value = itm.cost || '';
+    if (itm) {
+      if (costInput) costInput.value = itm.cost > 0 ? itm.cost : '';
+      if (supplierInput) supplierInput.value = itm.supplier || '';
+      if (totalInput) totalInput.value = '';
+    }
     updatePreview();
   });
   qtyInput.addEventListener('input', updatePreview);
   costInput?.addEventListener('input', () => {
     const q = safeNum(qtyInput.value, 0);
     const c = safeNum(costInput.value, 0);
-    if (q > 0) totalInput.value = (q * c).toFixed(2);
+    if (q > 0 && c > 0) totalInput.value = (q * c).toFixed(2);
+    else if (totalInput) totalInput.value = '';
   });
   totalInput?.addEventListener('input', () => {
     const q = safeNum(qtyInput.value, 0);
     const tot = safeNum(totalInput.value, 0);
-    if (q > 0) costInput.value = (tot / q).toFixed(2);
+    if (q > 0 && tot > 0) costInput.value = (tot / q).toFixed(2);
   });
 
-  document.getElementById('stk-switch-in')?.addEventListener('click', () => updateModalState('IN'));
-  document.getElementById('stk-switch-out')?.addEventListener('click', () => updateModalState('OUT'));
+  switchInBtn?.addEventListener('click', () => updateModalState('IN'));
+  switchOutBtn?.addEventListener('click', () => updateModalState('OUT'));
 
   const closeModal = () => { root.innerHTML = ''; };
   document.getElementById('stk-modal-close-btn')?.addEventListener('click', closeModal);
   document.getElementById('stk-modal-cancel')?.addEventListener('click', closeModal);
 
+  // Initialize exact input constraints
+  updateModalState(mode);
+
   // Form submit
   document.getElementById('stk-entry-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    if (errBox) errBox.style.display = 'none';
+
     const sku = itemSelect.value;
     const date = document.getElementById('stk-form-date').value;
     const qty = safeNum(qtyInput.value);
     const notes = document.getElementById('stk-form-notes')?.value;
 
-    if (qty <= 0) return alert('Please enter a valid quantity.');
+    if (qty <= 0) return showEntryError('Please enter a valid quantity greater than 0.');
 
-    if (curMode === 'IN') {
-      const costPrice = safeNum(costInput.value);
-      if (costPrice <= 0) return alert('Purchase Rate / Price (₹) per unit is required for Stock IN.');
-      const supplier = document.getElementById('stk-form-supplier')?.value;
-      const updateMasterCost = document.getElementById('stk-form-update-master')?.checked;
-      await stockStore.recordIn({ sku, date, qty, costPrice, supplier, notes, updateMasterCost });
-    } else {
-      const reason = document.getElementById('stk-form-reason')?.value;
-      await stockStore.recordOut({ sku, date, qty, reason, notes, allowNegative: true });
+    try {
+      isSubmitting = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving...';
+      }
+
+      if (curMode === 'IN') {
+        const costPrice = safeNum(costInput.value);
+        if (costPrice <= 0) {
+          throw new Error('Purchase Rate / Price (₹) per unit is required for Stock IN.');
+        }
+        const supplier = supplierInput?.value;
+        const updateMasterCost = document.getElementById('stk-form-update-master')?.checked;
+        await stockStore.recordIn({ sku, date, qty, costPrice, supplier, notes, updateMasterCost });
+      } else {
+        const reason = document.getElementById('stk-form-reason')?.value;
+        await stockStore.recordOut({ sku, date, qty, reason, notes, allowNegative: true });
+      }
+      closeModal();
+    } catch (err) {
+      showEntryError(err?.message || 'Failed to save stock entry.');
+    } finally {
+      isSubmitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Entry';
+      }
     }
-
-    closeModal();
   });
 }
 
@@ -1188,7 +1501,7 @@ function openItemBatchModal(sku) {
           <div>
             <h3 class="stk-modal-title" style="color:#fff;">📦 FIFO Inventory Batches &amp; Movement Log</h3>
             <div style="font-size:0.8rem;color:#94a3b8;margin-top:2px;">
-              ${info.name} (${info.sku}) · Category: ${itm?.category || 'General'}
+              ${escapeHtml(info.name)} (${escapeHtml(info.sku)}) · Category: ${escapeHtml(itm?.category || 'General')}
             </div>
           </div>
           <button type="button" class="stk-modal-close" id="stk-batch-modal-close" style="color:#fff;">&times;</button>
@@ -1198,19 +1511,19 @@ function openItemBatchModal(sku) {
           <!-- Summary Strip -->
           <div style="display:grid;grid-template-columns:repeat(auto-fit, minmax(160px, 1fr));gap:0.75rem;">
             <div style="background:#f8fafc;padding:0.75rem;border-radius:12px;border:1px solid #e2e8f0;">
-              <div style="font-size:0.72rem;color:#64748b;font-weight:700;text-transform:uppercase;">Current Stock</div>
-              <div style="font-size:1.2rem;font-weight:900;color:#0f172a;font-family:monospace;">${fmtQty(info.totalQty)} ${info.unit}</div>
+              <div style="font-size:0.75rem;color:#64748b;font-weight:700;text-transform:uppercase;">Current Stock</div>
+              <div style="font-size:1.2rem;font-weight:900;color:#0f172a;font-family:monospace;">${fmtQty(info.totalQty)} ${escapeHtml(info.unit)}</div>
             </div>
             <div style="background:#f8fafc;padding:0.75rem;border-radius:12px;border:1px solid #e2e8f0;">
-              <div style="font-size:0.72rem;color:#64748b;font-weight:700;text-transform:uppercase;">Total Inventory Value</div>
+              <div style="font-size:0.75rem;color:#64748b;font-weight:700;text-transform:uppercase;">Total Inventory Value</div>
               <div style="font-size:1.2rem;font-weight:900;color:#047857;font-family:monospace;">${inr(info.totalValue)}</div>
             </div>
             <div style="background:#f8fafc;padding:0.75rem;border-radius:12px;border:1px solid #e2e8f0;">
-              <div style="font-size:0.72rem;color:#64748b;font-weight:700;text-transform:uppercase;">FIFO Avg Valuation</div>
-              <div style="font-size:1.2rem;font-weight:900;color:#3b82f6;font-family:monospace;">₹ ${info.avgRate.toFixed(2)} / ${info.unit}</div>
+              <div style="font-size:0.75rem;color:#64748b;font-weight:700;text-transform:uppercase;">FIFO Avg Valuation</div>
+              <div style="font-size:1.2rem;font-weight:900;color:#3b82f6;font-family:monospace;">₹ ${info.avgRate.toFixed(2)} / ${escapeHtml(info.unit)}</div>
             </div>
             <div style="background:#f8fafc;padding:0.75rem;border-radius:12px;border:1px solid #e2e8f0;">
-              <div style="font-size:0.72rem;color:#64748b;font-weight:700;text-transform:uppercase;">Active Batches</div>
+              <div style="font-size:0.75rem;color:#64748b;font-weight:700;text-transform:uppercase;">Active Batches</div>
               <div style="font-size:1.2rem;font-weight:900;color:#7c3aed;font-family:monospace;">${info.activeLots.length} lot(s)</div>
             </div>
           </div>
@@ -1220,7 +1533,7 @@ function openItemBatchModal(sku) {
             <span style="font-size:1.2rem;line-height:1;">ℹ️</span>
             <div>
               <strong>FIFO (First In, First Out) Rule:</strong>
-              Jo batch pehle khareeda gaya tha (oldest purchase), kitchen use (OUT) ke waqt sabse pehle wahi batch consume hoga uske purchase rate par. Naya batch purane batch ke khatam hone ke baad consume hota hai.
+              Oldest purchase batches are consumed first on Stock OUT at their original purchase rate before newer batches are used.
             </div>
           </div>
 
@@ -1229,7 +1542,7 @@ function openItemBatchModal(sku) {
               <span style="font-size:1.2rem;line-height:1;">⚠️</span>
               <div>
                 <strong>Active Inventory Deficit (Negative Balance):</strong>
-                This item has an unsettled deficit of <strong>${fmtQty(info.deficitQty)} ${info.unit}</strong> (estimated liability ₹ ${info.deficitValue.toFixed(2)}). An incoming stock entry will settle this liability and reconcile any price variance.
+                This item has an unsettled deficit of <strong>${fmtQty(info.deficitQty)} ${escapeHtml(info.unit)}</strong> (estimated liability ₹ ${info.deficitValue.toFixed(2)}). An incoming stock entry will settle this liability and reconcile any price variance.
               </div>
             </div>
           ` : ''}
@@ -1239,7 +1552,7 @@ function openItemBatchModal(sku) {
               <span style="font-size:1.2rem;line-height:1;">⚠️</span>
               <div>
                 <strong>Physical Stock vs Ledger Discrepancy:</strong>
-                Item master stock (${fmtQty(itm?.storedQty || 0)} ${info.unit}) has a variance of ${fmtQty(Math.abs(info.ledgerVariance))} ${info.unit} against the movement ledger (${fmtQty((itm?.storedQty || 0) + (info.ledgerVariance || 0))} ${info.unit}).
+                Item master stock (${fmtQty(itm?.storedQty || 0)} ${escapeHtml(info.unit)}) has a variance of ${fmtQty(Math.abs(info.ledgerVariance))} ${escapeHtml(info.unit)} against the movement ledger (${fmtQty((itm?.storedQty || 0) - (info.ledgerVariance || 0))} ${escapeHtml(info.unit)}).
               </div>
             </div>
           ` : ''}
@@ -1269,15 +1582,15 @@ function openItemBatchModal(sku) {
                       ${info.activeLots.map((lot, idx) => `
                         <tr style="${idx === 0 ? 'background:#ecfdf5;' : ''}">
                           <td><strong>Batch #${idx + 1}</strong></td>
-                          <td style="font-family:monospace;font-size:0.8rem;">${lot.dateStr}</td>
-                          <td class="num font-mono" style="font-weight:800;">${fmtQty(lot.qty)} ${info.unit}</td>
+                          <td style="font-family:monospace;font-size:0.8rem;">${escapeHtml(lot.dateStr)}</td>
+                          <td class="num font-mono" style="font-weight:800;">${fmtQty(lot.qty)} ${escapeHtml(info.unit)}</td>
                           <td class="num font-mono" style="font-weight:800;color:#047857;">₹ ${lot.cost.toFixed(2)}</td>
                           <td class="num font-mono" style="font-weight:800;">${inr(lot.total)}</td>
-                          <td style="font-size:0.8rem;color:#475569;">${lot.supplier || '—'}</td>
+                          <td style="font-size:0.8rem;color:#475569;">${escapeHtml(lot.supplier || '—')}</td>
                           <td style="text-align:center;">
                             ${idx === 0
-                              ? `<span class="stk-pill ok" style="font-size:0.7rem;padding:0.2rem 0.5rem;">⚡ 1st In Line (Next OUT)</span>`
-                              : `<span class="stk-pill" style="font-size:0.7rem;padding:0.2rem 0.5rem;background:#e0e7ff;color:#4338ca;">Queue #${idx + 1}</span>`
+                              ? `<span class="stk-pill ok" style="font-size:0.75rem;padding:0.2rem 0.5rem;">⚡ 1st In Line (Next OUT)</span>`
+                              : `<span class="stk-pill" style="font-size:0.75rem;padding:0.2rem 0.5rem;background:#e0e7ff;color:#4338ca;">Queue #${idx + 1}</span>`
                             }
                           </td>
                         </tr>
@@ -1313,21 +1626,21 @@ function openItemBatchModal(sku) {
                     <tbody>
                       ${info.timeline.map(m => `
                         <tr>
-                          <td style="font-family:monospace;font-size:0.8rem;">${m.date instanceof Date ? m.date.toLocaleDateString('en-GB') : m.date}</td>
+                          <td style="font-family:monospace;font-size:0.8rem;">${escapeHtml(m.date instanceof Date ? m.date.toLocaleDateString('en-GB') : m.date)}</td>
                           <td>
-                            <span class="stk-pill ${m.type === 'IN' ? 'ok' : 'low'}" style="font-size:0.7rem;padding:0.2rem 0.45rem;">
+                            <span class="stk-pill ${m.type === 'IN' ? 'ok' : 'low'}" style="font-size:0.75rem;padding:0.2rem 0.45rem;">
                               ${m.type === 'IN' ? '📥 IN (Purchase)' : '📤 OUT (Usage)'}
                             </span>
                           </td>
                           <td class="num font-mono" style="font-weight:800;color:${m.type === 'IN' ? '#047857' : '#d97706'};">
-                            ${m.type === 'IN' ? '+' : '−'} ${fmtQty(m.qty)} ${info.unit}
+                            ${m.type === 'IN' ? '+' : '−'} ${fmtQty(m.qty)} ${escapeHtml(info.unit)}
                           </td>
                           <td class="num font-mono">₹ ${safeNum(m.rate).toFixed(2)}</td>
                           <td class="num font-mono" style="font-weight:800;color:${m.type === 'IN' ? '#047857' : '#d97706'};">
                             ${m.type === 'IN' ? '+' : '−'} ${inr(m.amount)}
                           </td>
-                          <td style="font-size:0.8rem;color:#334155;">${m.party || '—'}</td>
-                          <td style="font-size:0.75rem;color:#64748b;">${m.notes || '—'}</td>
+                          <td style="font-size:0.8rem;color:#334155;">${escapeHtml(m.party || '—')}</td>
+                          <td style="font-size:0.75rem;color:#64748b;">${escapeHtml(m.notes || '—')}</td>
                         </tr>
                       `).join('')}
                     </tbody>
@@ -1357,6 +1670,7 @@ function openItemModal(itemId = null) {
 
   const data = stockStore.getData();
   const item = itemId ? data.items.find(i => i.id === itemId) : null;
+  const catOptions = Array.from(new Set([...getAllCategories(data), 'Other']));
 
   root.innerHTML = `
     <div class="stk-modal-backdrop" id="stk-item-modal">
@@ -1368,16 +1682,19 @@ function openItemModal(itemId = null) {
 
         <form id="stk-item-form">
           <div class="stk-modal-body">
+            <div id="stk-item-error" style="display:none;background:#fef2f2;border:1px solid #fecaca;color:#991b1b;padding:0.55rem 0.75rem;border-radius:8px;font-size:0.8rem;font-weight:700;"></div>
+
             <div class="stk-form-row">
               <div>
                 <label class="stk-label">SKU *</label>
-                <input type="text" id="stk-item-sku" class="stk-input" value="${item ? item.sku : `J${String(data.items.length + 1).padStart(3, '0')}`}" required />
+                <input type="text" id="stk-item-sku" class="stk-input" value="${escapeHtml(item ? item.sku : `J${String(data.items.length + 1).padStart(3, '0')}`)}" ${item ? 'readonly style="background:#f8fafc;color:#64748b;"' : ''} required />
+                ${item ? '<span style="font-size:0.75rem;color:#64748b;display:block;margin-top:2px;">SKU is locked to preserve FIFO history</span>' : ''}
               </div>
               <div>
                 <label class="stk-label">Category *</label>
                 <select id="stk-item-cat" class="stk-select">
-                  ${CATEGORIES.map(c => `
-                    <option value="${c}" ${item && item.category === c ? 'selected' : ''}>${c}</option>
+                  ${catOptions.map(c => `
+                    <option value="${escapeHtml(c)}" ${item && item.category === c ? 'selected' : ''}>${escapeHtml(c)}</option>
                   `).join('')}
                 </select>
               </div>
@@ -1385,7 +1702,7 @@ function openItemModal(itemId = null) {
 
             <div>
               <label class="stk-label">Item Name *</label>
-              <input type="text" id="stk-item-name" class="stk-input" value="${item ? item.name : ''}" required placeholder="e.g. Basmati Rice" />
+              <input type="text" id="stk-item-name" class="stk-input" value="${escapeHtml(item ? item.name : '')}" required placeholder="e.g. Basmati Rice" />
             </div>
 
             <div class="stk-form-row">
@@ -1393,14 +1710,14 @@ function openItemModal(itemId = null) {
                 <label class="stk-label">Unit of Measure *</label>
                 <select id="stk-item-unit" class="stk-select">
                   ${['kg', 'g', 'L', 'ml', 'pcs', 'packet', 'box'].map(u => `
-                    <option value="${u}" ${item && item.unit === u ? 'selected' : ''}>${u}</option>
+                    <option value="${escapeHtml(u)}" ${item && item.unit === u ? 'selected' : ''}>${escapeHtml(u)}</option>
                   `).join('')}
                 </select>
               </div>
               <div>
                 <label class="stk-label">Default Purchase Rate (₹) *</label>
-                <input type="number" step="any" min="0.01" id="stk-item-cost" class="stk-input" value="${item ? item.cost : ''}" required placeholder="0.00 (Required)" />
-                <span style="font-size:0.72rem;color:#059669;display:block;margin-top:2px;">💡 Required for FIFO valuation &amp; food costing</span>
+                <input type="number" step="any" min="0.01" id="stk-item-cost" class="stk-input" value="${item && item.cost > 0 ? item.cost : ''}" required placeholder="0.00 (Required)" />
+                <span style="font-size:0.75rem;color:#059669;display:block;margin-top:2px;">💡 Required for FIFO valuation &amp; food costing</span>
               </div>
             </div>
 
@@ -1412,18 +1729,24 @@ function openItemModal(itemId = null) {
               <div>
                 <label class="stk-label">${item ? 'Current Stock Qty' : 'Initial Stock Qty'}</label>
                 <input type="number" step="any" id="stk-item-qty" class="stk-input" value="${item ? item.storedQty : 0}" />
+                ${item ? '<span style="font-size:0.75rem;color:#64748b;display:block;margin-top:2px;">Changes record a balanced FIFO audit adjustment</span>' : ''}
               </div>
             </div>
 
             <div>
               <label class="stk-label">Preferred Supplier</label>
-              <input type="text" id="stk-item-supplier" class="stk-input" value="${item ? item.supplier : ''}" placeholder="e.g. Royal Traders" />
+              <input type="text" id="stk-item-supplier" class="stk-input" value="${escapeHtml(item ? item.supplier : '')}" placeholder="e.g. Royal Traders" />
             </div>
+
+            <label style="display:flex;align-items:center;gap:0.45rem;font-size:0.8rem;font-weight:700;color:#334155;cursor:pointer;">
+              <input type="checkbox" id="stk-item-available" ${!item || item.isAvailable !== false ? 'checked' : ''} />
+              Active in Stock Catalog (uncheck to archive)
+            </label>
           </div>
 
           <div class="stk-modal-foot">
             <button type="button" class="stk-btn-subtle" id="stk-item-cancel">Cancel</button>
-            <button type="submit" class="stk-btn-in">Save Item</button>
+            <button type="submit" class="stk-btn-in" id="stk-item-submit">Save Item</button>
           </div>
         </form>
       </div>
@@ -1434,28 +1757,59 @@ function openItemModal(itemId = null) {
   document.getElementById('stk-item-modal-close')?.addEventListener('click', closeModal);
   document.getElementById('stk-item-cancel')?.addEventListener('click', closeModal);
 
+  let isSubmitting = false;
+  const submitBtn = document.getElementById('stk-item-submit');
+  const errBox = document.getElementById('stk-item-error');
+
   document.getElementById('stk-item-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
+    if (errBox) errBox.style.display = 'none';
+
     const cost = safeNum(document.getElementById('stk-item-cost').value);
     const storedQty = safeNum(document.getElementById('stk-item-qty').value);
     if (cost <= 0) {
-      return alert('Default Purchase Rate (₹) is required and must be greater than 0.');
+      if (errBox) {
+        errBox.textContent = 'Default Purchase Rate (₹) is required and must be greater than 0.';
+        errBox.style.display = 'block';
+      }
+      return;
     }
-    if (!item && storedQty > 0 && cost <= 0) {
-      return alert('Please enter purchase rate (price) for initial stock.');
+
+    try {
+      isSubmitting = true;
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = 'Saving...';
+      }
+
+      await stockStore.saveItem({
+        id: item?.id,
+        sku: document.getElementById('stk-item-sku').value,
+        name: document.getElementById('stk-item-name').value,
+        category: document.getElementById('stk-item-cat').value,
+        unit: document.getElementById('stk-item-unit').value,
+        cost,
+        min: safeNum(document.getElementById('stk-item-min').value),
+        storedQty,
+        supplier: document.getElementById('stk-item-supplier').value,
+        isAvailable: document.getElementById('stk-item-available')?.checked ?? true
+      });
+      closeModal();
+    } catch (err) {
+      if (errBox) {
+        errBox.textContent = err?.message || 'Failed to save catalog item.';
+        errBox.style.display = 'block';
+      } else {
+        alert(err?.message || 'Failed to save catalog item.');
+      }
+    } finally {
+      isSubmitting = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Save Item';
+      }
     }
-    await stockStore.saveItem({
-      id: item?.id,
-      sku: document.getElementById('stk-item-sku').value,
-      name: document.getElementById('stk-item-name').value,
-      category: document.getElementById('stk-item-cat').value,
-      unit: document.getElementById('stk-item-unit').value,
-      cost,
-      min: safeNum(document.getElementById('stk-item-min').value),
-      storedQty,
-      supplier: document.getElementById('stk-item-supplier').value
-    });
-    closeModal();
   });
 }
 
@@ -1490,4 +1844,56 @@ function exportExcel() {
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, ws, `Week_${currentWeek.index}`);
   XLSX.writeFile(wb, `LIMRA_Stock_${currentWeek.key}.xlsx`);
+}
+
+function exportPDF() {
+  if (typeof window === 'undefined' || !window.jspdf || !window.jspdf.jsPDF) {
+    alert('PDF generator (jsPDF) is still loading. Please try again in a moment.');
+    return;
+  }
+
+  const data = stockStore.getData();
+  const period = computePeriod(data, currentWeek.start, currentWeek.end);
+  const { jsPDF } = window.jspdf;
+  const doc = new jsPDF({ orientation: 'landscape', unit: 'pt', format: 'a4' });
+  const fmtRs = (v) => `Rs. ${safeNum(v, 0).toFixed(2)}`;
+
+  doc.setFontSize(16);
+  doc.text('LIMRA RESTAURANT - FIFO STOCK SUMMARY', 40, 40);
+  doc.setFontSize(10);
+  doc.text(`Period: ${currentWeek.title} (${currentWeek.rangeLabel})  |  Generated: ${new Date().toLocaleString('en-IN')}`, 40, 58);
+  doc.text(
+    `Opening: ${fmtRs(period.totals.openValue)}   |   Purchases (+IN): ${fmtRs(period.totals.inValue)}   |   Usage (-OUT): ${fmtRs(period.totals.outValue)}   |   Closing: ${fmtRs(period.totals.closeValue)}`,
+    40,
+    74
+  );
+
+  const body = period.rows.map(r => [
+    r.sku,
+    r.name,
+    r.category,
+    r.unit,
+    fmtQty(r.openQty),
+    fmtRs(r.openValue),
+    r.inQty > 0 ? `+${fmtQty(r.inQty)}` : '0',
+    fmtRs(r.inValue),
+    r.outQty > 0 ? `-${fmtQty(r.outQty)}` : '0',
+    fmtRs(r.outValue),
+    fmtQty(r.closeQty),
+    fmtRs(r.closeValue),
+    r.status
+  ]);
+
+  if (typeof doc.autoTable === 'function') {
+    doc.autoTable({
+      startY: 90,
+      head: [['SKU', 'Item', 'Category', 'Unit', 'Open Qty', 'Open Val', '+IN Qty', '+IN Val', '-OUT Qty', '-OUT Val', 'Close Qty', 'Close Val', 'Status']],
+      body,
+      styles: { fontSize: 7.5, cellPadding: 3 },
+      headStyles: { fillColor: [30, 41, 59], textColor: 255, fontStyle: 'bold' },
+      alternateRowStyles: { fillColor: [248, 250, 252] }
+    });
+  }
+
+  doc.save(`LIMRA_Stock_${currentWeek.key}.pdf`);
 }

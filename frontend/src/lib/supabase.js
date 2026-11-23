@@ -711,9 +711,16 @@ export async function uploadDishPhotoToStorage(fileOrBlob, filename = 'dish.webp
     }
 
     if (base64Payload) {
+      const headers = { 'Content-Type': 'application/json' };
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData?.session?.access_token) {
+          headers.Authorization = `Bearer ${sessionData.session.access_token}`;
+        }
+      } catch (e) {}
       const res = await fetch('/api/upload-image', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ image: base64Payload, filename: safeName })
       });
       if (res.ok) {

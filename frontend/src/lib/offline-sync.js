@@ -1123,7 +1123,7 @@ class OfflineSyncEngine {
             const query = db.from('orders').select('*').eq('id', targetOrderId);
             const { data: cloudOrder } = typeof query.maybeSingle === 'function' ? await query.maybeSingle() : await query.single().catch(() => ({ data: null }));
 
-            if (cloudOrder && (cloudOrder.ticket_status === 'CLOSED' || (job.payload.updateData?.ticket_status && cloudOrder.ticket_status === job.payload.updateData.ticket_status))) {
+            if (cloudOrder && (cloudOrder.ticket_status === 'CLOSED' || cloudOrder.ticket_status === 'CANCELLED')) {
               result = cloudOrder;
               resOk = true;
             } else {
@@ -1131,8 +1131,12 @@ class OfflineSyncEngine {
               if (updRes.error) throw updRes.error;
               result = updRes.data;
               if (Array.isArray(job.payload.items)) {
-                await db.from('order_items').delete().eq('order_id', targetOrderId);
-                await db.from('order_items').insert(job.payload.items.map(i => ({ ...i, order_id: targetOrderId })));
+                const { error: delItemsErr } = await db.from('order_items').delete().eq('order_id', targetOrderId);
+                if (delItemsErr) throw delItemsErr;
+                if (job.payload.items.length > 0) {
+                  const { error: insItemsErr } = await db.from('order_items').insert(job.payload.items.map(i => ({ ...i, order_id: targetOrderId })));
+                  if (insItemsErr) throw insItemsErr;
+                }
               }
               resOk = true;
             }

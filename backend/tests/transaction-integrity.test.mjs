@@ -349,11 +349,13 @@ await test("1. Order Creation with Idempotency Key stores key and returns 201", 
   assert.equal(resData.statusCode, 201, "Expected 201 Created for new order");
   assert.equal(resData.body.success, true);
   assert.equal(resData.body.data.customer_name, "Mohamed Tariq");
-  assert.equal(resData.body.data.total_amount, 500);
+  assert.equal(resData.body.data.total_amount, 525);
+  assert.equal(resData.body.data.subtotal_amount, 500);
 
   // Check mock DB orders table
   const saved = mockDb.orders.find(o => o.idempotency_key === testKey);
   assert.ok(saved, "Order should have been saved with the idempotency key");
+  assert.equal(saved.total_amount, 525);
   assert.equal(saved.idempotency_key, testKey);
 });
 

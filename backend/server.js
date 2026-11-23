@@ -53,7 +53,7 @@ const apiHandlers = {
   "/api/razorpay-webhook": () => import("./api/webhook.js"),
   "/api/analytics": () => import("./api/analytics.js"),
   "/api/auth": () => import("./api/auth.js"),
-  "/api/print-silent": () => import(`./api/print-silent.js?t=${Date.now()}`)
+  "/api/print-silent": () => import("./api/print-silent.js")
 };
 
 async function parseBody(req) {
@@ -243,7 +243,7 @@ wss.on("connection", (ws) => {
           convertHtmlToPlainText,
           resolveElectronBinary,
           isDuplicateJob
-        } = await import(`./api/print-silent.js?t=${Date.now()}`);
+        } = await import("./api/print-silent.js");
 
         const { html, escposText, plainText, printerName, paperWidth, jobId } = msg;
 

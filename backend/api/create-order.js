@@ -151,7 +151,7 @@ export default async function handler(req, res) {
             .eq("code", couponCode)
             .eq("active", true)
             .maybeSingle();
-          if (cData && (!cData.expiry_date || new Date(cData.expiry_date) > new Date())) {
+          if (cData && (!cData.expiry_date || new Date(cData.expiry_date) > new Date()) && (!cData.max_uses || (cData.used_count || 0) < cData.max_uses)) {
             verifiedCoupon = cData;
           }
         } catch (cErr) {}
