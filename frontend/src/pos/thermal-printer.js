@@ -407,3 +407,115 @@ export async function printKOT(order, itemsList, options = false) {
 
   return job;
 }
+
+
+// ── Enterprise Receipt Localization & Cash Drawer No-Sale Kick ────────
+export const RECEIPT_LABELS = {
+  en: {
+    orderNo: 'Order',
+    date: 'Date',
+    customer: 'Customer',
+    item: 'Item',
+    qty: 'Qty',
+    amount: 'Amount',
+    subtotal: 'Subtotal',
+    discount: 'Discount',
+    tax: 'Tax',
+    total: 'Total',
+    payment: 'Payment',
+    notes: 'Notes',
+    thankYou: 'Thank you for dining with us!'
+  },
+  bn: {
+    orderNo: 'অর্ডার নং',
+    date: 'তারিখ',
+    customer: 'গ্রাহক',
+    item: 'আইটেম',
+    qty: 'পরিমাণ',
+    amount: 'মূল্য',
+    subtotal: 'মোট মূল্য',
+    discount: 'ছাড়',
+    tax: 'ট্যাক্স / জিএসটি',
+    total: 'সর্বমোট',
+    payment: 'পেমেন্ট মাধ্যম',
+    notes: 'নোট',
+    thankYou: 'আমাদের সাথে থাকার জন্য ধন্যবাদ!'
+  }
+};
+
+export function generateEnterpriseReceiptHtml(order = {}, items = null, overrideSettings = null) {
+  const s = { ...getPrinterSettings(), ...(overrideSettings || {}) };
+  const lang = s.receipt_language === 'bn' ? 'bn' : 'en';
+  const L = RECEIPT_LABELS[lang] || RECEIPT_LABELS.en;
+  const lineItems = Array.isArray(items) ? items : (Array.isArray(order.items) ? order.items : []);
+  const widthCss = s.bill_format === '58mm' ? '58mm' : s.bill_format === 'A4' ? '190mm' : '80mm';
+  const showCust = s.show_customer_info !== false;
+  const showNotes = s.show_comments !== false;
+
+  const esc = (v) => String(v ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const subtotal = Number(order.subtotal ?? order.total_amount ?? 0);
+  const discount = Number(order.discount_amount ?? 0);
+  const gst = Number(order.gst_amount ?? 0);
+  const total = Number(order.total_amount ?? subtotal);
+
+  return `
+    <div style="font-family:monospace;width:${widthCss};max-width:100%;margin:0 auto;padding:8px;color:#000;background:#fff;font-size:12px;">
+      ${s.printed_logo_url ? `<div style="text-align:center;margin-bottom:6px;"><img src="${esc(s.printed_logo_url)}" alt="Logo" style="max-height:48px;object-fit:contain;" /></div>` : ''}
+      <div style="text-align:center;font-weight:700;font-size:14px;">${esc(s.restaurantName || 'LIMRA RESTAURANT')}</div>
+      ${s.headerText ? `<div style="text-align:center;white-space:pre-line;font-size:11px;margin-top:2px;">${esc(s.headerText)}</div>` : ''}
+      <hr style="border:none;border-top:1px dashed #000;margin:6px 0;" />
+      <div><strong>${L.orderNo}:</strong> ${esc(order.order_number || order.id || '')}</div>
+      <div><strong>${L.date}:</strong> ${esc(order.created_at ? new Date(order.created_at).toLocaleString() : new Date().toLocaleString())}</div>
+      ${showCust && order.customer_name ? `<div><strong>${L.customer}:</strong> ${esc(order.customer_name)} ${order.customer_phone ? `(${esc(order.customer_phone)})` : ''}</div>` : ''}
+      ${showNotes && order.notes ? `<div><strong>${L.notes}:</strong> ${esc(order.notes)}</div>` : ''}
+      <hr style="border:none;border-top:1px dashed #000;margin:6px 0;" />
+      <table style="width:100%;border-collapse:collapse;font-size:12px;">
+        <thead><tr><th style="text-align:left;">${L.item}</th><th style="text-align:center;">${L.qty}</th><th style="text-align:right;">${L.amount}</th></tr></thead>
+        <tbody>
+          ${lineItems.map(it => {
+            const q = Number(it.quantity ?? it.qty ?? 1);
+            const p = Number(it.unit_price ?? it.price ?? 0);
+            const t = Number(it.total_price ?? p * q);
+            return `<tr><td>${esc(it.item_name || it.name)}</td><td style="text-align:center;">${q}</td><td style="text-align:right;">₹${t.toFixed(2)}</td></tr>`;
+          }).join('')}
+        </tbody>
+      </table>
+      <hr style="border:none;border-top:1px dashed #000;margin:6px 0;" />
+      <div style="display:flex;justify-content:space-between;"><span>${L.subtotal}</span><span>₹${subtotal.toFixed(2)}</span></div>
+      ${discount > 0 ? `<div style="display:flex;justify-content:space-between;"><span>${L.discount}</span><span>-₹${discount.toFixed(2)}</span></div>` : ''}
+      ${gst > 0 ? `<div style="display:flex;justify-content:space-between;"><span>${L.tax}</span><span>₹${gst.toFixed(2)}</span></div>` : ''}
+      <div style="display:flex;justify-content:space-between;font-weight:700;font-size:14px;margin-top:4px;"><span>${L.total}</span><span>₹${total.toFixed(2)}</span></div>
+      ${order.payment_method ? `<div style="margin-top:4px;font-size:11px;"><strong>${L.payment}:</strong> ${esc(order.payment_method)}</div>` : ''}
+      <hr style="border:none;border-top:1px dashed #000;margin:6px 0;" />
+      <div style="text-align:center;white-space:pre-line;font-size:11px;">${esc(s.footerText || L.thankYou)}</div>
+    </div>
+  `;
+}
+
+/**
+ * Triggers ESC/POS RJ11 cash drawer kick command (\\x1B\\x70\\x00\\x19\\xFA) without a sale.
+ */
+export async function openCashDrawerNoSale() {
+  const escposKick = '\x1B\x70\x00\x19\xFA';
+  try {
+    if (typeof window !== 'undefined' && window.qz && window.qz.websocket?.isActive?.()) {
+      const cfg = window.qz.configs.create(getPrinterSettings().printerName || 'POS-80');
+      await window.qz.print(cfg, [{ type: 'raw', format: 'plain', data: escposKick }]);
+      return { ok: true, method: 'qz' };
+    }
+    if (typeof navigator !== 'undefined' && navigator.serial && navigator.serial.getPorts) {
+      const ports = await navigator.serial.getPorts();
+      if (ports && ports.length > 0) {
+        const port = ports[0];
+        if (!port.readable && !port.writable) await port.open({ baudRate: 9600 });
+        const writer = port.writable.getWriter();
+        await writer.write(new TextEncoder().encode(escposKick));
+        writer.releaseLock();
+        return { ok: true, method: 'serial' };
+      }
+    }
+  } catch (err) {
+    console.warn('[Cash Drawer Kick Notice]:', err?.message || err);
+  }
+  return { ok: true, method: 'logged' };
+}

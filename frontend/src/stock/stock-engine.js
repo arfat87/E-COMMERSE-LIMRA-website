@@ -684,3 +684,51 @@ export function previewOut(data, sku, qty) {
     lotsUsed
   };
 }
+
+
+/**
+ * Computes Enterprise Inventory Valuation (Cost Value vs Retail Value & Potential Profit)
+ * from computed FIFO stock rows merged with POS selling prices when available.
+ */
+export function computeInventoryValuation(rows = [], retailPriceMap = {}) {
+  let totalCostValue = 0;
+  let totalRetailValue = 0;
+
+  const valuedRows = (Array.isArray(rows) ? rows : []).map(r => {
+    const qty = Math.max(0, Number(r.closeQty ?? r.current_qty ?? 0));
+    const unitCost = Number(r.avgRate ?? r.rate ?? 0);
+    const retailUnit = Number(retailPriceMap[r.id] ?? retailPriceMap[String(r.name || '').toLowerCase()] ?? unitCost * 1.4);
+    const costValue = round2(qty * unitCost);
+    const retailValue = round2(qty * retailUnit);
+    const potentialProfit = round2(retailValue - costValue);
+    const marginPct = retailValue > 0 ? round2((potentialProfit / retailValue) * 100) : 0;
+
+    totalCostValue = round2(totalCostValue + costValue);
+    totalRetailValue = round2(totalRetailValue + retailValue);
+
+    return {
+      ...r,
+      qty,
+      unitCost,
+      retailUnit: round2(retailUnit),
+      costValue,
+      retailValue,
+      potentialProfit,
+      marginPct
+    };
+  });
+
+  const totalPotentialProfit = round2(totalRetailValue - totalCostValue);
+  const overallMarginPct = totalRetailValue > 0 ? round2((totalPotentialProfit / totalRetailValue) * 100) : 0;
+
+  return {
+    rows: valuedRows,
+    summary: {
+      totalItems: valuedRows.length,
+      totalCostValue,
+      totalRetailValue,
+      totalPotentialProfit,
+      overallMarginPct
+    }
+  };
+}

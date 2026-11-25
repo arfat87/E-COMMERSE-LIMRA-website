@@ -44,6 +44,12 @@ import * as posDomainSettingsStaff from './pos/settings-staff.js';
 import * as posDomainWorkstation from './pos/workstation.js';
 import * as posDomainTablesBilling from './pos/tables-billing.js';
 import * as posUtils from './pos/pos-utils.js';
+import { createPagination } from './pos/pagination.js';
+import * as enterpriseCatalog from './pos/enterprise-catalog.js';
+import * as enterpriseRbac from './pos/rbac-pin-timecards.js';
+import * as enterpriseSettings from './pos/enterprise-settings.js';
+import * as enterpriseShiftsReports from './pos/shifts-reports.js';
+import * as enterpriseStock from './stock/stock-enterprise.js';
 import {
   getOrderSource,
   isExternalOrder,
@@ -7352,6 +7358,8 @@ function computeCustomerHubData() {
   };
 }
 
+const customerDirectoryPager = createPagination({ pageSize: 12 });
+
 function renderCustomers() {
   const {
     list,
@@ -7372,16 +7380,24 @@ function renderCustomers() {
   if ($('customers-count-label')) $('customers-count-label').textContent = `${list.length} ${list.length === 1 ? 'guest' : 'guests'}`;
   if ($('customers-total-spend-label')) $('customers-total-spend-label').textContent = `₹${filteredSpend.toFixed(2)}`;
 
-  // 3. Render Customer Cards Grid
+  // 3. Render Customer Cards Grid (Paginated)
   const el = $('customers-list');
   if (!el) return;
+  const pagerHost = $('customers-pagination');
 
   if (list.length === 0) {
     el.innerHTML = '<div class="adm-card adm-empty" style="grid-column: 1 / -1;padding:2.5rem;text-align:center;">No customers match your selected tier or search filters.</div>';
+    if (pagerHost) pagerHost.innerHTML = '';
     return;
   }
 
-  el.innerHTML = list.map(c => {
+  customerDirectoryPager.setTotal(list.length);
+  const pageList = customerDirectoryPager.slice(list);
+  if (pagerHost) {
+    customerDirectoryPager.renderControls(pagerHost, () => renderCustomers());
+  }
+
+  el.innerHTML = pageList.map(c => {
     const topItems = Object.entries(c.items).sort((a, b) => b[1] - a[1]).slice(0, 3);
     const tierBadge = c.tier === 'vip'
       ? '<span style="background:#fef3c7;color:#b45309;font-size:0.75rem;font-weight:800;padding:.15rem .5rem;border-radius:999px;border:1px solid #fde68a;">👑 VIP PATRON</span>'
@@ -13535,7 +13551,15 @@ export function switchPanel(panelId, pushHistory = true) {
     'staff-manager': 'staff-manager',
     'bookings': 'settings',
     'printer': 'settings',
-    'profile': 'settings'
+    'profile': 'settings',
+    'enterprise-reports': 'daily-sales-report',
+    'enterprise-shifts': 'daily-sales-report',
+    'enterprise-items': 'foods',
+    'enterprise-employees': 'staff-manager',
+    'enterprise-integrations': 'settings',
+    'enterprise-settings': 'settings',
+    'enterprise-help': 'settings',
+    'customer-display': 'order-detail'
   };
   const activeWorkspace = workspaceMap[panelId] || panelId;
 
@@ -13561,7 +13585,15 @@ export function switchPanel(panelId, pushHistory = true) {
     'settings': 'Settings',
     'bookings': 'Table Bookings',
     'printer': 'Printer Settings',
-    'profile': 'Profile'
+    'profile': 'Profile',
+    'enterprise-reports': 'Enterprise Reports',
+    'enterprise-shifts': 'Cash Drawer Shifts',
+    'enterprise-items': 'Catalog & Modifiers',
+    'enterprise-employees': 'Employees & Access Rights',
+    'enterprise-integrations': 'Apps & API Tokens',
+    'enterprise-settings': 'Enterprise Settings',
+    'enterprise-help': 'Help & Support',
+    'customer-display': 'Customer Display'
   };
   const headerTitleEl = $('adm-header-title');
   if (headerTitleEl) headerTitleEl.textContent = panelTitleMap[panelId] || 'LIMRA Workspace';
@@ -13592,24 +13624,8 @@ export function switchPanel(panelId, pushHistory = true) {
   });
 
   if (pushHistory) {
-    if (window.location.hash !== `#panel=${panelId}`) {
+    if (window.location.hash !== `#panel=${panelId}` && !window.location.hash.startsWith('#/')) {
       history.pushState({ panel: panelId }, '', `#panel=${panelId}`);
-    }
-  }
-
-  // Editor Zone submenu auto-expand
-  const subPanels = ['coupons', 'combos', 'places'];
-  const editorZoneTrigger = $('editor-zone-trigger');
-  const editorZoneItems = $('editor-zone-items');
-  if (subPanels.includes(panelId)) {
-    if (editorZoneItems) editorZoneItems.style.display = 'flex';
-    if (editorZoneTrigger) {
-      editorZoneTrigger.classList.add('active');
-      editorZoneTrigger.classList.add('expanded');
-    }
-  } else {
-    if (editorZoneTrigger) {
-      editorZoneTrigger.classList.remove('active');
     }
   }
 
@@ -15647,12 +15663,117 @@ window.toggleSidebar = toggleSidebar;
 
 function initDashboardUI() {
   document.querySelectorAll('.adm-nav-item[data-panel]').forEach(btn => {
-    btn.addEventListener('click', () => switchPanel(btn.dataset.panel));
+    btn.addEventListener('click', () => {
+      if (window.location.hash.startsWith('#/')) {
+        history.pushState({ panel: btn.dataset.panel }, '', `#panel=${btn.dataset.panel}`);
+      }
+      switchPanel(btn.dataset.panel);
+    });
   });
+
+  // Enterprise Accordion Drawer Navigation + Multi-Module Sub-Routing
+  document.querySelectorAll('.adm-accordion-trigger').forEach(trigger => {
+    trigger.addEventListener('click', () => {
+      const group = trigger.closest('.adm-accordion-group');
+      const childMenu = group?.querySelector('.adm-accordion-children');
+      const expanded = trigger.getAttribute('aria-expanded') === 'true';
+      trigger.setAttribute('aria-expanded', String(!expanded));
+      trigger.classList.toggle('expanded', !expanded);
+      if (childMenu) childMenu.style.display = expanded ? 'none' : 'flex';
+    });
+  });
+
+  async function navigateEnterpriseRoute(hashRoute, push = true) {
+    if (!hashRoute) return;
+    const norm = hashRoute.startsWith('#/') ? hashRoute : `#/${hashRoute.replace(/^#/, '')}`;
+    if (push && window.location.hash !== norm) {
+      history.pushState({ route: norm }, '', norm);
+    }
+    const [mod, sub] = norm.slice(2).split('/');
+
+    document.querySelectorAll('.adm-accordion-subitem').forEach(b => {
+      const active = b.dataset.route === norm;
+      b.classList.toggle('active', active);
+      if (active) {
+        const grp = b.closest('.adm-accordion-group');
+        const trig = grp?.querySelector('.adm-accordion-trigger');
+        const kids = grp?.querySelector('.adm-accordion-children');
+        if (trig) { trig.setAttribute('aria-expanded', 'true'); trig.classList.add('expanded'); }
+        if (kids) kids.style.display = 'flex';
+      }
+    });
+
+    if (mod === 'reports') {
+      if (sub === 'shifts') {
+        switchPanel('enterprise-shifts', false);
+        await enterpriseShiftsReports.renderEnterpriseShiftsPanel();
+      } else {
+        switchPanel('enterprise-reports', false);
+        await enterpriseShiftsReports.renderEnterpriseReportsPanel(sub || 'sales-summary');
+      }
+    } else if (mod === 'items') {
+      if (sub === 'legacy') return switchPanel('foods', false);
+      switchPanel('enterprise-items', false);
+      await enterpriseCatalog.renderEnterpriseItemsPanel(sub || 'list');
+    } else if (mod === 'inventory') {
+      switchPanel('stock', false);
+      await enterpriseStock.renderEnterpriseInventoryPanel(sub || 'purchase-orders');
+    } else if (mod === 'employees') {
+      switchPanel('enterprise-employees', false);
+      await enterpriseRbac.renderEnterpriseEmployeesPanel(sub || 'list');
+    } else if (mod === 'customers') {
+      switchPanel('customers', false);
+    } else if (mod === 'integrations') {
+      switchPanel('enterprise-integrations', false);
+      await enterpriseSettings.renderEnterpriseIntegrationsPanel(sub || 'apps');
+    } else if (mod === 'settings') {
+      if (sub === 'legacy') return switchPanel('settings', false);
+      switchPanel('enterprise-settings', false);
+      await enterpriseSettings.renderEnterpriseSettingsPanel(sub || 'features');
+    } else if (mod === 'help') {
+      switchPanel('enterprise-help', false);
+      enterpriseSettings.renderEnterpriseHelpPanel(sub || 'center');
+    } else if (mod === 'customer-display') {
+      switchPanel('customer-display', false);
+      enterpriseSettings.renderCustomerDisplayPanel();
+    }
+  }
+  window.navigateEnterpriseRoute = navigateEnterpriseRoute;
+
+  document.querySelectorAll('.adm-accordion-subitem[data-route]').forEach(btn => {
+    btn.addEventListener('click', () => navigateEnterpriseRoute(btn.dataset.route));
+  });
+
+  // Top Header Multi-Store, Shift, Timeclock & POS PIN Switcher
+  $('header-store-select')?.addEventListener('change', async (e) => {
+    const sid = e.target.value || null;
+    posState.setActiveStoreId(sid);
+    await enterpriseSettings.loadStoreSettingsForActiveStore(sid);
+    await enterpriseShiftsReports.loadActiveShiftForStore(sid);
+    if (window.location.hash.startsWith('#/')) {
+      navigateEnterpriseRoute(window.location.hash, false);
+    } else {
+      refreshDashboard?.(true);
+    }
+  });
+  $('header-shift-btn')?.addEventListener('click', () => navigateEnterpriseRoute('#/reports/shifts'));
+  $('header-timeclock-btn')?.addEventListener('click', () => enterpriseRbac.handleHeaderTimeclockClick());
+  $('header-pin-lock-btn')?.addEventListener('click', () => enterpriseRbac.openPinLockModal({ mode: 'switch' }));
+
+  // Non-blocking Enterprise Bootstrap
+  enterpriseSettings.bootstrapEnterpriseContext().then(() => {
+    enterpriseShiftsReports.loadActiveShiftForStore();
+    posDomainSettingsStaff.loadRolesFromDB?.();
+    enterpriseCatalog.loadEnterpriseCatalog?.();
+  }).catch(() => {});
 
   // Client-side panel routing with browser back/forward support (popstate)
   window.addEventListener('popstate', (e) => {
     const hash = window.location.hash;
+    if (hash.startsWith('#/')) {
+      navigateEnterpriseRoute(hash, false);
+      return;
+    }
     const match = hash.match(/#panel=([a-z0-9-]+)/);
     const panel = e.state?.panel || (match ? match[1] : 'dashboard');
     if (panel) {
@@ -15661,25 +15782,13 @@ function initDashboardUI() {
   });
 
   // Restore active panel from URL hash on load
-  const initialHashMatch = window.location.hash.match(/#panel=([a-z0-9-]+)/);
-  if (initialHashMatch && initialHashMatch[1]) {
-    switchPanel(initialHashMatch[1], false);
-  }
-
-  const editorZoneTrigger = $('editor-zone-trigger');
-  const editorZoneItems = $('editor-zone-items');
-  if (editorZoneTrigger && editorZoneItems) {
-    editorZoneTrigger.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const isExpanded = editorZoneItems.style.display === 'flex';
-      if (isExpanded) {
-        editorZoneItems.style.display = 'none';
-        editorZoneTrigger.classList.remove('expanded');
-      } else {
-        editorZoneItems.style.display = 'flex';
-        editorZoneTrigger.classList.add('expanded');
-      }
-    });
+  if (window.location.hash.startsWith('#/')) {
+    navigateEnterpriseRoute(window.location.hash, false);
+  } else {
+    const initialHashMatch = window.location.hash.match(/#panel=([a-z0-9-]+)/);
+    if (initialHashMatch && initialHashMatch[1]) {
+      switchPanel(initialHashMatch[1], false);
+    }
   }
 
   $('refresh-btn').addEventListener('click', () => {
@@ -21058,6 +21167,7 @@ function updatePosCartUI(shouldUpdateGrid = false) {
 
   // Sync compact popover badges for Discount, Delivery Fee, and Kitchen Notes
   syncPosExtraBadges(t);
+  enterpriseSettings.broadcastCustomerDisplayCart(posCart, t);
 
   // Update item count badge & context badge
   const totalItemCount = posCart.reduce((sum, item) => sum + (item.qty || 1), 0);
@@ -21072,11 +21182,13 @@ function updatePosCartUI(shouldUpdateGrid = false) {
 
 window.posChangeQty = function(idx, delta) {
   if (typeof idx !== 'number' || !posCart[idx]) return;
-  const newQty = Number(posCart[idx].qty || 1) + Number(delta);
+  const isWeight = posCart[idx].sold_by === 'weight';
+  const step = isWeight ? Number(delta) : Math.trunc(Number(delta));
+  const newQty = Number(posCart[idx].qty || 1) + step;
   if (newQty <= 0) {
     posCart.splice(idx, 1);
   } else {
-    posCart[idx].qty = Math.max(1, Math.floor(newQty));
+    posCart[idx].qty = isWeight ? Math.max(0.01, Number(newQty.toFixed(3))) : Math.max(1, Math.floor(newQty));
   }
   updatePosCartUI(true);
 };
@@ -21211,16 +21323,32 @@ function addItemToPosCart(food, customNote = '') {
     || (comboItems.length > 0 ? comboItems.map(i => `${i.qty || 1}× ${i.name}`).join(' + ') : '');
 
   const note = (customNote || food.notes || '').trim();
-  const addQty = Math.max(1, parseInt(food.qty, 10) || 1);
+  const isWeight = food.sold_by === 'weight';
+  const rawQty = parseFloat(food.qty);
+  const addQty = isWeight
+    ? Math.max(0.01, Number.isFinite(rawQty) ? Number(rawQty.toFixed(3)) : 1)
+    : Math.max(1, parseInt(food.qty, 10) || 1);
+  const varKey = food.variant_id || '';
+  const modKey = Array.isArray(food.modifier_selections) && food.modifier_selections.length
+    ? JSON.stringify(food.modifier_selections.map(m => m.optionId || m.optionName))
+    : '';
   const existing = posCart.find(i =>
     ((food.id && i.id === food.id) || i.name.toLowerCase() === food.name.toLowerCase()) &&
-    (i.notes || '').trim() === note
+    (i.notes || '').trim() === note &&
+    String(i.variant_id || '') === String(varKey) &&
+    (i._modKey || '') === modKey
   );
   if (existing) {
-    existing.qty += addQty;
+    existing.qty = isWeight ? Number((Number(existing.qty) + addQty).toFixed(3)) : (existing.qty + addQty);
   } else {
     posCart.push({
       id: food.id || null,
+      item_uuid: food.item_uuid || null,
+      variant_id: food.variant_id || null,
+      variant_name: food.variant_name || null,
+      modifier_selections: Array.isArray(food.modifier_selections) ? food.modifier_selections : [],
+      _modKey: modKey,
+      sold_by: food.sold_by || 'each',
       name: food.name,
       price: Number(food.price || 0),
       mrp: Number(food.mrp ?? resolvedCombo?.mrp ?? 0),
@@ -21498,6 +21626,10 @@ async function buildOrderFromPos(action) {
     packaging_fee: 0,
     round_off_amount: t.roundOff || 0,
     payment_method: payMode,
+    payment_breakdown: [{ method: payMode, amount: t.grand }],
+    tax_breakdown: t.taxBreakdown || [{ name: 'GST 5%', rate: 5, tax_type: 'added', amount: (t.cgst || 0) + (t.sgst || 0) }],
+    store_id: posState.getActiveStoreId() || null,
+    cashier_name: currentAdminUser?.name || null,
     status: action === 'hold' ? 'hold' : (action === 'bill' ? 'confirmed' : (action === 'kot' ? 'pending' : 'confirmed')),
     payment_status: 'unpaid',
     ticket_status: action === 'hold' ? 'HOLD' : (action === 'bill' ? 'BILLED' : 'OPEN'),
@@ -21581,11 +21713,18 @@ async function buildOrderFromPos(action) {
     unit_price: i.price,
     line_total: i.price * i.qty,
     menu_item_id: (i.id && !isNaN(Number(i.id)) && Number(i.id) < 9000) ? Number(i.id) : null,
+    item_uuid: i.item_uuid || null,
+    variant_id: i.variant_id || null,
+    modifier_selections: Array.isArray(i.modifier_selections) ? i.modifier_selections : []
   }));
 
   if (!cloudInsertFailed) {
     try {
-      const res = await insforge.database.from('order_items').insert(itemRows).select();
+      let res = await insforge.database.from('order_items').insert(itemRows).select();
+      if (res.error && (res.error.code === '42703' || (res.error.message || '').includes('does not exist'))) {
+        const strippedRows = itemRows.map(({ item_uuid, variant_id, modifier_selections, ...rest }) => rest);
+        res = await insforge.database.from('order_items').insert(strippedRows).select();
+      }
       if (res.error) throw res.error;
       if (res.data) insertedItems = res.data;
     } catch(err) {
@@ -23803,12 +23942,25 @@ function renderFoodGrid(filterText) {
 
     return `
       <div role="button" tabindex="0" class="pos-food-tile-img ${isCombo ? 'is-combo-tile' : ''} ${isAvailable ? '' : 'is-out-of-stock'} ${cartQty > 0 ? 'in-cart' : ''}" data-id="${escapeHtml(fId)}" data-name="${escapeHtml(fName)}" data-price="${priceNum}" data-mrp="${mrpNum}" data-is-combo="${isCombo}" data-combo-summary="${escapeHtml(comboSummary)}" data-available="${isAvailable}" data-tile-mode="${posTileMode}">
-        <div class="pos-tile-img-box">
-          <img src="${imgUrl}" alt="${escapeHtml(fName)}" onerror="this.src='/images/food_starters.png'" loading="lazy" />
-          ${isCombo ? `<span class="pos-combo-badge">🍱 COMBO</span>` : ''}
-          ${cartQty > 0 ? `<span class="pos-tile-badge">${cartQty} in cart</span>` : ''}
-          ${!isAvailable ? `<span style="position:absolute;bottom:4px;left:4px;right:4px;background:rgba(220,38,38,0.9);color:#fff;font-size:0.75rem;font-weight:800;padding:2px 4px;border-radius:4px;text-align:center;">Out of Stock</span>` : ''}
-        </div>
+        ${(() => {
+          const entMatch = enterpriseCatalog.findEnterpriseItemMatch?.(f);
+          if (entMatch && entMatch.pos_representation === 'color_shape') {
+            return `
+              <div class="pos-tile-shape-box shape-${escapeHtml(entMatch.pos_shape || 'square')}" style="background:${escapeHtml(entMatch.pos_color || '#f59e0b')};">
+                <span>${escapeHtml(fName.slice(0, 2).toUpperCase())}</span>
+                ${cartQty > 0 ? `<span class="pos-tile-badge">${cartQty} in cart</span>` : ''}
+              </div>
+            `;
+          }
+          return `
+            <div class="pos-tile-img-box">
+              <img src="${imgUrl}" alt="${escapeHtml(fName)}" onerror="this.src='/images/food_starters.png'" loading="lazy" />
+              ${isCombo ? `<span class="pos-combo-badge">🍱 COMBO</span>` : ''}
+              ${cartQty > 0 ? `<span class="pos-tile-badge">${cartQty} in cart</span>` : ''}
+              ${!isAvailable ? `<span style="position:absolute;bottom:4px;left:4px;right:4px;background:rgba(220,38,38,0.9);color:#fff;font-size:0.75rem;font-weight:800;padding:2px 4px;border-radius:4px;text-align:center;">Out of Stock</span>` : ''}
+            </div>
+          `;
+        })()}
         <div class="pos-tile-body">
           <div style="display:flex;align-items:flex-start;justify-content:space-between;gap:4px;">
             <span class="pos-tile-title" title="${escapeHtml(fName)}">${isCombo && posTileMode === 'compact' ? '<span class="pos-combo-inline-tag">🍱</span> ' : ''}${escapeHtml(fName)}</span>
@@ -23878,17 +24030,23 @@ function renderFoodGrid(filterText) {
         return;
       }
       const matchedSourceItem = source.find(item => String(item.id) === String(tile.dataset.id));
-      if (matchedSourceItem) {
-        addItemToPosCart(matchedSourceItem);
-      } else {
-        addItemToPosCart({
-          id: tile.dataset.id,
-          name: tile.dataset.name,
-          price: parseFloat(tile.dataset.price),
-          mrp: parseFloat(tile.dataset.mrp || '0'),
-          isCombo: tile.dataset.isCombo === 'true',
-          comboItemsSummary: tile.dataset.comboSummary || ''
+      const baseItem = matchedSourceItem || {
+        id: tile.dataset.id,
+        name: tile.dataset.name,
+        price: parseFloat(tile.dataset.price),
+        mrp: parseFloat(tile.dataset.mrp || '0'),
+        isCombo: tile.dataset.isCombo === 'true',
+        comboItemsSummary: tile.dataset.comboSummary || ''
+      };
+      const entMatch = enterpriseCatalog.findEnterpriseItemMatch?.(baseItem);
+      const hasVariants = entMatch && (enterpriseCatalog.getItemVariants?.(entMatch.id)?.length || 0) > 0;
+      const hasModifiers = entMatch && (enterpriseCatalog.getItemModifierGroups?.(entMatch.id)?.length || 0) > 0;
+      if (entMatch && (hasVariants || hasModifiers || entMatch.sold_by === 'weight')) {
+        enterpriseCatalog.openPosVariantModifierModal({ ...baseItem, ...entMatch, id: baseItem.id, item_uuid: entMatch.id }, (configured) => {
+          addItemToPosCart({ ...configured, id: baseItem.id, item_uuid: entMatch.id });
         });
+      } else {
+        addItemToPosCart(entMatch ? { ...baseItem, item_uuid: entMatch.id } : baseItem);
       }
     };
 
@@ -24553,9 +24711,34 @@ function initBillingPanel() {
     }
   });
 
-  // Quick Enter in food search: adds first filtered dish
+  // Quick Enter in food search: supports barcode / weight-embedded EAN-13 scan OR adds first filtered dish
   $('pos-food-search')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
+      const code = ($('pos-food-search')?.value || '').trim();
+      const s = posState.getStoreSettings?.();
+      if (code && s?.weight_barcodes_enabled && typeof posDomainWorkstation.parseWeightEmbeddedBarcode === 'function') {
+        const parsed = posDomainWorkstation.parseWeightEmbeddedBarcode(code);
+        if (parsed) {
+          const entMatch = enterpriseCatalog.findEnterpriseItemMatch?.({ sku: parsed.itemCode, barcode: parsed.itemCode, name: parsed.itemCode });
+          if (entMatch) {
+            e.preventDefault();
+            addItemToPosCart({ ...entMatch, id: entMatch.legacy_menu_id || entMatch.id, item_uuid: entMatch.id, sold_by: 'weight', qty: parsed.weightKg });
+            if ($('pos-food-search')) $('pos-food-search').value = '';
+            renderFoodGrid('');
+            return;
+          }
+        }
+      }
+      if (code) {
+        const exactItem = enterpriseCatalog.findEnterpriseItemMatch?.({ sku: code, barcode: code });
+        if (exactItem) {
+          e.preventDefault();
+          addItemToPosCart({ ...exactItem, id: exactItem.legacy_menu_id || exactItem.id, item_uuid: exactItem.id });
+          if ($('pos-food-search')) $('pos-food-search').value = '';
+          renderFoodGrid('');
+          return;
+        }
+      }
       const firstDishBtn = document.querySelector('#pos-food-grid .pos-food-tile-img, #pos-food-grid .pos-food-card');
       if (firstDishBtn) {
         e.preventDefault();

@@ -461,3 +461,105 @@ export function isValidTicketTransition(currentStatus, targetStatus) {
       return false;
   }
 }
+
+/**
+ * Enterprise Billing Calculator extending calculateOrderBilling with:
+ * - Multi-tax list (`taxes`: [{ id, name, rate, tax_type: 'included' | 'added', active }])
+ * - Tax-inclusive back-calculation (tax included in item prices vs added on top)
+ * - Fixed-amount OR percentage discount support
+ * - Loyalty redemption deduction (`loyaltyRedeemAmt`)
+ */
+export function calculateEnterpriseOrderBilling(params = {}) {
+  const {
+    items = [],
+    taxes = [],
+    discountPct = 0,
+    discountAmt = 0,
+    deliveryFee = 0,
+    coupon = null,
+    isInterstate = false,
+    loyaltyRedeemAmt = 0
+  } = params;
+
+  const base = calculateOrderBilling({
+    items,
+    discountPct,
+    discountAmt,
+    cgstRate: 0,
+    sgstRate: 0,
+    isInterstate,
+    deliveryFee,
+    coupon
+  });
+
+  const activeTaxes = (Array.isArray(taxes) ? taxes : []).filter(t => t && t.active !== false && safeNum(t.rate) > 0);
+  const netBase = round2(Math.max(0, base.subtotal - base.discountAmt));
+
+  // If no custom taxes configured, fall back to default 5% added GST via base engine
+  if (activeTaxes.length === 0) {
+    const std = calculateOrderBilling({ items, discountPct, discountAmt, cgstRate: 2.5, sgstRate: 2.5, isInterstate, deliveryFee, coupon });
+    const redeem = round2(Math.min(std.unroundedGrandTotal, Math.max(0, safeNum(loyaltyRedeemAmt, 0))));
+    const postLoyaltyUnrounded = round2(Math.max(0, std.unroundedGrandTotal - redeem));
+    const postLoyaltyRounded = Math.floor(postLoyaltyUnrounded);
+    return {
+      ...std,
+      loyaltyRedeemAmt: redeem,
+      unroundedGrandTotal: postLoyaltyUnrounded,
+      roundedGrandTotal: postLoyaltyRounded,
+      grandTotal: postLoyaltyRounded,
+      roundOff: round2(postLoyaltyRounded - postLoyaltyUnrounded),
+      taxBreakdown: std.totalGst > 0 ? [{ name: 'Restaurant GST 5%', rate: 5, tax_type: 'added', amount: std.totalGst }] : []
+    };
+  }
+
+  const taxBreakdown = [];
+  let addedTaxTotal = 0;
+  let includedTaxTotal = 0;
+
+  const taxableBase = Math.max(0, base.taxableValue);
+  for (const tax of activeTaxes) {
+    const rate = safeNum(tax.rate, 0);
+    const type = tax.tax_type === 'included' ? 'included' : 'added';
+    let amt = 0;
+    if (taxableBase > 0 && rate > 0) {
+      amt = type === 'included'
+        ? round2(taxableBase - (taxableBase / (1 + rate / 100)))
+        : round2(taxableBase * (rate / 100));
+    }
+    if (type === 'included') includedTaxTotal = round2(includedTaxTotal + amt);
+    else addedTaxTotal = round2(addedTaxTotal + amt);
+
+    taxBreakdown.push({
+      id: tax.id || null,
+      name: tax.name || `Tax ${rate}%`,
+      rate,
+      tax_type: type,
+      amount: amt
+    });
+  }
+
+  const totalTax = round2(addedTaxTotal + includedTaxTotal);
+  const halfAddedOrTotal = round2(totalTax / 2);
+  const redeem = round2(Math.min(netBase + addedTaxTotal + base.deliveryFee, Math.max(0, safeNum(loyaltyRedeemAmt, 0))));
+  const unroundedGrandTotal = round2(Math.max(0, netBase + addedTaxTotal + base.deliveryFee - redeem));
+  const roundedGrandTotal = Math.floor(unroundedGrandTotal);
+
+  return {
+    ...base,
+    cgstRate: isInterstate ? 0 : round2(activeTaxes.reduce((s, t) => s + safeNum(t.rate), 0) / 2),
+    cgstAmt: isInterstate ? 0 : halfAddedOrTotal,
+    cgstAmount: isInterstate ? 0 : halfAddedOrTotal,
+    sgstRate: isInterstate ? 0 : round2(activeTaxes.reduce((s, t) => s + safeNum(t.rate), 0) / 2),
+    sgstAmt: isInterstate ? 0 : round2(totalTax - halfAddedOrTotal),
+    sgstAmount: isInterstate ? 0 : round2(totalTax - halfAddedOrTotal),
+    totalGst: totalTax,
+    addedTaxTotal,
+    includedTaxTotal,
+    loyaltyRedeemAmt: redeem,
+    taxBreakdown,
+    unroundedGrandTotal,
+    roundedGrandTotal,
+    grandTotal: roundedGrandTotal,
+    roundOff: round2(roundedGrandTotal - unroundedGrandTotal)
+  };
+}

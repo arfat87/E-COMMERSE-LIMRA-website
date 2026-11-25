@@ -73,6 +73,17 @@ class PosStateStore {
     this._posEditingOrderId = null;
     this._posSelectedPlace = null;
     this._activePanelId = 'dashboard';
+    this._activeSubRoute = '';
+    this._activeStoreId = (typeof localStorage !== 'undefined' && localStorage.getItem('limra_active_store_id')) || 'all';
+    this._stores = [];
+    this._posDevices = [];
+    this._storeSettings = null;
+    this._paymentTypes = [];
+    this._taxes = [];
+    this._roles = [];
+    this._activeShift = null;
+    this._loyaltyConfig = { earn_percentage: 1.0, point_value_inr: 1.0, active: true };
+    this._activeStaffPermissions = null;
 
     // Normalized Indexes for O(1) lookups
     this._ordersById = new Map();
@@ -289,6 +300,94 @@ class PosStateStore {
   setActivePanelId(panelId) {
     this._activePanelId = panelId;
     posEvents.emit('panel:switched', panelId);
+  }
+
+  // ── Enterprise Multi-Store, Settings, RBAC & Shift Context ──────────
+  getActiveStoreId() {
+    return this._activeStoreId || 'all';
+  }
+
+  setActiveStoreId(storeId) {
+    const next = storeId || 'all';
+    const changed = this._activeStoreId !== next;
+    this._activeStoreId = next;
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem('limra_active_store_id', next);
+      }
+    } catch (e) {}
+    if (changed) {
+      posEvents.emit('store:changed', next);
+      if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+        try {
+          window.dispatchEvent(new CustomEvent('limra:store-changed', { detail: { storeId: next } }));
+        } catch (e) {}
+      }
+    }
+    return next;
+  }
+
+  getStores() { return this._stores; }
+  setStores(stores) {
+    this._stores = Array.isArray(stores) ? stores : [];
+    posEvents.emit('stores:updated', this._stores);
+    return this._stores;
+  }
+
+  getPosDevices() { return this._posDevices; }
+  setPosDevices(devices) {
+    this._posDevices = Array.isArray(devices) ? devices : [];
+    posEvents.emit('devices:updated', this._posDevices);
+    return this._posDevices;
+  }
+
+  getStoreSettings() { return this._storeSettings; }
+  setStoreSettings(settings) {
+    this._storeSettings = settings || null;
+    posEvents.emit('settings:updated', this._storeSettings);
+    return this._storeSettings;
+  }
+
+  getPaymentTypes() { return this._paymentTypes; }
+  setPaymentTypes(types) {
+    this._paymentTypes = Array.isArray(types) ? types : [];
+    posEvents.emit('payment_types:updated', this._paymentTypes);
+    return this._paymentTypes;
+  }
+
+  getTaxes() { return this._taxes; }
+  setTaxes(taxes) {
+    this._taxes = Array.isArray(taxes) ? taxes : [];
+    posEvents.emit('taxes:updated', this._taxes);
+    return this._taxes;
+  }
+
+  getRoles() { return this._roles; }
+  setRoles(roles) {
+    this._roles = Array.isArray(roles) ? roles : [];
+    posEvents.emit('roles:updated', this._roles);
+    return this._roles;
+  }
+
+  getActiveShift() { return this._activeShift; }
+  setActiveShift(shift) {
+    this._activeShift = shift || null;
+    posEvents.emit('shift:changed', this._activeShift);
+    return this._activeShift;
+  }
+
+  getLoyaltyConfig() { return this._loyaltyConfig; }
+  setLoyaltyConfig(cfg) {
+    this._loyaltyConfig = cfg || { earn_percentage: 1.0, point_value_inr: 1.0, active: true };
+    posEvents.emit('loyalty:updated', this._loyaltyConfig);
+    return this._loyaltyConfig;
+  }
+
+  getActiveStaffPermissions() { return this._activeStaffPermissions; }
+  setActiveStaffPermissions(perms) {
+    this._activeStaffPermissions = perms || null;
+    posEvents.emit('permissions:updated', this._activeStaffPermissions);
+    return this._activeStaffPermissions;
   }
 
   // ── Cache Persistence ───────────────────────────────────────────────

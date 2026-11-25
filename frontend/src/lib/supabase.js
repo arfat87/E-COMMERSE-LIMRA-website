@@ -1120,4 +1120,118 @@ export async function deleteOrder(orderId) {
   return data;
 }
 
+/**
+ * One-click / automatic seed helper: migrates legacy static menu.js items,
+ * menu_overrides, and localStorage custom categories into public.categories
+ * and public.items when public.items is empty.
+ */
+export async function syncLegacyMenuToDatabase(options = {}) {
+  const { force = false } = options;
+  try {
+    const { data: existingItems, error: checkErr } = await supabase
+      .from("items")
+      .select("id")
+      .limit(1);
+
+    if (checkErr) {
+      return { success: false, skipped: true, reason: checkErr.message };
+    }
+    if (!force && Array.isArray(existingItems) && existingItems.length > 0) {
+      return { success: true, skipped: true, reason: "Items table already populated" };
+    }
+
+    const [{ menuItems, categoryLabels, categoryEmojis, categoryTabOrder }, overrides, customDishes, taxesRes] = await Promise.all([
+      import("../data/menu.js"),
+      getMenuOverrides(true).catch(() => []),
+      getCustomDishes(true).catch(() => []),
+      supabase.from("taxes").select("id, name, apply_to_all").eq("active", true)
+    ]);
+
+    const defaultTaxIds = (taxesRes?.data || []).filter(t => t.apply_to_all).map(t => t.id);
+    const overrideMap = new Map((overrides || []).map(o => [String(o.id), o]));
+
+    let customCategories = [];
+    if (typeof localStorage !== "undefined") {
+      try {
+        const raw = localStorage.getItem("limra_custom_categories");
+        if (raw) customCategories = JSON.parse(raw) || [];
+      } catch {}
+    }
+
+    const palette = ["#10b981", "#3b82f6", "#f59e0b", "#ef4444", "#8b5cf6", "#06b6d4", "#ec4899", "#0f766e"];
+    const catSlugs = Array.from(new Set([
+      ...(categoryTabOrder || []),
+      ...Object.keys(categoryLabels || {}),
+      ...customCategories.map(c => c.key)
+    ])).filter(Boolean);
+
+    const categoryRows = catSlugs.map((slug, idx) => {
+      const custom = customCategories.find(c => c.key === slug);
+      return {
+        name: custom?.label || categoryLabels?.[slug] || slug,
+        slug,
+        color_hex: custom?.color_hex || palette[idx % palette.length],
+        emoji: custom?.emoji || categoryEmojis?.[slug] || "🍽️",
+        sort_order: idx,
+        active: true
+      };
+    });
+
+    if (categoryRows.length > 0) {
+      await supabase.from("categories").upsert(categoryRows, { onConflict: "slug" });
+    }
+
+    const { data: dbCategories } = await supabase.from("categories").select("id, slug");
+    const catIdBySlug = new Map((dbCategories || []).map(c => [c.slug, c.id]));
+
+    const allLegacy = [...(menuItems || []), ...(customDishes || [])];
+    const itemPayloads = [];
+    for (let idx = 0; idx < allLegacy.length; idx++) {
+      const base = allLegacy[idx];
+      const ov = overrideMap.get(String(base.id));
+      if (ov?.is_deleted) continue;
+
+      const catSlug = ov?.category || base.category || "biryani";
+      const gstApplicable = ov ? ov.gst_applicable !== false : base.gst_applicable !== false;
+      itemPayloads.push({
+        legacy_menu_id: String(base.id),
+        name: (ov?.name || base.name || "Dish").trim(),
+        category_id: catIdBySlug.get(catSlug) || null,
+        description: ov?.clean_description ?? ov?.description ?? base.description ?? "",
+        available_for_sale: ov ? ov.available !== false : base.available !== false,
+        sold_by: "each",
+        price: Number(ov?.price ?? base.price ?? 0),
+        cost: Number(base.cost ?? 0),
+        sku: `LIM-${String(base.id).replace(/[^a-zA-Z0-9]/g, "").toUpperCase()}`,
+        barcode: null,
+        is_composite: false,
+        track_stock: false,
+        pos_representation: (ov?.image || base.image) ? "image" : "color_shape",
+        color_hex: palette[idx % palette.length],
+        shape: "square",
+        image_url: ov?.image || base.image || null,
+        tax_ids: gstApplicable ? defaultTaxIds : [],
+        diet: ov?.diet || base.diet || (base.veg ? "veg" : "nonveg"),
+        featured: Boolean(ov?.featured ?? base.featured)
+      });
+    }
+
+    if (itemPayloads.length > 0) {
+      for (let i = 0; i < itemPayloads.length; i += 100) {
+        const chunk = itemPayloads.slice(i, i + 100);
+        await supabase.from("items").upsert(chunk, { onConflict: "legacy_menu_id" });
+      }
+    }
+
+    return {
+      success: true,
+      categoriesCount: categoryRows.length,
+      itemsCount: itemPayloads.length
+    };
+  } catch (err) {
+    console.warn("[syncLegacyMenuToDatabase] Notice:", err?.message || err);
+    return { success: false, error: err?.message || String(err) };
+  }
+}
+
 export default supabase;

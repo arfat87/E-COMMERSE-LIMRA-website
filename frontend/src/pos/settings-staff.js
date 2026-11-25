@@ -270,3 +270,97 @@ export function renderStaffList(staffMembers = null, tbodyId = 'staff-table-body
     `;
   }).join('');
 }
+
+// ── Loyverse Dual-Scope RBAC Permissions Definitions ─────────────────
+export const POS_PERMISSIONS_DEF = [
+  { key: 'accept_payments', label: 'Accept payments', hint: 'Allow completing sales & settling bills at POS' },
+  { key: 'apply_discounts_restricted', label: 'Apply discounts with restricted access', hint: 'Apply discounts on tickets & items' },
+  { key: 'change_taxes', label: 'Change taxes in a sale', hint: 'Override or toggle tax rates during billing' },
+  { key: 'open_cash_drawer_no_sale', label: 'Open cash drawer without making a sale', hint: 'Trigger cash drawer kick outside transactions' },
+  { key: 'view_all_receipts', label: 'View all receipts', hint: 'Browse completed receipts beyond own shift' },
+  { key: 'perform_refunds', label: 'Perform refunds', hint: 'Issue full or partial item refunds' },
+  { key: 'reprint_resend_receipts', label: 'Reprint and resend receipts', hint: 'Thermal reprint or email resend' },
+  { key: 'manage_items', label: 'Manage items', hint: 'Edit item prices, availability & variants on POS' },
+  { key: 'view_cost_of_items', label: 'View cost of items', hint: 'Display item cost price & gross margin' },
+  { key: 'change_settings', label: 'Change settings', hint: 'Modify printer or terminal settings on POS' },
+  { key: 'access_live_chat', label: 'Access live chat support', hint: 'Open live support channel' }
+];
+
+export const BACKOFFICE_PERMISSIONS_DEF = [
+  { key: 'view_sales_reports', label: 'View sales reports', hint: 'Access sales analytics, Z-reports & exports' },
+  { key: 'cancel_receipts', label: 'Cancel receipts', hint: 'Void receipts & reverse stock/loyalty' },
+  { key: 'manage_items', label: 'Manage items', hint: 'CRUD catalog, categories, modifiers & discounts' },
+  { key: 'view_cost_of_items', label: 'View cost of items', hint: 'See unit cost & inventory valuation reports' },
+  { key: 'manage_employees', label: 'Manage employees', hint: 'Create staff, assign PINs & manage roles' },
+  { key: 'manage_customers', label: 'Manage customers', hint: 'Edit customer profiles, CRM & loyalty balances' },
+  { key: 'manage_feature_settings', label: 'Manage feature settings', hint: 'Toggle Shifts, Timeclock, KOT & Open Tickets' },
+  { key: 'manage_billing', label: 'Manage billing and subscriptions', hint: 'View billing & subscription plan settings' },
+  { key: 'manage_payment_types', label: 'Manage payment types', hint: 'Configure Cash, Card, UPI & aggregator methods' },
+  { key: 'manage_loyalty', label: 'Manage loyalty program', hint: 'Set points earning & redemption rates' },
+  { key: 'manage_taxes', label: 'Manage taxes', hint: 'Configure tax rates & inclusive/added rules' },
+  { key: 'manage_pos_devices', label: 'Manage POS devices', hint: 'Register & activate POS terminals' }
+];
+
+export function getDefaultPermissionsForRole(roleName) {
+  const norm = normalizeStaffRole(roleName);
+  const allTrue = (defs) => Object.fromEntries(defs.map(d => [d.key, true]));
+  const allFalse = (defs) => Object.fromEntries(defs.map(d => [d.key, false]));
+
+  if (norm === 'owner' || norm === 'admin') {
+    return { pos: allTrue(POS_PERMISSIONS_DEF), backoffice: allTrue(BACKOFFICE_PERMISSIONS_DEF) };
+  }
+  if (norm === 'manager') {
+    const bo = allTrue(BACKOFFICE_PERMISSIONS_DEF);
+    bo.manage_billing = false;
+    return { pos: allTrue(POS_PERMISSIONS_DEF), backoffice: bo };
+  }
+  if (norm === 'cashier') {
+    const pos = allFalse(POS_PERMISSIONS_DEF);
+    pos.accept_payments = true;
+    pos.apply_discounts_restricted = true;
+    pos.reprint_resend_receipts = true;
+    return { pos, backoffice: allFalse(BACKOFFICE_PERMISSIONS_DEF) };
+  }
+  return { pos: allFalse(POS_PERMISSIONS_DEF), backoffice: allFalse(BACKOFFICE_PERMISSIONS_DEF) };
+}
+
+export async function loadRolesFromDB() {
+  try {
+    const { data, error } = await insforge.from('roles').select('*').order('is_system', { ascending: false }).order('name');
+    if (error) throw error;
+    const rows = Array.isArray(data) ? data : [];
+    posState.setRoles(rows);
+    return rows;
+  } catch (err) {
+    console.warn('[RBAC] loadRolesFromDB notice:', err?.message || err);
+    return posState.getRoles() || [];
+  }
+}
+
+/**
+ * Checks granular Loyverse POS or Back-Office permission for the active staff/admin user.
+ * @param {'pos'|'backoffice'} scope
+ * @param {string} key
+ * @param {object|null} userOverride
+ */
+export function canPermission(scope, key, userOverride = null) {
+  const activePerms = posState.getActiveStaffPermissions?.();
+  if (activePerms && activePerms[scope] && typeof activePerms[scope][key] === 'boolean') {
+    return activePerms[scope][key];
+  }
+  const user = userOverride || posState.getCurrentUser();
+  const role = normalizeStaffRole(user?.role || 'owner');
+  if (role === 'owner') return true;
+
+  const roles = posState.getRoles() || [];
+  const matched = roles.find(r =>
+    (user?.role_id && String(r.id) === String(user.role_id)) ||
+    String(r.name || '').toLowerCase() === role
+  );
+  if (matched) {
+    const map = scope === 'pos' ? matched.pos_permissions : matched.backoffice_permissions;
+    if (map && typeof map[key] === 'boolean') return map[key];
+  }
+  const fallback = getDefaultPermissionsForRole(role);
+  return Boolean(fallback[scope]?.[key]);
+}

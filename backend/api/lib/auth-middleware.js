@@ -59,26 +59,51 @@ export async function authenticateUser(req) {
     const user = authData.user;
     const cleanEmail = (user.email || "").toLowerCase().trim();
 
-    // Check admin_users table for assigned role
+    // Check admin_users table + linked granular role permissions
     let role = "customer";
+    let roleId = null;
+    let posPermissions = {};
+    let backofficePermissions = {};
+    let storeId = null;
     try {
       const { data: adminRows } = await supabase
         .from("admin_users")
-        .select("role, email, user_id")
+        .select("role, role_id, store_id, email, user_id")
         .or(`user_id.eq.${user.id},email.eq.${cleanEmail}`)
         .limit(1);
 
       if (adminRows && adminRows.length > 0) {
         role = (adminRows[0].role || "admin").toLowerCase().trim();
+        roleId = adminRows[0].role_id || null;
+        storeId = adminRows[0].store_id || null;
+        if (roleId) {
+          const { data: roleRow } = await supabase
+            .from("roles")
+            .select("pos_permissions, backoffice_permissions")
+            .eq("id", roleId)
+            .maybeSingle();
+          if (roleRow) {
+            posPermissions = roleRow.pos_permissions || {};
+            backofficePermissions = roleRow.backoffice_permissions || {};
+          }
+        }
       }
     } catch (dbErr) {
       console.warn("[Auth Middleware Role Lookup Notice]:", dbErr.message);
     }
 
-    return { user, role, error: null };
+    return { user, role, roleId, storeId, posPermissions, backofficePermissions, error: null };
   } catch (err) {
     return { user: null, role: null, error: err.message || "Authentication error" };
   }
+}
+
+export function hasGranularPermission(auth, scope, key) {
+  if (!auth) return false;
+  if ((auth.role || "").toLowerCase() === "owner") return true;
+  const map = scope === "pos" ? auth.posPermissions : auth.backofficePermissions;
+  if (map && typeof map[key] === "boolean") return map[key];
+  return hasRequiredRole(auth.role, ["owner", "admin", "manager"]);
 }
 
 /**

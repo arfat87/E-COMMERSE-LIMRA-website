@@ -185,19 +185,35 @@ export function addToPosCart(food, customNote = '') {
   }
 
   const note = (customNote || food.notes || '').trim();
-  const addQty = Math.max(1, parseInt(food.qty, 10) || 1);
+  const isWeight = food.sold_by === 'weight';
+  const rawQty = parseFloat(food.qty);
+  const addQty = isWeight
+    ? Math.max(0.01, Number.isFinite(rawQty) ? Number(rawQty.toFixed(3)) : 1)
+    : Math.max(1, parseInt(food.qty, 10) || 1);
+  const varKey = food.variant_id || '';
+  const modKey = Array.isArray(food.modifier_selections) && food.modifier_selections.length
+    ? JSON.stringify(food.modifier_selections.map(m => m.optionId || m.optionName))
+    : '';
   const cart = posState.getPosCart();
 
   const existing = cart.find(i =>
     ((food.id && i.id === food.id) || i.name.toLowerCase() === food.name.toLowerCase()) &&
-    (i.notes || '').trim() === note
+    (i.notes || '').trim() === note &&
+    String(i.variant_id || '') === String(varKey) &&
+    (i._modKey || '') === modKey
   );
 
   if (existing) {
-    existing.qty += addQty;
+    existing.qty = isWeight ? Number((Number(existing.qty) + addQty).toFixed(3)) : (existing.qty + addQty);
   } else {
     cart.push({
       id: food.id || null,
+      item_uuid: food.item_uuid || null,
+      variant_id: food.variant_id || null,
+      variant_name: food.variant_name || null,
+      modifier_selections: Array.isArray(food.modifier_selections) ? food.modifier_selections : [],
+      _modKey: modKey,
+      sold_by: food.sold_by || 'each',
       name: food.name,
       price: Number(food.price || 0),
       mrp: Number(food.mrp || 0),
@@ -218,11 +234,13 @@ export function addToPosCart(food, customNote = '') {
 export function updatePosCartQuantity(idx, delta) {
   const cart = posState.getPosCart();
   if (typeof idx !== 'number' || !cart[idx]) return;
-  const newQty = Number(cart[idx].qty || 1) + Number(delta);
+  const isWeight = cart[idx].sold_by === 'weight';
+  const step = isWeight ? Number(delta) : Math.trunc(Number(delta));
+  const newQty = Number(cart[idx].qty || 1) + step;
   if (newQty <= 0) {
     cart.splice(idx, 1);
   } else {
-    cart[idx].qty = Math.max(1, Math.floor(newQty));
+    cart[idx].qty = isWeight ? Math.max(0.01, Number(newQty.toFixed(3))) : Math.max(1, Math.floor(newQty));
   }
   posState.setPosCart(cart);
 }
@@ -310,4 +328,22 @@ export function closeOrderDetailDrawer() {
     backdrop.classList.remove('open');
     backdrop.style.display = 'none';
   }
+}
+
+
+/**
+ * Parses weight-embedded EAN-13 scale barcodes (prefix 20..29: PP IIIII WWWWW C).
+ * Returns { itemCode, weightKg } or null.
+ */
+export function parseWeightEmbeddedBarcode(barcode) {
+  const digits = String(barcode || '').replace(/\D/g, '');
+  if (digits.length !== 13) return null;
+  const prefix = parseInt(digits.slice(0, 2), 10);
+  if (prefix < 20 || prefix > 29) return null;
+  const itemCode = digits.slice(2, 7);
+  const grams = parseInt(digits.slice(7, 12), 10);
+  return {
+    itemCode,
+    weightKg: Number((grams / 1000).toFixed(3))
+  };
 }

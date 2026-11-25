@@ -86,6 +86,8 @@
     </div>
 
     <nav class="adm-nav">
+      <div class="adm-nav-section-title">Live Operations</div>
+
       <!-- 1. Dashboard -->
       <button data-panel="dashboard" class="adm-nav-item active" data-tooltip="Dashboard" title="Dashboard" aria-label="Dashboard">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6"/></svg></span>
@@ -98,14 +100,14 @@
         <span class="adm-nav-label">POS Billing</span>
       </button>
 
-      <!-- 2B. ONLINE ORDER: Dedicated Website & Table QR Orders -->
+      <!-- 2B. ONLINE ORDER -->
       <button data-panel="online-orders" class="adm-nav-item" data-tooltip="Online Orders" title="Online Orders (Website Delivery, Pickup &amp; Table QR)" aria-label="Online Orders">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z"/></svg></span>
         <span class="adm-nav-label">Online Order</span>
         <span id="pending-online-badge" class="adm-nav-badge adm-hidden" style="background:#10b981;color:#fff;" title="Pending Online Orders">0</span>
       </button>
 
-      <!-- 3. Orders Hub (Live, Hold, Closed) -->
+      <!-- 3. Orders Hub -->
       <button data-panel="orders" class="adm-nav-item" data-tooltip="Orders Hub" title="Orders Hub (Live, Hold, Closed)" aria-label="Orders Hub">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"/></svg></span>
         <span class="adm-nav-label">Orders Hub</span>
@@ -120,48 +122,140 @@
       </button>
 
       <!-- 5. Kitchen KDS -->
-      <button data-panel="kitchen" class="adm-nav-item" data-tooltip="Kitchen KDS &amp; KOT" title="Kitchen Display System" aria-label="Kitchen KDS">
+      <button data-panel="kitchen" class="adm-nav-item" data-tooltip="Kitchen KDS" title="Kitchen Display System" aria-label="Kitchen KDS">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg></span>
         <span class="adm-nav-label">Kitchen KDS</span>
         <span id="pending-kitchen-badge" class="adm-nav-badge adm-hidden" title="Pending KOTs">0</span>
       </button>
 
-      <!-- 6. Menu & Catalog Hub (Dishes, Combos, Coupons, Places) -->
-      <button data-panel="foods" class="adm-nav-item" data-tooltip="Menu &amp; Catalog" title="Menu &amp; Catalog (Dishes, Combos, Coupons, Places)" aria-label="Menu &amp; Catalog">
-        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg></span>
-        <span class="adm-nav-label">Menu &amp; Catalog</span>
-      </button>
+      <div class="adm-nav-divider"></div>
+      <div class="adm-nav-section-title">Back-Office Modules</div>
 
-      <!-- 7. Stock & FIFO -->
-      <button data-panel="stock" class="adm-nav-item" data-tooltip="Stock &amp; FIFO Inventory" title="Stock &amp; FIFO Inventory" aria-label="Stock &amp; FIFO Inventory">
-        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg></span>
-        <span class="adm-nav-label">Stock &amp; FIFO</span>
-      </button>
+      <!-- Module 1: Reports (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="reports">
+        <button type="button" data-panel="daily-sales-report" id="btn-admin-nav-sales-report" class="adm-nav-item adm-accordion-trigger" data-tooltip="Reports &amp; Sales" title="Reports &amp; Sales" aria-label="Reports &amp; Sales" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg></span>
+          <span class="adm-nav-label">Reports</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/sales-summary">Sales summary</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-item">Sales by item</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-category">Sales by category</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-employee">Sales by employee</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-payment">Sales by payment type</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/receipts">Receipts</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-modifier">Sales by modifier</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/discounts">Discounts</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/taxes">Taxes</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/shifts">Shifts &amp; Z-Reports</button>
+        </div>
+      </div>
 
-      <!-- 8. Customers Directory -->
-      <button data-panel="customers" class="adm-nav-item" data-tooltip="Customer Directory" title="Customer Directory &amp; Order History" aria-label="Customers">
+      <!-- Module 2: Items (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="items">
+        <button type="button" data-panel="foods" class="adm-nav-item adm-accordion-trigger" data-tooltip="Menu &amp; Catalog" title="Menu &amp; Catalog" aria-label="Menu &amp; Catalog" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg></span>
+          <span class="adm-nav-label">Items</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/list">Item list</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/categories">Categories</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/modifiers">Modifiers</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/discounts">Discounts</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/legacy-dishes">Menu Cards &amp; Combos</button>
+        </div>
+      </div>
+
+      <!-- Module 3: Inventory Management (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="inventory">
+        <button type="button" data-panel="stock" class="adm-nav-item adm-accordion-trigger" data-tooltip="Stock &amp; FIFO Inventory" title="Stock &amp; FIFO Inventory" aria-label="Stock &amp; FIFO Inventory" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg></span>
+          <span class="adm-nav-label">Inventory</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/overview">Stock overview &amp; FIFO</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/purchase-orders">Purchase orders</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/transfers">Transfer orders</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/adjustments">Stock adjustments</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/counts">Inventory counts</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/production">Production (Recipes)</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/history">Inventory history</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/valuation">Inventory valuation</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/labels">Label printing</button>
+        </div>
+      </div>
+
+      <!-- Module 4: Employees (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="employees">
+        <button type="button" data-panel="staff-manager" class="adm-nav-item adm-accordion-trigger" data-tooltip="Staff Manager" title="Staff &amp; Employees" aria-label="Staff Manager" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2"/></svg></span>
+          <span class="adm-nav-label">Employees</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/employees/list">Employee list</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/employees/access-rights">Access rights</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/employees/timecards">Timecards</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/employees/waiters">Waiter Roster &amp; Duties</button>
+        </div>
+      </div>
+
+      <!-- Module 5: Customers -->
+      <button data-panel="customers" class="adm-nav-item" data-tooltip="Customers" title="Customer Directory &amp; Loyalty" aria-label="Customers">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z"/></svg></span>
         <span class="adm-nav-label">Customers</span>
       </button>
 
-      <!-- 8b. Staff & Waiter Manager -->
-      <button data-panel="staff-manager" class="adm-nav-item" data-tooltip="Staff Manager" title="Staff &amp; Waiter Manager (Roles, Work Duties &amp; History)" aria-label="Staff Manager">
-        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2"/></svg></span>
-        <span class="adm-nav-label">Staff Manager</span>
-      </button>
+      <!-- Module 6: Integrations (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="integrations">
+        <button type="button" class="adm-nav-item adm-accordion-trigger" data-accordion-toggle="integrations" data-tooltip="Integrations" title="Integrations &amp; API Tokens" aria-label="Integrations" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M11 4a2 2 0 114 0v1a1 1 0 001 1h3a1 1 0 011 1v3a1 1 0 01-1 1h-1a2 2 0 100 4h1a1 1 0 011 1v3a1 1 0 01-1 1h-3a1 1 0 01-1-1v-1a2 2 0 10-4 0v1a1 1 0 01-1 1H7a1 1 0 01-1-1v-3a1 1 0 00-1-1H4a2 2 0 110-4h1a1 1 0 001-1V7a1 1 0 011-1h3a1 1 0 001-1V4z"/></svg></span>
+          <span class="adm-nav-label">Integrations</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/integrations/apps">Apps &amp; Webhooks</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/integrations/tokens">Access tokens</button>
+        </div>
+      </div>
 
-      <!-- 9. Reports & Sales Hub (Daily Bills, Dishes, Revenue) -->
-      <button data-panel="daily-sales-report" id="btn-admin-nav-sales-report" class="adm-nav-item" data-tooltip="Reports &amp; Sales Hub" title="Reports &amp; Sales Hub (Daily Bills, Dishes, Revenue)" aria-label="Reports &amp; Sales Hub">
-        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg></span>
-        <span class="adm-nav-label">Reports &amp; Sales</span>
-      </button>
+      <!-- Module 7: Settings (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="settings">
+        <button type="button" data-panel="settings" class="adm-nav-item adm-accordion-trigger" data-tooltip="Settings" title="Settings &amp; Configuration" aria-label="Settings" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg></span>
+          <span class="adm-nav-label">Settings</span>
+          <span id="pending-bookings-badge" class="adm-nav-badge adm-hidden" title="Pending Table Bookings">0</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/features">Features</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/billing">Billing &amp; subscriptions</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/payments">Payment types</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/loyalty">Loyalty</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/taxes">Taxes</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/receipt">Receipt</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/stores">Stores</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/pos-devices">POS devices</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/settings/legacy">Printer &amp; Restaurant Profile</button>
+        </div>
+      </div>
 
-      <!-- 9. Settings Hub -->
-      <button data-panel="settings" class="adm-nav-item" data-tooltip="Settings &amp; Configuration" title="Settings &amp; Configuration" aria-label="Settings &amp; Configuration">
-        <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg></span>
-        <span class="adm-nav-label">Settings</span>
-        <span id="pending-bookings-badge" class="adm-nav-badge adm-hidden" title="Pending Table Bookings">0</span>
-      </button>
+      <!-- Module 8: Help (Accordion) -->
+      <div class="adm-accordion-group" data-accordion-group="help">
+        <button type="button" class="adm-nav-item adm-accordion-trigger" data-accordion-toggle="help" data-tooltip="Help &amp; Support" title="Help &amp; Support" aria-label="Help &amp; Support" aria-expanded="false">
+          <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M8.228 9c.549-1.165 2.03-2 3.772-2 2.21 0 4 1.343 4 3 0 1.4-1.278 2.575-3.006 2.907-.542.104-.994.54-.994 1.093m0 3h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z"/></svg></span>
+          <span class="adm-nav-label">Help</span>
+          <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </button>
+        <div class="adm-accordion-children">
+          <button type="button" class="adm-accordion-subitem" data-route="#/help/center">Help center</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/help/community">Community</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/help/live-chat">Live chat</button>
+        </div>
+      </div>
     </nav>
 
     <div class="adm-sidebar-foot">
@@ -186,6 +280,28 @@
         <span class="adm-header-env-pill">LIMRA POS</span>
       </div>
       <div class="adm-header-actions" style="position: relative;">
+        <!-- Active Store Switcher -->
+        <div class="ent-header-store-wrap" title="Active Store Filter">
+          <span>🏪</span>
+          <select id="header-store-select" class="ent-header-store-select" aria-label="Active Store">
+            <option value="all">All Stores</option>
+          </select>
+        </div>
+        <!-- Shift Status / Cash Drawer -->
+        <button type="button" id="header-shift-btn" class="ent-header-pill-btn" title="Cash Drawer Shift">
+          <span>💵</span>
+          <span id="header-shift-label">Shift</span>
+        </button>
+        <!-- Employee Time Clock -->
+        <button type="button" id="header-timeclock-btn" class="ent-header-pill-btn adm-hidden" title="Clock In / Out">
+          <span>⏱️</span>
+          <span id="header-timeclock-label">Clock In</span>
+        </button>
+        <!-- POS PIN Lock / Switch User -->
+        <button type="button" id="header-pin-lock-btn" class="ent-header-pill-btn" title="Switch Staff via POS PIN">
+          <span>🔐</span>
+          <span id="header-pin-label">PIN</span>
+        </button>
         <!-- Print Queue & Retry Hub -->
         <button type="button" id="btn-print-queue" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:0.25rem 0.55rem;border-radius:8px;background:#f8fafc;display:inline-flex;align-items:center;gap:4px;margin-right:0.25rem;cursor:pointer;" title="View Print Queue & Retry Jobs">
           <span>🗂️ Queue</span>
@@ -2082,6 +2198,7 @@
 
         <!-- 4. Customer Cards Grid -->
         <div id="customers-list" class="adm-customer-grid" style="display:grid;grid-template-columns:repeat(auto-fill, minmax(320px, 1fr));gap:1rem;"></div>
+        <div id="customers-pagination" style="margin-top:1rem;"></div>
       </section>
 
       <!-- Staff & Waiter Manager Section -->
@@ -4451,6 +4568,16 @@
           <strong>Loading Stock Management...</strong>
         </div>
       </section>
+
+      <!-- Enterprise Dynamic Module Workspaces -->
+      <section id="panel-enterprise-reports" class="adm-panel"></section>
+      <section id="panel-enterprise-items" class="adm-panel"></section>
+      <section id="panel-enterprise-employees" class="adm-panel"></section>
+      <section id="panel-enterprise-integrations" class="adm-panel"></section>
+      <section id="panel-enterprise-settings" class="adm-panel"></section>
+      <section id="panel-enterprise-help" class="adm-panel"></section>
+      <section id="panel-enterprise-shifts" class="adm-panel"></section>
+      <section id="panel-customer-display" class="adm-panel"></section>
     </div>
   </div>
 </div>
@@ -7301,6 +7428,57 @@
       </div>
     </form>
   </div>
+</div>
+
+<!-- ENTERPRISE MODALS: POS PIN PAD, VARIANT/MODIFIER PICKER, REFUND, SHIFT, GENERIC -->
+<div id="ent-pin-lock-modal" class="adm-hold-modal" style="display:none;align-items:center;justify-content:center;z-index:10090;">
+  <div class="adm-hold-modal-content" style="max-width:360px;background:#fff;border-radius:18px;overflow:hidden;">
+    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h3 id="ent-pin-modal-title" style="margin:0;font-size:1.05rem;font-weight:800;">🔐 POS Staff PIN</h3>
+        <p id="ent-pin-modal-sub" style="margin:2px 0 0;font-size:0.75rem;color:#94a3b8;">Enter 4–6 digit personal PIN</p>
+      </div>
+      <button type="button" id="ent-pin-close-btn" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
+    </div>
+    <div style="padding:1.25rem;text-align:center;">
+      <div id="ent-pin-error" style="display:none;background:#fef2f2;color:#b91c1c;border:1px solid #fecaca;border-radius:8px;padding:0.45rem 0.7rem;font-size:0.78rem;font-weight:700;margin-bottom:0.5rem;"></div>
+      <div class="ent-pin-dots" id="ent-pin-dots">
+        <span class="ent-pin-dot"></span><span class="ent-pin-dot"></span><span class="ent-pin-dot"></span><span class="ent-pin-dot"></span><span class="ent-pin-dot"></span><span class="ent-pin-dot"></span>
+      </div>
+      <div class="ent-pin-keypad" id="ent-pin-keypad">
+        <button type="button" class="ent-pin-key" data-key="1">1</button>
+        <button type="button" class="ent-pin-key" data-key="2">2</button>
+        <button type="button" class="ent-pin-key" data-key="3">3</button>
+        <button type="button" class="ent-pin-key" data-key="4">4</button>
+        <button type="button" class="ent-pin-key" data-key="5">5</button>
+        <button type="button" class="ent-pin-key" data-key="6">6</button>
+        <button type="button" class="ent-pin-key" data-key="7">7</button>
+        <button type="button" class="ent-pin-key" data-key="8">8</button>
+        <button type="button" class="ent-pin-key" data-key="9">9</button>
+        <button type="button" class="ent-pin-key" data-key="clear" style="font-size:0.85rem;color:#dc2626;">Clear</button>
+        <button type="button" class="ent-pin-key" data-key="0">0</button>
+        <button type="button" class="ent-pin-key" data-key="back" style="font-size:0.95rem;">⌫</button>
+      </div>
+      <button type="button" id="ent-pin-submit-btn" class="adm-btn adm-btn-primary" style="width:100%;margin-top:1rem;font-weight:800;">Verify &amp; Unlock</button>
+    </div>
+  </div>
+</div>
+
+<div id="ent-pos-variant-modifier-modal" class="adm-hold-modal" style="display:none;align-items:center;justify-content:center;z-index:10085;">
+  <div class="adm-hold-modal-content" style="max-width:520px;max-height:88vh;overflow-y:auto;background:#fff;border-radius:16px;">
+    <div style="padding:1rem 1.25rem;background:#0f766e;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+      <div>
+        <h3 id="ent-vm-title" style="margin:0;font-size:1.05rem;font-weight:800;">Customize Item</h3>
+        <p id="ent-vm-sub" style="margin:2px 0 0;font-size:0.75rem;color:#ccfbf1;">Select variant, weight/qty, or add-ons</p>
+      </div>
+      <button type="button" id="ent-vm-close-btn" style="background:rgba(255,255,255,0.15);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
+    </div>
+    <div id="ent-vm-body" style="padding:1.15rem;"></div>
+  </div>
+</div>
+
+<div id="ent-generic-modal" class="adm-hold-modal" style="display:none;align-items:center;justify-content:center;z-index:10080;">
+  <div id="ent-generic-modal-card" class="adm-hold-modal-content" style="max-width:660px;max-height:90vh;overflow-y:auto;background:#fff;border-radius:16px;"></div>
 </div>
 
 <!-- ORDER DETAIL SLIDE-OVER DRAWER (Independent overlay across all POS panels) -->

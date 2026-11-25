@@ -371,8 +371,9 @@ async function init() {
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
 
-  // 🚀 In npm run dev (localhost), bypass login screen and redirect directly to admin.html
-  if (isLocalDev && !isStrict) {
+  // 🚀 Only bypass login screen in local dev when explicitly opted in via VITE_DEV_AUTO_LOGIN=true
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
+  if (isLocalDev && allowDevAutoLogin && !isStrict) {
     window.location.replace('/admin.html');
     return;
   }
