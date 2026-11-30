@@ -29,6 +29,12 @@ export async function getAccessToken() {
   }
 }
 
+/** Optional absolute API origin for packaged shells (Android/Capacitor). Empty = same origin. */
+export function apiUrl(url) {
+  const base = String((typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '').replace(/\/+$/, '');
+  return base && url.startsWith('/') ? `${base}${url}` : url;
+}
+
 export async function staffFetch(url, { method = 'GET', body, query } = {}) {
   const token = await getAccessToken();
   if (!token) {
@@ -37,7 +43,7 @@ export async function staffFetch(url, { method = 'GET', body, query } = {}) {
     throw err;
   }
   const qs = query ? `?${new URLSearchParams(query).toString()}` : '';
-  const res = await fetch(`${url}${qs}`, {
+  const res = await fetch(`${apiUrl(url)}${qs}`, {
     method,
     headers: {
       'Content-Type': 'application/json',

@@ -5,13 +5,14 @@
  * Strictly bypasses API requests, Razorpay, Supabase, and dynamic database endpoints.
  */
 
-const CACHE_NAME = 'limra-pwa-v2.3';
+const CACHE_NAME = 'limra-pwa-v2.4';
 
 const STATIC_PRECACHE = [
   '/',
   '/index.html',
   '/admin.html',
   '/admin-login.html',
+  '/portal.html',
   '/privacy.html',
   '/table/index.html',
   '/table/qr-admin.html',
@@ -148,13 +149,16 @@ self.addEventListener('fetch', (event) => {
             return (await caches.match('/admin-login.html')) || (await caches.match('/'));
           }
           if (
-            url.pathname.includes('/admin') ||
             url.pathname.includes('/cashier') ||
             url.pathname.includes('/waiter') ||
             url.pathname.includes('/delivery') ||
             url.pathname.includes('/kitchen') ||
-            url.pathname.includes('/stock-user')
+            url.pathname.includes('/stock-user') ||
+            url.pathname.includes('/portal')
           ) {
+            return (await caches.match('/portal.html')) || (await caches.match('/admin.html')) || (await caches.match('/'));
+          }
+          if (url.pathname.includes('/admin')) {
             return (await caches.match('/admin.html')) || (await caches.match('/'));
           }
           if (url.pathname.includes('/table/qr-admin')) {

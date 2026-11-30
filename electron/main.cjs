@@ -69,6 +69,37 @@ function getDistDirectory() {
  * Starts a lightweight local HTTP server on 127.0.0.1
  * This eliminates all file:// protocol restrictions (CORS, broken absolute paths, MIME issues)
  */
+/**
+ * Forwards `/api/*` calls from the packaged desktop app to the hosted LIMRA backend.
+ * Set LIMRA_API_ORIGIN (e.g. https://your-app.vercel.app) before launching.
+ * Without it, API calls fail with a clear 503 instead of returning HTML.
+ */
+function proxyApiRequest(req, res) {
+  const origin = String(process.env.LIMRA_API_ORIGIN || '').trim().replace(/\/+$/, '');
+  if (!/^https?:\/\//i.test(origin)) {
+    res.writeHead(503, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: 'LIMRA_API_ORIGIN is not configured for the desktop app.' }));
+    return;
+  }
+  const target = new URL(origin + req.url);
+  const lib = target.protocol === 'https:' ? require('https') : http;
+  const headers = { ...req.headers, host: target.host };
+  delete headers.origin;
+  delete headers.referer;
+  const upstream = lib.request(
+    { protocol: target.protocol, hostname: target.hostname, port: target.port || undefined, path: target.pathname + target.search, method: req.method, headers },
+    (upRes) => {
+      res.writeHead(upRes.statusCode || 502, upRes.headers);
+      upRes.pipe(res);
+    }
+  );
+  upstream.on('error', (err) => {
+    if (!res.headersSent) res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ success: false, error: `API proxy failed: ${err.message}` }));
+  });
+  req.pipe(upstream);
+}
+
 function startLocalServer(distDir) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
@@ -78,11 +109,18 @@ function startLocalServer(distDir) {
         let reqPath = decodeURIComponent(rawUrl);
 
         // Normalize default routing
+        if (reqPath.startsWith('/api/')) {
+          return proxyApiRequest(req, res);
+        }
         if (reqPath === '/' || reqPath === '') reqPath = '/admin.html';
         if (reqPath === '/admin') reqPath = '/admin.html';
         if (reqPath === '/admin-login') reqPath = '/admin-login.html';
         if (reqPath === '/table') reqPath = '/table/index.html';
         if (reqPath === '/stock-manager') reqPath = '/stock-manager/index.html';
+        // Dedicated staff role portals share one entry page (role is read from the URL path)
+        if (['/cashier', '/waiter', '/delivery', '/kitchen', '/stock-user'].includes(reqPath.replace(/\/+$/, ''))) {
+          reqPath = '/portal.html';
+        }
 
         let targetFile = path.join(distDir, reqPath);
 

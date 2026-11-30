@@ -94,7 +94,8 @@ const TEST_STEPS = [
   { name: "50. Phase 1 Database, RBAC Toggles, Delivery Auto-Routing & Customer Profile Foundation", cmd: "node --test backend/tests/phase1-database-security-foundation.test.mjs" },
   { name: "51. Phase 2 Offline Billing Reload Persistence & Service Worker Bundle Precaching", cmd: "node --test backend/tests/phase2-offline-reload-and-sw.test.mjs" },
   { name: "52. Phase 3 Website Phone/Email Login Fix, Editable Account & Blinkit Google Maps Gate", cmd: "node --test backend/tests/phase3-website-login-account-maps.test.mjs" },
-  { name: "53. Phase 4 Master Admin Controls & Dedicated Role Portals (Cashier/Waiter/Delivery/Kitchen/Stock)", cmd: "node --test backend/tests/phase4-master-access-role-portals.test.mjs" }
+  { name: "53. Phase 4 Master Admin Controls & Dedicated Role Portals (Cashier/Waiter/Delivery/Kitchen/Stock)", cmd: "node --test backend/tests/phase4-master-access-role-portals.test.mjs" },
+  { name: "54. Phase 5 Multi-Platform Packaging (PWA / Electron / Android) & Printer Sync", cmd: "node --test backend/tests/phase5-multiplatform-packaging.test.mjs" }
 ];
 
 let allPassed = true;

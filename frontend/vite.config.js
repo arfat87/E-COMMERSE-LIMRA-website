@@ -13,6 +13,7 @@ function limraSwAssetManifest() {
         '/index.html',
         '/admin.html',
         '/admin-login.html',
+        '/portal.html',
         '/privacy.html',
         '/table/index.html',
         '/table/qr-admin.html'
@@ -26,7 +27,7 @@ function limraSwAssetManifest() {
       fs.writeFileSync(
         path.join(outDir, 'sw-assets.json'),
         JSON.stringify({
-          cacheVersion: 'limra-pwa-v2.3',
+          cacheVersion: 'limra-pwa-v2.4',
           generatedAt: new Date().toISOString(),
           assets
         }, null, 2),
