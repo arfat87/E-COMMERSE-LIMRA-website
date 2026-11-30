@@ -23,6 +23,8 @@ export const QUEUE_KEYS = {
   SCHEMA_VERSION: 'limra_cache_schema_version'
 };
 
+export const POS_DRAFT_KEY = 'limra_pos_cart_draft';
+
 export const POS_MUTATION_TYPES = {
   ORDER_CREATE: 'POS_ORDER_CREATE',
   ORDER_UPDATE: 'POS_ORDER_UPDATE',
@@ -321,6 +323,315 @@ class OfflineSyncEngine {
     });
   }
 
+  async deleteRecordFromIDB(recordId) {
+    if (!recordId) return false;
+    const db = await openIndexedDB();
+    if (!db) return false;
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction([IDB_STORE_NAME], 'readwrite');
+        tx.objectStore(IDB_STORE_NAME).delete(String(recordId));
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => resolve(false);
+      } catch (e) {
+        resolve(false);
+      }
+    });
+  }
+
+  // ── POS Cart Draft Dual-Write & Reload Hydration ───────────────────
+
+  savePosCartDraft(draftPayload) {
+    if (!draftPayload || typeof draftPayload !== 'object') return null;
+    const payload = {
+      version: 1,
+      ...draftPayload,
+      updatedAt: draftPayload.updatedAt || new Date().toISOString()
+    };
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(POS_DRAFT_KEY, JSON.stringify(payload));
+      }
+    } catch (e) {
+      console.warn('[OfflineSync] Failed to save POS cart draft to localStorage:', e);
+    }
+
+    openIndexedDB().then((db) => {
+      if (!db) return;
+      try {
+        const tx = db.transaction([IDB_STORE_NAME], 'readwrite');
+        tx.objectStore(IDB_STORE_NAME).put({
+          id: 'singleton_pos_cart_draft',
+          queueName: '__pos_cart_draft__',
+          draft: payload,
+          updatedAt: payload.updatedAt
+        });
+      } catch (e) {}
+    }).catch(() => {});
+
+    return payload;
+  }
+
+  loadPosCartDraft() {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(POS_DRAFT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (e) {
+      console.warn('[OfflineSync] Failed to read POS cart draft:', e);
+      return null;
+    }
+  }
+
+  async restorePosCartDraftFromIDB() {
+    const existing = this.loadPosCartDraft();
+    if (existing) return existing;
+
+    const db = await openIndexedDB();
+    if (!db) return null;
+
+    return new Promise((resolve) => {
+      try {
+        const tx = db.transaction([IDB_STORE_NAME], 'readonly');
+        const req = tx.objectStore(IDB_STORE_NAME).get('singleton_pos_cart_draft');
+        req.onsuccess = () => {
+          const rec = req.result;
+          const draft = rec && rec.draft && typeof rec.draft === 'object' ? rec.draft : null;
+          if (draft && typeof localStorage !== 'undefined') {
+            try {
+              localStorage.setItem(POS_DRAFT_KEY, JSON.stringify(draft));
+            } catch (e) {}
+          }
+          resolve(draft);
+        };
+        req.onerror = () => resolve(null);
+      } catch (e) {
+        resolve(null);
+      }
+    });
+  }
+
+  clearPosCartDraft() {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(POS_DRAFT_KEY);
+      }
+    } catch (e) {}
+    this.deleteRecordFromIDB('singleton_pos_cart_draft').catch(() => {});
+  }
+
+  /**
+   * Hydrate queues from IndexedDB on boot/reload and reset any orphaned 'syncing' jobs
+   * (interrupted by page reload/crash) back to 'pending' so nothing is stuck or lost.
+   */
+  async hydrateFromIndexedDB() {
+    const queueKeys = [
+      QUEUE_KEYS.ADMIN_MUTATIONS,
+      QUEUE_KEYS.CUSTOMER_ORDERS,
+      QUEUE_KEYS.TABLE_ROUNDS,
+      QUEUE_KEYS.STOCK_MUTATIONS
+    ];
+
+    let hydratedJobsCount = 0;
+    let resetOrphansCount = 0;
+
+    for (const qKey of queueKeys) {
+      const localQueue = this.loadQueue(qKey);
+      const idbQueue = await this.loadQueueFromIDB(qKey).catch(() => null);
+
+      const mergedMap = new Map();
+      for (const job of localQueue) {
+        if (!job || !job.id) continue;
+        const copy = { ...job };
+        if (copy.status === 'syncing' && !this.isSyncing) {
+          copy.status = 'pending';
+          resetOrphansCount++;
+        }
+        mergedMap.set(String(copy.id), copy);
+      }
+
+      if (Array.isArray(idbQueue)) {
+        for (const idbJob of idbQueue) {
+          if (!idbJob || !idbJob.id || idbJob.status === 'synced') continue;
+          const copy = { ...idbJob };
+          delete copy.queueName;
+          if (copy.status === 'syncing' && !this.isSyncing) {
+            copy.status = 'pending';
+          }
+          if (!mergedMap.has(String(copy.id))) {
+            mergedMap.set(String(copy.id), copy);
+            hydratedJobsCount++;
+          }
+        }
+      }
+
+      const merged = Array.from(mergedMap.values()).sort(
+        (a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime()
+      );
+
+      if (hydratedJobsCount > 0 || resetOrphansCount > 0 || merged.length !== localQueue.length) {
+        try {
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem(qKey, JSON.stringify(merged));
+          }
+        } catch (e) {}
+      }
+    }
+
+    this.updateSyncIndicator();
+    return { hydratedJobsCount, resetOrphansCount };
+  }
+
+  /**
+   * Reconstruct & overlay all unsynced local POS orders/items from ADMIN_MUTATIONS
+   * regardless of age (no 2-hour drop cutoff), preventing item duplication across reloads
+   * and enforcing offline settlement safety (order stays unpaid until server confirms).
+   */
+  reconstructPendingOrdersFromQueue(existingOrders = [], existingOrderItems = []) {
+    const orders = Array.isArray(existingOrders)
+      ? existingOrders.filter(Boolean).map(o => ({ ...o }))
+      : [];
+    const orderItems = Array.isArray(existingOrderItems)
+      ? existingOrderItems.filter(Boolean).map(i => ({ ...i }))
+      : [];
+
+    const queue = this.loadQueue(QUEUE_KEYS.ADMIN_MUTATIONS)
+      .filter(j => j && j.status !== 'synced')
+      .sort((a, b) => new Date(a.createdAt || 0).getTime() - new Date(b.createdAt || 0).getTime());
+
+    if (!queue.length) {
+      return { orders, orderItems };
+    }
+
+    const ensureOrderItemsPresent = (orderId, rawItems) => {
+      if (!orderId || !Array.isArray(rawItems) || rawItems.length === 0) return;
+      const strOrderId = String(orderId);
+      const matchedIndices = new Set();
+
+      rawItems.forEach((raw, idx) => {
+        const detId = (raw.id && !String(raw.id).startsWith('temp-'))
+          ? String(raw.id)
+          : `offline-item-${strOrderId}-${idx}`;
+        const rawName = String(raw.item_name || raw.name || raw.dish_name || '').trim().toLowerCase();
+        const rawPrice = Number(raw.unit_price ?? raw.price ?? 0);
+        const rawQty = Number(raw.quantity ?? raw.qty ?? 1);
+
+        let foundIdx = orderItems.findIndex((existing, eIdx) =>
+          !matchedIndices.has(eIdx) &&
+          String(existing.order_id) === strOrderId &&
+          String(existing.id) === detId
+        );
+
+        if (foundIdx === -1) {
+          foundIdx = orderItems.findIndex((existing, eIdx) => {
+            if (matchedIndices.has(eIdx)) return false;
+            if (String(existing.order_id) !== strOrderId) return false;
+            const eName = String(existing.item_name || existing.name || existing.dish_name || '').trim().toLowerCase();
+            const ePrice = Number(existing.unit_price ?? existing.price ?? 0);
+            const eQty = Number(existing.quantity ?? existing.qty ?? 1);
+            return eName === rawName && Math.abs(ePrice - rawPrice) < 0.01 && Math.abs(eQty - rawQty) < 0.001;
+          });
+        }
+
+        if (foundIdx !== -1) {
+          matchedIndices.add(foundIdx);
+        } else {
+          const itemCopy = {
+            ...raw,
+            id: detId,
+            order_id: orderId,
+            item_name: raw.item_name || raw.name || raw.dish_name || 'Item',
+            quantity: rawQty,
+            unit_price: rawPrice,
+            line_total: Number(raw.line_total ?? (rawPrice * rawQty))
+          };
+          orderItems.push(itemCopy);
+          matchedIndices.add(orderItems.length - 1);
+        }
+      });
+    };
+
+    const findTargetOrder = (candidateId, idempKey = null) => {
+      const resolvedId = this.resolveServerOrderId(candidateId, queue) || candidateId;
+      return orders.find(o =>
+        (resolvedId && String(o.id) === String(resolvedId)) ||
+        (candidateId && String(o.id) === String(candidateId)) ||
+        (idempKey && o.idempotency_key && String(o.idempotency_key) === String(idempKey))
+      ) || null;
+    };
+
+    for (const job of queue) {
+      if (job.type === POS_MUTATION_TYPES.ORDER_CREATE || job.type === 'ORDER_CREATE') {
+        const pOrder = job.payload?.order || job.payload || {};
+        const localId = pOrder.id || job.id;
+        const idempKey = job.idempotencyKey || pOrder.idempotency_key;
+        const resolvedId = this.resolveServerOrderId(localId, queue);
+
+        let targetOrder = orders.find(o =>
+          (localId && String(o.id) === String(localId)) ||
+          (resolvedId && String(o.id) === String(resolvedId)) ||
+          (idempKey && o.idempotency_key && String(o.idempotency_key) === String(idempKey))
+        );
+
+        if (!targetOrder) {
+          targetOrder = {
+            ...pOrder,
+            id: resolvedId || localId,
+            idempotency_key: idempKey || pOrder.idempotency_key,
+            _isOfflineQueued: true
+          };
+          orders.unshift(targetOrder);
+        } else {
+          targetOrder._isOfflineQueued = true;
+          if (!targetOrder.idempotency_key && idempKey) {
+            targetOrder.idempotency_key = idempKey;
+          }
+        }
+
+        const rawItems = Array.isArray(job.payload?.items)
+          ? job.payload.items
+          : (Array.isArray(pOrder.items) ? pOrder.items : []);
+        ensureOrderItemsPresent(targetOrder.id, rawItems);
+      } else if (job.type === POS_MUTATION_TYPES.ORDER_UPDATE) {
+        const targetOrder = findTargetOrder(job.payload?.orderId, job.idempotencyKey);
+        if (targetOrder) {
+          Object.assign(targetOrder, job.payload?.updateData || {}, { _isOfflineQueued: true });
+          if (Array.isArray(job.payload?.items)) {
+            const strTargetId = String(targetOrder.id);
+            for (let i = orderItems.length - 1; i >= 0; i--) {
+              if (String(orderItems[i].order_id) === strTargetId) {
+                orderItems.splice(i, 1);
+              }
+            }
+            ensureOrderItemsPresent(targetOrder.id, job.payload.items);
+          }
+        }
+      } else if (job.type === POS_MUTATION_TYPES.CONFIRM_BILL) {
+        const targetOrder = findTargetOrder(job.payload?.orderId, job.idempotencyKey);
+        if (targetOrder) {
+          Object.assign(targetOrder, job.payload?.updatePayload || {}, { _isOfflineQueued: true });
+          ensureOrderItemsPresent(targetOrder.id, job.payload?.items);
+        }
+      } else if (job.type === POS_MUTATION_TYPES.SETTLE_ORDER || job.type === 'ORDER_SETTLE') {
+        const targetOrder = findTargetOrder(job.payload?.orderId);
+        if (targetOrder) {
+          // CRITICAL FINANCIAL RULE: queued offline settlements NEVER appear as paid until cloud confirms
+          targetOrder.payment_status = 'unpaid';
+          if (targetOrder.ticket_status === 'CLOSED') {
+            targetOrder.ticket_status = 'BILLED';
+          }
+          targetOrder._settlementPendingSync = true;
+          targetOrder.isLocalPending = true;
+          targetOrder._pendingPaymentMethod = job.payload?.paymentMethod || 'cash';
+        }
+      }
+    }
+
+    return { orders, orderItems };
+  }
+
   generateOpId(prefix = 'op') {
     const ts = Date.now();
     const rand = Math.random().toString(36).slice(2, 9);
@@ -519,16 +830,19 @@ class OfflineSyncEngine {
 
     for (const qKey of queueKeys) {
       const queue = this.loadQueue(qKey);
+      const removedIds = [];
       const filtered = queue.filter(job => {
         const p = job.payload || {};
         const jobOrdId = String(p.orderId || p.order?.id || p.id || '');
-        if (jobOrdId === strId) return false;
-        if (String(job.id || '') === strId) return false;
-        if (String(job.idempotencyKey || '') === strId) return false;
+        if (jobOrdId === strId || String(job.id || '') === strId || String(job.idempotencyKey || '') === strId) {
+          if (job.id) removedIds.push(job.id);
+          return false;
+        }
         return true;
       });
       if (filtered.length !== queue.length) {
         this.saveQueue(qKey, filtered);
+        removedIds.forEach(id => this.deleteRecordFromIDB(id).catch(() => {}));
       }
     }
     this.updateSyncIndicator();
@@ -1527,12 +1841,15 @@ class OfflineSyncEngine {
         'limra_cached_order_items',
         'limra-cart',
         'limra_user_profile',
-        'limra_dev_admin'
+        'limra_dev_admin',
+        POS_DRAFT_KEY,
+        'limra_cached_staff_identity'
       ];
 
       sensitiveKeys.forEach(k => {
         try { localStorage.removeItem(k); } catch (e) {}
       });
+      this.deleteRecordFromIDB('singleton_pos_cart_draft').catch(() => {});
 
       console.log('[OfflineSync] Sensitive user caches purged on logout.');
     } catch (err) {

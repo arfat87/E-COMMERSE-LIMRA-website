@@ -81,7 +81,11 @@ export function getCachedRef(key) {
           cacheStats.hits++;
           return parsed.data;
         }
-        localStorage.removeItem(`${KEY_PREFIX}${key}`);
+        // Keep expired L2 entry intact as stale-if-offline fallback on page reload;
+        // only remove if schema version mismatches.
+        if (!parsed || parsed.version !== CACHE_VERSION) {
+          localStorage.removeItem(`${KEY_PREFIX}${key}`);
+        }
       }
     } catch (e) {
       // Ignore JSON parse or storage read errors
@@ -89,6 +93,34 @@ export function getCachedRef(key) {
   }
 
   cacheStats.misses++;
+  return null;
+}
+
+/**
+ * Read last-known valid or expired data from L1 Memory or L2 LocalStorage.
+ * Used strictly as an offline / network-failure fallback when fresh fetch fails,
+ * ensuring F5 page reloads while offline never wipe combos, menu overrides, coupons, or delivery areas.
+ */
+export function getStaleCachedRef(key) {
+  const memEntry = memoryStore.get(key);
+  if (memEntry && memEntry.data !== undefined) {
+    return memEntry.data;
+  }
+
+  if (typeof localStorage !== 'undefined') {
+    try {
+      const raw = localStorage.getItem(`${KEY_PREFIX}${key}`);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && parsed.version === CACHE_VERSION && parsed.data !== undefined) {
+          return parsed.data;
+        }
+      }
+    } catch (e) {
+      // Ignore JSON parse or storage read errors
+    }
+  }
+
   return null;
 }
 
@@ -182,11 +214,11 @@ export async function getOrFetchRef(key, fetcher, forceRefresh = false, ttlMs = 
       }
       return freshData;
     } catch (err) {
-      // Graceful degradation: if network fails, check if we have expired cache to return
-      const expiredEntry = memoryStore.get(key);
-      if (expiredEntry) {
-        console.warn(`[ReferenceCache] Fetch failed for ${key}, falling back to expired memory cache:`, err);
-        return expiredEntry.data;
+      // Graceful degradation: if network fails, check L1 memory or L2 localStorage stale cache
+      const staleData = getStaleCachedRef(key);
+      if (staleData !== null) {
+        console.warn(`[ReferenceCache] Fetch failed for ${key}, falling back to stale cache:`, err);
+        return staleData;
       }
       throw err;
     } finally {

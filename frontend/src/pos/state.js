@@ -10,6 +10,9 @@
  * 4. Local cache persistence & sensitive data isolation on logout.
  */
 
+// ── Constants ────────────────────────────────────────────────────────
+export const POS_CART_DRAFT_KEY = 'limra_pos_cart_draft';
+
 // ── Event Bus ────────────────────────────────────────────────────────
 class PosEventBus {
   constructor() {
@@ -84,10 +87,14 @@ class PosStateStore {
     this._activeShift = null;
     this._loyaltyConfig = { earn_percentage: 1.0, point_value_inr: 1.0, active: true };
     this._activeStaffPermissions = null;
+    this._posDraftMeta = {};
 
     // Normalized Indexes for O(1) lookups
     this._ordersById = new Map();
     this._orderItemsByOrderId = new Map();
+
+    // Hydrate active POS cart draft on startup so browser reload never drops unsaved billing
+    this.loadPosCartDraft({ silent: true });
   }
 
   // ── Orders ──────────────────────────────────────────────────────────
@@ -196,21 +203,96 @@ class PosStateStore {
     return this._diningTables.find(t => String(t.number).trim() === cleanNum) || null;
   }
 
-  // ── Workstation Cart ────────────────────────────────────────────────
+  // ── Workstation Cart & Reload-Safe Draft Persistence ────────────────
   getPosCart() {
     return this._posCart;
   }
 
   setPosCart(cart) {
     this._posCart = Array.isArray(cart) ? cart : [];
+    this.persistPosCartDraft();
     posEvents.emit('cart:updated', this._posCart);
     return this._posCart;
   }
 
   clearPosCart() {
     this._posCart = [];
+    this.clearPosCartDraft();
     posEvents.emit('cart:cleared');
     return this._posCart;
+  }
+
+  persistPosCartDraft(extraMeta = null) {
+    try {
+      if (extraMeta && typeof extraMeta === 'object') {
+        this._posDraftMeta = { ...(this._posDraftMeta || {}), ...extraMeta };
+      }
+      if (typeof localStorage === 'undefined') return;
+      const meta = this._posDraftMeta || {};
+      const hasMetaContent = Boolean(
+        (meta.customerName && String(meta.customerName).trim()) ||
+        (meta.customerPhone && String(meta.customerPhone).trim()) ||
+        (meta.notes && String(meta.notes).trim())
+      );
+      if ((!Array.isArray(this._posCart) || this._posCart.length === 0) && !this._posEditingOrderId && !hasMetaContent) {
+        localStorage.removeItem(POS_CART_DRAFT_KEY);
+        return;
+      }
+      const draft = {
+        version: 1,
+        cart: Array.isArray(this._posCart) ? this._posCart : [],
+        orderType: this._posOrderType || 'table',
+        editingOrderId: this._posEditingOrderId || null,
+        selectedPlace: this._posSelectedPlace || null,
+        meta,
+        updatedAt: new Date().toISOString()
+      };
+      localStorage.setItem(POS_CART_DRAFT_KEY, JSON.stringify(draft));
+    } catch (e) {
+      console.warn('[PosState Draft Persist Warn]:', e);
+    }
+  }
+
+  loadPosCartDraft(options = {}) {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(POS_CART_DRAFT_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return null;
+
+      if (Array.isArray(parsed.cart)) {
+        this._posCart = parsed.cart;
+      }
+      if (parsed.orderType) {
+        this._posOrderType = parsed.orderType;
+      }
+      if (parsed.editingOrderId !== undefined) {
+        this._posEditingOrderId = parsed.editingOrderId || null;
+      }
+      if (parsed.selectedPlace !== undefined) {
+        this._posSelectedPlace = parsed.selectedPlace || null;
+      }
+      if (parsed.meta && typeof parsed.meta === 'object') {
+        this._posDraftMeta = parsed.meta;
+      }
+      if (!options?.silent) {
+        posEvents.emit('cart:updated', this._posCart);
+      }
+      return parsed;
+    } catch (e) {
+      console.warn('[PosState Load Draft Warn]:', e);
+      return null;
+    }
+  }
+
+  clearPosCartDraft() {
+    this._posDraftMeta = {};
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.removeItem(POS_CART_DRAFT_KEY);
+      }
+    } catch (e) {}
   }
 
   // ── Session Context & UI State ──────────────────────────────────────
@@ -238,6 +320,7 @@ class PosStateStore {
 
   setPosOrderType(orderType) {
     this._posOrderType = orderType;
+    this.persistPosCartDraft();
     posEvents.emit('ordertype:changed', orderType);
   }
 
@@ -247,6 +330,7 @@ class PosStateStore {
 
   setPosEditingOrderId(orderId) {
     this._posEditingOrderId = orderId;
+    this.persistPosCartDraft();
   }
 
   getPosSelectedPlace() {
@@ -255,6 +339,7 @@ class PosStateStore {
 
   setPosSelectedPlace(place) {
     this._posSelectedPlace = place;
+    this.persistPosCartDraft();
   }
 
   getBookings() {
@@ -437,7 +522,9 @@ class PosStateStore {
         'limra_cached_order_items',
         'limra-cart',
         'limra_user_profile',
-        'limra_dev_admin'
+        'limra_dev_admin',
+        POS_CART_DRAFT_KEY,
+        'limra_cached_staff_identity'
       ];
       keys.forEach(k => {
         try { localStorage.removeItem(k); } catch (e) {}
@@ -445,6 +532,7 @@ class PosStateStore {
       this._orders = [];
       this._orderItems = [];
       this._posCart = [];
+      this._posDraftMeta = {};
       this._ordersById.clear();
       this._orderItemsByOrderId.clear();
       posEvents.emit('state:cleared');

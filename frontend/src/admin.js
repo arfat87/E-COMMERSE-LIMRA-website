@@ -11,7 +11,7 @@ import QRCode from 'qrcode';
 import { LIMRA_LOGO_BASE64 } from './lib/logo-data.js';
 import { printQueue } from './lib/print-queue.js';
 import { buildEscPosBill, buildEscPosKOT, COMMANDS as ESC_COMMANDS } from './lib/escpos.js';
-import { calculateOrderBilling, parseNotesBillingMetadata, isValidPaymentTransition, isValidFulfillmentTransition, isValidTicketTransition, formatRupee, formatBillAmount } from './lib/billing-engine.js';
+import { calculateOrderBilling, calculateEnterpriseOrderBilling, parseNotesBillingMetadata, isValidPaymentTransition, isValidFulfillmentTransition, isValidTicketTransition, formatRupee, formatBillAmount } from './lib/billing-engine.js';
 import { initStockSummarySection } from './admin-stock.js';
 import { initSalesReportHub, loadSalesReportData } from './sales-report/sales-report.js';
 import { posState, posEvents } from './pos/state.js';
@@ -1162,15 +1162,10 @@ function getGlobalSearch() {
 // ── Auth gate (dashboard only) ──────────────────────────
 
 function redirectToLogin() {
-  const isLocalDev = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname === '0.0.0.0' ||
-    (typeof import.meta !== 'undefined' && import.meta.env?.DEV === true)
-  );
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
-  if (isLocalDev && !isStrict) {
+  if (allowDevAutoLogin && !isStrict) {
     return;
   }
   window.location.replace(getAdminLoginUrl(window.location.pathname + window.location.search));
@@ -1255,12 +1250,7 @@ function applyStaffRoleUIRestrictions() {
 }
 
 async function checkAdminAccess() {
-  const isLocalDev = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname === '0.0.0.0' ||
-    (typeof import.meta !== 'undefined' && import.meta.env?.DEV === true)
-  );
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
 
@@ -1292,6 +1282,9 @@ async function checkAdminAccess() {
   }
 
   if (foundAdminRow) {
+    if (foundAdminRow.is_active === false) {
+      return false;
+    }
     currentAdminUser = {
       id: foundAdminRow.id,
       user_id: foundAdminRow.user_id,
@@ -1303,11 +1296,20 @@ async function checkAdminAccess() {
       status: foundAdminRow.status || 'on_duty'
     };
     window.currentAdminUser = currentAdminUser;
+    try {
+      localStorage.setItem('limra_cached_staff_identity', JSON.stringify({
+        user_id: currentUser?.id || foundAdminRow.user_id || null,
+        email: (currentUser?.email || foundAdminRow.email || '').toLowerCase().trim(),
+        adminUser: currentAdminUser,
+        is_active: true,
+        cachedAt: Date.now()
+      }));
+    } catch (e) {}
     applyStaffRoleUIRestrictions();
     return true;
   }
 
-  if (isLocalDev && !isStrict) {
+  if (allowDevAutoLogin && !isStrict) {
     currentAdminUser = {
       id: 'dev-owner-id',
       name: 'Salim Khan',
@@ -1334,9 +1336,35 @@ async function checkAdminAccess() {
         status: 'on_duty'
       };
       window.currentAdminUser = currentAdminUser;
+      try {
+        localStorage.setItem('limra_cached_staff_identity', JSON.stringify({
+          user_id: currentUser.id || null,
+          email: cleanEmail,
+          adminUser: currentAdminUser,
+          is_active: true,
+          cachedAt: Date.now()
+        }));
+      } catch (e) {}
       applyStaffRoleUIRestrictions();
       return true;
     }
+
+    // Offline reload continuity: restore verified cached staff identity when Supabase DB is unreachable
+    try {
+      const cachedStaffRaw = localStorage.getItem('limra_cached_staff_identity');
+      if (cachedStaffRaw) {
+        const cachedStaff = JSON.parse(cachedStaffRaw);
+        const matchesUser =
+          (cachedStaff?.user_id && currentUser.id && String(cachedStaff.user_id) === String(currentUser.id)) ||
+          (cachedStaff?.email && cleanEmail && String(cachedStaff.email).toLowerCase() === cleanEmail);
+        if (matchesUser && cachedStaff?.is_active !== false && cachedStaff?.adminUser) {
+          currentAdminUser = cachedStaff.adminUser;
+          window.currentAdminUser = currentAdminUser;
+          applyStaffRoleUIRestrictions();
+          return true;
+        }
+      }
+    } catch (e) {}
   }
 
   return false;
@@ -1703,8 +1731,10 @@ async function loadOrders(force = true) {
 }
 window.loadOrders = loadOrders;
 
-const ORDER_SELECT_COLUMNS = 'id, order_number, customer_name, customer_phone, total_amount, subtotal_amount, discount_pct, discount_amount, taxable_amount, cgst_amount, sgst_amount, delivery_fee, packaging_fee, round_off_amount, status, payment_status, payment_method, notes, latitude, longitude, landmark, delivery_notes, location_verified, order_type, table_number, table_zone, txn_ref, ticket_status, settled_at, consolidated_into_order_id, created_at, updated_at';
-const ORDER_ITEM_SELECT_COLUMNS = 'id, order_id, menu_item_id, item_name, quantity, unit_price, line_total, created_at';
+const ORDER_SELECT_COLUMNS = 'id, order_number, customer_name, customer_phone, total_amount, subtotal_amount, discount_pct, discount_amount, taxable_amount, cgst_amount, sgst_amount, delivery_fee, packaging_fee, round_off_amount, status, payment_status, payment_method, payment_breakdown, tax_breakdown, store_id, notes, latitude, longitude, landmark, delivery_notes, location_verified, order_type, table_number, table_zone, txn_ref, ticket_status, settled_at, consolidated_into_order_id, created_at, updated_at';
+const ORDER_ITEM_SELECT_COLUMNS = 'id, order_id, menu_item_id, item_uuid, variant_id, modifier_selections, item_name, quantity, unit_price, line_total, created_at';
+const ORDER_ITEM_BASE_COLUMNS = 'id, order_id, menu_item_id, item_name, quantity, unit_price, line_total, created_at';
+let customerProfilesCache = [];
 
 function getScopedActiveOrderIdsForItems(orderList = orders) {
   if (!Array.isArray(orderList) || orderList.length === 0) return [];
@@ -1741,14 +1771,28 @@ async function loadData(isManual = false) {
 
   // A. SCOPED BASELINE LOAD (On initial page boot or manual force-sync)
   if (isFirstLoad) {
-    // 0ms instant render of active panel only from cache if available
+    // Hydrate IndexedDB backup queues & recover any interrupted 'syncing' jobs before reading cache
+    if (typeof offlineSync !== 'undefined' && typeof offlineSync.hydrateFromIndexedDB === 'function') {
+      await offlineSync.hydrateFromIndexedDB().catch(() => {});
+    }
+
+    // 0ms instant render from localStorage cache + queued offline mutations
     try {
       if (orders.length === 0) {
         const cachedOrders = JSON.parse(localStorage.getItem('limra_cached_orders') || '[]');
         const cachedItems = JSON.parse(localStorage.getItem('limra_cached_order_items') || '[]');
-        if (cachedOrders.length > 0) {
-          orders = cachedOrders;
-          orderItems = cachedItems;
+        const cachedBookings = JSON.parse(localStorage.getItem('limra_cached_bookings') || '[]');
+        orders = Array.isArray(cachedOrders) ? cachedOrders : [];
+        orderItems = Array.isArray(cachedItems) ? cachedItems : [];
+        if (bookings.length === 0 && Array.isArray(cachedBookings) && cachedBookings.length > 0) {
+          bookings = cachedBookings;
+        }
+        if (typeof offlineSync !== 'undefined' && typeof offlineSync.reconstructPendingOrdersFromQueue === 'function') {
+          const preRecon = offlineSync.reconstructPendingOrdersFromQueue(orders, orderItems);
+          orders = preRecon.orders;
+          orderItems = preRecon.orderItems;
+        }
+        if (orders.length > 0) {
           renderAll();
         }
       }
@@ -1756,43 +1800,50 @@ async function loadData(isManual = false) {
 
     const fetchStartTime = new Date(Date.now() - 10000).toISOString();
 
-    // Step 1: Query recent orders, bookings, notifications, and static config in parallel (NO unscoped order_items dump)
-    const [ordersRes, bookingsRes, notifsRes] = await Promise.all([
-      insforge.database.from('orders').select(ORDER_SELECT_COLUMNS).order('created_at', { ascending: false }).limit(300),
-      insforge.database.from('bookings').select('*').order('created_at', { ascending: false }).limit(100),
-      insforge.database.from('notifications').select('*').order('created_at', { ascending: false }).limit(35),
+    // Step 1: Query recent orders, bookings, notifications, customer profiles, and static config in parallel
+    // Wrap each network request so offline F5 reload degrades cleanly to cached/queued data instead of aborting.
+    const activeStoreId = posState.getActiveStoreId?.();
+    let ordersQuery = insforge.database.from('orders').select(ORDER_SELECT_COLUMNS).order('created_at', { ascending: false }).limit(300);
+    if (activeStoreId && activeStoreId !== 'all') {
+      ordersQuery = ordersQuery.or(`store_id.eq.${activeStoreId},store_id.is.null`);
+    }
+    const [ordersRes, bookingsRes, notifsRes, profilesRes] = await Promise.all([
+      Promise.resolve(ordersQuery).catch((err) => ({ data: null, error: err })),
+      Promise.resolve(insforge.database.from('bookings').select('*').order('created_at', { ascending: false }).limit(100)).catch((err) => ({ data: null, error: err })),
+      Promise.resolve(insforge.database.from('notifications').select('*').order('created_at', { ascending: false }).limit(35)).catch((err) => ({ data: null, error: err })),
+      Promise.resolve(insforge.database.from('customer_profiles').select('id, phone, name, email, points_balance, total_orders, total_spent, addresses').order('updated_at', { ascending: false }).limit(1000)).catch(() => ({ data: [] })),
       loadStaticConfigData(isManual)
     ]);
 
-    if (bookingsRes && bookingsRes.error) throw bookingsRes.error;
-    if (notifsRes && notifsRes.error) throw notifsRes.error;
-
-    const maxPendingAge = Date.now() - 2 * 60 * 60 * 1000; // 2 hours
-    const isRecentLocalOrder = (o) => {
-      if (!o) return false;
-      const isLocal = o._isOfflineQueued || String(o.id || '').startsWith('offline-');
-      if (!isLocal) return false;
-      const t = o.created_at ? new Date(o.created_at).getTime() : 0;
-      return t > maxPendingAge;
-    };
-
-    const pendingLocalOrders = (orders || []).filter(isRecentLocalOrder);
-
-    if (ordersRes && ordersRes.data) {
-      orders = ordersRes.data;
-    } else if (ordersRes && ordersRes.error) {
-      console.warn('[Orders Baseline Query Warn, falling back to select(*)]:', ordersRes.error);
-      const fallbackOrdersRes = await insforge.database.from('orders').select('*').order('created_at', { ascending: false }).limit(300);
-      if (fallbackOrdersRes && fallbackOrdersRes.data) {
-        orders = fallbackOrdersRes.data;
-      } else {
-        throw ordersRes.error;
-      }
-    } else {
-      orders = [];
+    if (profilesRes && Array.isArray(profilesRes.data)) {
+      customerProfilesCache = profilesRes.data;
     }
 
-    // Preserve and re-merge unconfirmed local/offline orders so browser refresh never erases held orders
+    const isPendingLocalOrder = (o) => {
+      if (!o) return false;
+      return Boolean(o._isOfflineQueued || o._settlementPendingSync || String(o.id || '').startsWith('offline-'));
+    };
+
+    const pendingLocalOrders = (orders || []).filter(isPendingLocalOrder);
+    let cloudOrdersSucceeded = false;
+
+    if (ordersRes && Array.isArray(ordersRes.data)) {
+      orders = ordersRes.data;
+      cloudOrdersSucceeded = true;
+    } else if (ordersRes && ordersRes.error) {
+      console.warn('[Orders Baseline Query Warn, falling back to select(*)]:', ordersRes.error);
+      try {
+        const fallbackOrdersRes = await insforge.database.from('orders').select('*').order('created_at', { ascending: false }).limit(300);
+        if (fallbackOrdersRes && Array.isArray(fallbackOrdersRes.data)) {
+          orders = fallbackOrdersRes.data;
+          cloudOrdersSucceeded = true;
+        }
+      } catch (fallbackErr) {
+        console.warn('[Orders Offline Fallback] Retaining cached/local orders:', fallbackErr?.message || fallbackErr);
+      }
+    }
+
+    // Preserve and re-merge unconfirmed local/offline orders of any age so browser refresh never erases offline bills/holds
     if (pendingLocalOrders.length > 0) {
       for (const localOrd of pendingLocalOrders) {
         const existsInCloud = orders.some(o => o.id === localOrd.id || (localOrd.idempotency_key && o.idempotency_key === localOrd.idempotency_key));
@@ -1804,7 +1855,7 @@ async function loadData(isManual = false) {
 
     try {
       const cachedRaw = JSON.parse(localStorage.getItem('limra_cached_orders') || '[]');
-      const cachedPending = cachedRaw.filter(isRecentLocalOrder);
+      const cachedPending = cachedRaw.filter(isPendingLocalOrder);
       for (const cachedOrd of cachedPending) {
         const exists = orders.some(o => o.id === cachedOrd.id || (cachedOrd.idempotency_key && o.idempotency_key === cachedOrd.idempotency_key));
         if (!exists) {
@@ -1813,43 +1864,69 @@ async function loadData(isManual = false) {
       }
     } catch (e) {}
 
+    // Reconstruct every unsynced queued offline POS mutation (create, update, confirm bill, settle) regardless of age
+    if (typeof offlineSync !== 'undefined' && typeof offlineSync.reconstructPendingOrdersFromQueue === 'function') {
+      const reconstructedPre = offlineSync.reconstructPendingOrdersFromQueue(orders, orderItems);
+      orders = reconstructedPre.orders;
+      orderItems = reconstructedPre.orderItems;
+    }
+
     // Step 2: Fetch order_items strictly scoped to active, today's, and visible first-page orders
     const scopedOrderIds = getScopedActiveOrderIdsForItems(orders);
     const pendingLocalItemRows = (orderItems || []).filter(item => {
       return pendingLocalOrders.some(po => String(po.id) === String(item.order_id)) ||
              String(item.order_id || '').startsWith('offline-') ||
+             String(item.id || '').startsWith('offline-item-') ||
              String(item.id || '').startsWith('temp-');
     });
 
-    if (isManual) {
+    if (isManual && cloudOrdersSucceeded) {
       loadedItemOrderIds.clear();
       orderItems = [];
     }
-    if (scopedOrderIds.length > 0) {
+    if (scopedOrderIds.length > 0 && cloudOrdersSucceeded) {
       await ensureOrderItemsLoaded(scopedOrderIds, { force: isManual });
     }
 
     if (pendingLocalItemRows.length > 0) {
       for (const pItem of pendingLocalItemRows) {
-        if (!orderItems.some(i => String(i.id) === String(pItem.id) || (pItem.order_id && String(i.order_id) === String(pItem.order_id) && i.item_name === pItem.item_name))) {
+        if (!orderItems.some(i => String(i.id) === String(pItem.id) || (pItem.order_id && String(i.order_id) === String(pItem.order_id) && (i.item_name || i.name) === (pItem.item_name || pItem.name)))) {
           orderItems.push(pItem);
         }
       }
     }
 
-    bookings = (bookingsRes && bookingsRes.data) || [];
-    const fetchedNotifs = (notifsRes && notifsRes.data) || [];
+    if (typeof offlineSync !== 'undefined' && typeof offlineSync.reconstructPendingOrdersFromQueue === 'function') {
+      const reconstructedPost = offlineSync.reconstructPendingOrdersFromQueue(orders, orderItems);
+      orders = reconstructedPost.orders;
+      orderItems = reconstructedPost.orderItems;
+    }
+
+    if (bookingsRes && !bookingsRes.error && Array.isArray(bookingsRes.data)) {
+      bookings = bookingsRes.data;
+      try {
+        localStorage.setItem('limra_cached_bookings', JSON.stringify(bookings.slice(0, 100)));
+      } catch (e) {}
+    } else if (bookingsRes && bookingsRes.error) {
+      console.warn('[Bookings Offline Fallback] Retaining cached bookings:', bookingsRes.error?.message || bookingsRes.error);
+    }
+
+    const fetchedNotifs = (notifsRes && !notifsRes.error && Array.isArray(notifsRes.data)) ? notifsRes.data : activeNotifications;
 
     // Cache recent orders & scoped items to localStorage
     persistOrdersCache();
 
     processNotificationsAndAlerts(fetchedNotifs, orders, orders, true);
 
-    activeNotifications = fetchedNotifs;
+    activeNotifications = fetchedNotifs || [];
     renderNotifications();
-    lastSyncTimestamp = fetchStartTime;
+    if (cloudOrdersSucceeded) {
+      lastSyncTimestamp = fetchStartTime;
+    }
     if ($('last-updated')) {
-      $('last-updated').textContent = `Updated ${new Date().toLocaleTimeString('en-IN')}`;
+      $('last-updated').textContent = cloudOrdersSucceeded
+        ? `Updated ${new Date().toLocaleTimeString('en-IN')}`
+        : 'Offline (Local Cache)';
     }
     return;
   }
@@ -2025,12 +2102,16 @@ function saveCustomerProfileOverride(origPhone, profileData) {
 function buildCustomerStats() {
   const map = new Map();
   const savedOverrides = getSavedCustomerProfiles();
+  const activeStoreId = posState.getActiveStoreId?.();
 
   function ensure(phone, name) {
     if (!map.has(phone)) {
       map.set(phone, {
+        id: null,
         name: name || 'Customer',
         phone,
+        email: '',
+        pointsBalance: 0,
         orderCount: 0,
         bookingCount: 0,
         tableBookings: 0,
@@ -2068,6 +2149,7 @@ function buildCustomerStats() {
 
   orders.forEach(order => {
     if (!order.customer_phone) return;
+    if (activeStoreId && activeStoreId !== 'all' && order.store_id && order.store_id !== activeStoreId) return;
     const c = ensure(order.customer_phone, order.customer_name);
     c.orderCount += 1;
     c.totalSpent += Number(order.total_amount || 0);
@@ -2108,6 +2190,19 @@ function buildCustomerStats() {
     }
     touchActivity(c, booking.created_at);
     c.recentBookings.push(booking);
+  });
+
+  // Merge DB customer_profiles (points_balance, email, addresses)
+  (customerProfilesCache || []).forEach(prof => {
+    if (!prof || !prof.phone) return;
+    const c = ensure(prof.phone, prof.name);
+    if (prof.id) c.id = prof.id;
+    if (prof.name && (c.name === 'Customer' || c.name === 'Walk-in Guest')) c.name = prof.name;
+    if (prof.email && !c.email) c.email = prof.email;
+    c.pointsBalance = Number(prof.points_balance || 0);
+    if (Array.isArray(prof.addresses) && prof.addresses.length > 0 && !c.lastAddress) {
+      c.lastAddress = prof.addresses[0];
+    }
   });
 
   // Merge manual & edited customer profile overrides
@@ -5015,12 +5110,18 @@ function loadOrderIntoPos(order) {
           (i.menu_item_id && String(m.id) === String(i.menu_item_id)) ||
           (parsed.name && String(m.name || '').toLowerCase() === String(parsed.name).toLowerCase())
         );
+        const rawQty = parseFloat(i.quantity ?? i.qty ?? 1);
+        const parsedQty = Number.isFinite(rawQty) && rawQty > 0 ? Math.round(rawQty * 1000) / 1000 : 1;
         return {
           id: i.menu_item_id || null,
+          item_uuid: i.item_uuid || matchedCatalog?.item_uuid || null,
+          variant_id: i.variant_id || null,
+          modifier_selections: Array.isArray(i.modifier_selections) ? i.modifier_selections : [],
+          sold_by: matchedCatalog?.sold_by || (parsedQty % 1 !== 0 ? 'weight' : 'each'),
           name: parsed.name || i.item_name || i.name,
           price: unitP,
           mrp: Number(i.mrp || matchedCatalog?.mrp || 0),
-          qty: parseInt(i.quantity || i.qty || 1, 10),
+          qty: parsedQty,
           notes: i.notes || parsed.notes || ''
         };
       });
@@ -5307,12 +5408,16 @@ async function updateOrderStatus(orderId, newStatus) {
     const meta = parseNotesMetadata(order.notes, order);
     if (meta.email) {
       try {
+        const ss = posState.getStoreSettings?.() || {};
+        const storesList = posState.getStores?.() || [];
+        const activeStore = storesList.find(st => st.id === posState.getActiveStoreId?.()) || storesList[0];
+        const emailOpts = { logoUrl: ss.emailed_logo_url || '', storeName: activeStore?.name || 'LIMRA Restaurant' };
         if (newStatus === 'confirmed') {
-          const emailHtml = generateOrderConfirmedHtml(order);
-          await sendEmailNotification(meta.email, `✅ Order #${order.order_number} Confirmed - LIMRA Restaurant`, emailHtml);
+          const emailHtml = generateOrderConfirmedHtml(order, emailOpts);
+          await sendEmailNotification(meta.email, `✅ Order #${order.order_number} Confirmed - ${emailOpts.storeName}`, emailHtml);
         } else if (newStatus === 'cancelled') {
-          const emailHtml = generateOrderCancelledHtml(order);
-          await sendEmailNotification(meta.email, `❌ Order #${order.order_number} Cancelled - LIMRA Restaurant`, emailHtml);
+          const emailHtml = generateOrderCancelledHtml(order, emailOpts);
+          await sendEmailNotification(meta.email, `❌ Order #${order.order_number} Cancelled - ${emailOpts.storeName}`, emailHtml);
         }
       } catch (emailErr) {
         console.warn('[Admin] Background email status notification failed:', emailErr);
@@ -7426,7 +7531,7 @@ function renderCustomers() {
         </div>
 
         <!-- Metrics Row -->
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:.5rem;background:#f8fafc;padding:.6rem .8rem;border-radius:8px;border:1px solid #f1f5f9;font-size:.8rem;">
+        <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:.5rem;background:#f8fafc;padding:.6rem .8rem;border-radius:8px;border:1px solid #f1f5f9;font-size:.8rem;">
           <div>
             <span style="color:var(--adm-muted);display:block;font-size:0.75rem;">Lifetime Spend</span>
             <strong style="color:#059669;font-size:.92rem;font-variant-numeric:tabular-nums;">₹${Number(c.totalSpent || 0).toFixed(2)}</strong>
@@ -7434,6 +7539,10 @@ function renderCustomers() {
           <div>
             <span style="color:var(--adm-muted);display:block;font-size:0.75rem;">Total Visits</span>
             <strong style="color:#0f172a;font-size:.92rem;font-variant-numeric:tabular-nums;">${totalVisits} visits</strong> (${c.orderCount} ord)
+          </div>
+          <div>
+            <span style="color:var(--adm-muted);display:block;font-size:0.75rem;">Loyalty Points</span>
+            <strong style="color:#d97706;font-size:.92rem;font-variant-numeric:tabular-nums;">🪙 ${Number(c.pointsBalance || 0).toFixed(0)} pts</strong>
           </div>
         </div>
 
@@ -7533,6 +7642,7 @@ async function openCustomerHistoryModal(phone) {
   }
   if ($('cust-modal-lifetime-spend')) $('cust-modal-lifetime-spend').textContent = `₹${Number(c.totalSpent || 0).toFixed(2)}`;
   if ($('cust-modal-total-visits')) $('cust-modal-total-visits').textContent = `${c.orderCount + c.bookingCount}`;
+  if ($('cust-modal-points-balance')) $('cust-modal-points-balance').textContent = `🪙 ${Number(c.pointsBalance || 0).toFixed(2)} pts`;
 
   // Tier Badge
   const tierBadge = $('cust-modal-tier-badge');
@@ -7674,6 +7784,36 @@ function initCustomersListeners() {
   });
 
   $('customers-export-btn')?.addEventListener('click', exportCustomersCSV);
+  $('customers-import-btn')?.addEventListener('click', () => $('customers-import-file')?.click());
+  $('customers-import-file')?.addEventListener('change', async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const rows = posDomainCatalogCrm.parseCustomerCsv(text);
+      if (rows.length === 0) {
+        showAdminToast('No valid customer rows found in CSV (requires phone column).', 'warning');
+        return;
+      }
+      let imported = 0;
+      for (const r of rows) {
+        saveCustomerProfileOverride(r.phone, r);
+        const prof = await posDomainCatalogCrm.upsertCustomerProfileDB(r);
+        if (prof) {
+          const idx = customerProfilesCache.findIndex(p => p.phone === prof.phone);
+          if (idx >= 0) customerProfilesCache[idx] = prof;
+          else customerProfilesCache.unshift(prof);
+        }
+        imported++;
+      }
+      renderCustomers();
+      showAdminToast(`Imported ${imported} customer profile(s) from CSV.`, 'success');
+    } catch (err) {
+      showAdminToast('CSV import failed: ' + (err?.message || err), 'error');
+    } finally {
+      e.target.value = '';
+    }
+  });
   $('customers-add-btn')?.addEventListener('click', () => openCustomerEditModal(''));
   $('cust-edit-modal-close-btn')?.addEventListener('click', closeCustomerEditModal);
   $('cust-edit-cancel-btn')?.addEventListener('click', closeCustomerEditModal);
@@ -7694,6 +7834,14 @@ function initCustomersListeners() {
     }
 
     saveCustomerProfileOverride(origPhone || phone, { name, phone, email, address, notes });
+    try {
+      const prof = await posDomainCatalogCrm.upsertCustomerProfileDB({ phone, name, email, address });
+      if (prof) {
+        const idx = customerProfilesCache.findIndex(p => p.phone === prof.phone);
+        if (idx >= 0) customerProfilesCache[idx] = prof;
+        else customerProfilesCache.unshift(prof);
+      }
+    } catch {}
 
     // Also sync name/phone changes across matching existing orders in memory & DB
     const targetPhone = origPhone || phone;
@@ -7836,7 +7984,7 @@ let currentHoldSettleTarget = null;
 let currentHoldSettleMethod = 'cash';
 let isHoldSettling = false;
 
-async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', txnRef = '', idempotencyKey = null, skipConfirm = false, autoPrintBill = true) {
+async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', txnRef = '', idempotencyKey = null, skipConfirm = false, autoPrintBill = true, paymentBreakdown = null) {
   const sessions = getActiveTableSessions();
   const session = sessions.find(s => s.tableNumber === tableNum);
   if (!session || !session.orders.length) {
@@ -7856,7 +8004,7 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
     return;
   }
 
-  const validMethod = ['cash', 'upi', 'card', 'pay_later'].includes(paymentMethod) ? paymentMethod : 'cash';
+  const validMethod = String(paymentMethod || 'cash').toLowerCase().trim() || 'cash';
   const upiRefNote = (validMethod === 'upi' && txnRef) ? ` [UPI_REF: ${txnRef}]` : '';
 
   // 1. Consolidate all items across all KOTs in this session
@@ -7926,6 +8074,10 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
 
   // 3. Atomically commit database settlement via settle_order_atomic RPC
   try {
+    const resolvedBreakdown = Array.isArray(paymentBreakdown) && paymentBreakdown.length > 0
+      ? paymentBreakdown
+      : [{ method: validMethod, amount: grandTotal }];
+
     const primaryFinancials = {
       total_amount: grandTotal,
       subtotal_amount: subtotal || 0,
@@ -7937,6 +8089,7 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
       delivery_fee: 0,
       packaging_fee: 0,
       round_off_amount: billing.roundOff || 0,
+      payment_breakdown: resolvedBreakdown,
       settled_at: nowIso,
       updated_at: nowIso
     };
@@ -7963,6 +8116,15 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
       totalErr = fallbackTotalRes.error;
     }
     if (totalErr) throw totalErr;
+
+    if (primaryOrder.customer_phone && primaryOrder.customer_phone !== '9999999999') {
+      posDomainCatalogCrm.recordOrderLoyalty({
+        phone: primaryOrder.customer_phone,
+        name: primaryOrder.customer_name,
+        orderId: primaryOrder.id,
+        orderTotal: grandTotal
+      }).catch(() => {});
+    }
 
     const { data: rpcResult, error: rpcError } = await insforge.database.rpc('settle_order_atomic', {
       p_order_id: primaryOrder.id,
@@ -8109,7 +8271,7 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
   renderKitchenPanel();
 }
 
-async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '', idempotencyKey = null, autoPrintBill = false) {
+async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '', idempotencyKey = null, autoPrintBill = false, paymentBreakdown = null) {
   const order = orders.find(o => String(o.id) === String(orderId));
   if (!order) {
     showAdminToast('Held order not found.', 'error');
@@ -8121,7 +8283,7 @@ async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '
     return;
   }
 
-  const validMethod = ['cash', 'upi', 'card', 'pay_later'].includes(paymentMethod) ? paymentMethod : 'cash';
+  const validMethod = String(paymentMethod || 'cash').toLowerCase().trim() || 'cash';
   const settleIdempotencyKey = idempotencyKey || order._settleIdempotencyKey || ((typeof crypto !== 'undefined' && crypto.randomUUID)
     ? `settle-${orderId}-${crypto.randomUUID()}`
     : `settle-${orderId}`);
@@ -8190,16 +8352,29 @@ async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '
   delete order._settleIdempotencyKey;
 
   // 2. Database committed! Now update local in-memory state
+  const resolvedBreakdown = Array.isArray(paymentBreakdown) && paymentBreakdown.length > 0
+    ? paymentBreakdown
+    : [{ method: validMethod, amount: Number(order.total_amount || 0) }];
   order.status = 'delivered';
   order.payment_status = 'paid';
   order.ticket_status = 'CLOSED';
   order.payment_method = validMethod;
   order.payment_mode = validMethod;
+  order.payment_breakdown = resolvedBreakdown;
   order.notes = updatedNotes;
   order.idempotency_key = settleIdempotencyKey;
   order.settled_at = rpcResult?.settled_at || new Date().toISOString();
   order.updated_at = new Date().toISOString();
   persistOrdersCache();
+  try { await insforge.database.from('orders').update({ payment_breakdown: resolvedBreakdown }).eq('id', order.id); } catch {}
+  if (order.customer_phone && order.customer_phone !== '9999999999') {
+    posDomainCatalogCrm.recordOrderLoyalty({
+      phone: order.customer_phone,
+      name: order.customer_name,
+      orderId: order.id,
+      orderTotal: Number(order.total_amount || 0)
+    }).catch(() => {});
+  }
 
   // 3. Print final customer bill (only if explicitly requested; prevented by default for held order settlements to avoid duplicate printing)
   if (autoPrintBill) {
@@ -8333,11 +8508,31 @@ function openHoldSettleModal(target) {
     `;
   }
 
-  // Clear UPI ref input
+  // Clear UPI ref input & reset Split Payment
   if ($('hold-settle-upi-ref')) $('hold-settle-upi-ref').value = '';
+  currentHoldSettleSplitEnabled = false;
+  currentHoldSettleSplitRows = [];
+  currentHoldSettlePayableTotal = grandTotal;
+  if ($('hold-settle-split-panel')) $('hold-settle-split-panel').style.display = 'none';
+  if ($('hold-settle-split-toggle')) $('hold-settle-split-toggle').classList.remove('adm-btn-primary');
+  if ($('hold-settle-split-status')) $('hold-settle-split-status').style.display = 'none';
 
-  // Select initial payment method (Cash vs UPI)
-  selectHoldSettleMethod(initialPayMethod === 'upi' ? 'upi' : 'cash');
+  // Render dynamic extra payment types beyond Cash & UPI
+  const extraMethodsHost = $('hold-settle-extra-methods');
+  if (extraMethodsHost) {
+    const extras = getStoreScopedPaymentTypes().filter(pt => pt.code !== 'cash' && pt.code !== 'upi');
+    extraMethodsHost.innerHTML = extras.map(pt => `
+      <button type="button" class="adm-btn adm-btn-outline adm-btn-sm hold-settle-extra-btn" data-method="${escapeHtml(pt.code)}" style="font-size:0.78rem;">
+        ${getPaymentIconForType(pt.type, pt.code)} ${escapeHtml(pt.name)}
+      </button>
+    `).join('');
+    extraMethodsHost.querySelectorAll('.hold-settle-extra-btn').forEach(btn => {
+      btn.addEventListener('click', () => selectHoldSettleMethod(btn.dataset.method));
+    });
+  }
+
+  // Select initial payment method
+  selectHoldSettleMethod(initialPayMethod || 'cash');
 
   // Reset button state
   const confirmBtn = $('hold-settle-confirm-btn');
@@ -8349,8 +8544,61 @@ function openHoldSettleModal(target) {
   modal.style.display = 'flex';
 }
 
+let currentHoldSettleSplitEnabled = false;
+let currentHoldSettleSplitRows = [];
+let currentHoldSettlePayableTotal = 0;
+
+function renderHoldSettleSplitRows() {
+  const host = $('hold-settle-split-rows');
+  const statusEl = $('hold-settle-split-status');
+  if (!host) return;
+  const types = getStoreScopedPaymentTypes();
+  if (currentHoldSettleSplitRows.length === 0) {
+    currentHoldSettleSplitRows = [
+      { method: types[0]?.code || 'cash', amount: currentHoldSettlePayableTotal },
+      { method: types[1]?.code || 'upi', amount: 0 }
+    ];
+  }
+  host.innerHTML = currentHoldSettleSplitRows.map((row, idx) => `
+    <div style="display:flex;gap:6px;align-items:center;">
+      <select class="adm-input hs-split-method" data-idx="${idx}" style="flex:1;font-size:0.8rem;padding:4px 8px;">
+        ${types.map(pt => `<option value="${escapeHtml(pt.code)}" ${row.method === pt.code ? 'selected' : ''}>${escapeHtml(pt.name)}</option>`).join('')}
+      </select>
+      <input type="number" min="0" step="1" class="adm-input hs-split-amt" data-idx="${idx}" value="${Number(row.amount || 0)}" style="width:100px;font-size:0.8rem;padding:4px 8px;" />
+      ${currentHoldSettleSplitRows.length > 2 ? `<button type="button" class="adm-btn adm-btn-outline adm-btn-sm hs-split-del" data-idx="${idx}">✕</button>` : ''}
+    </div>
+  `).join('');
+
+  const updateStatus = () => {
+    const sum = currentHoldSettleSplitRows.reduce((s, r) => s + Math.max(0, Number(r.amount || 0)), 0);
+    const rem = Math.round((currentHoldSettlePayableTotal - sum) * 100) / 100;
+    if (statusEl) {
+      statusEl.style.display = currentHoldSettleSplitEnabled ? 'inline' : 'none';
+      statusEl.textContent = Math.abs(rem) < 0.01 ? 'Balanced ✓' : (rem > 0 ? `Remaining: ₹${rem.toFixed(2)}` : `Change: ₹${Math.abs(rem).toFixed(2)}`);
+      statusEl.style.color = Math.abs(rem) < 0.01 ? '#059669' : '#d97706';
+    }
+  };
+  updateStatus();
+
+  host.querySelectorAll('.hs-split-method').forEach(s => {
+    s.onchange = () => { currentHoldSettleSplitRows[Number(s.dataset.idx)].method = s.value; };
+  });
+  host.querySelectorAll('.hs-split-amt').forEach(inp => {
+    inp.oninput = () => {
+      currentHoldSettleSplitRows[Number(inp.dataset.idx)].amount = Math.max(0, parseFloat(inp.value) || 0);
+      updateStatus();
+    };
+  });
+  host.querySelectorAll('.hs-split-del').forEach(btn => {
+    btn.onclick = () => {
+      currentHoldSettleSplitRows.splice(Number(btn.dataset.idx), 1);
+      renderHoldSettleSplitRows();
+    };
+  });
+}
+
 function selectHoldSettleMethod(method) {
-  const valid = (method === 'upi') ? 'upi' : 'cash';
+  const valid = String(method || 'cash').toLowerCase().trim() || 'cash';
   currentHoldSettleMethod = valid;
 
   const cashBtn = $('hold-settle-method-cash');
@@ -8377,6 +8625,12 @@ function selectHoldSettleMethod(method) {
     if (pill) pill.style.display = isUpi ? 'inline-block' : 'none';
   }
 
+  document.querySelectorAll('.hold-settle-extra-btn').forEach(b => {
+    const active = b.dataset.method === valid;
+    b.classList.toggle('adm-btn-primary', active);
+    b.classList.toggle('adm-btn-outline', !active);
+  });
+
   if (refWrap) {
     refWrap.style.display = (valid === 'upi') ? 'flex' : 'none';
   }
@@ -8385,7 +8639,7 @@ function selectHoldSettleMethod(method) {
     confirmText.textContent = `Confirm ${valid.toUpperCase()} Payment & Settle`;
   }
   if (confirmIcon) {
-    confirmIcon.textContent = valid === 'upi' ? '📱' : '💵';
+    confirmIcon.textContent = getPaymentIconForType('', valid);
   }
 }
 
@@ -8409,7 +8663,10 @@ async function executeHoldSettlement() {
     confirmText.textContent = 'Processing Settlement...';
   }
 
-  const selectedMethod = currentHoldSettleMethod || 'cash';
+  const splitBreakdown = currentHoldSettleSplitEnabled
+    ? currentHoldSettleSplitRows.filter(r => Number(r.amount) > 0).map(r => ({ method: r.method, amount: Math.round(Number(r.amount) * 100) / 100 }))
+    : null;
+  const selectedMethod = (splitBreakdown && splitBreakdown.length > 1) ? 'split' : (splitBreakdown?.[0]?.method || currentHoldSettleMethod || 'cash');
   const txnRef = ($('hold-settle-upi-ref')?.value || '').trim();
   const idempotencyKey = (typeof crypto !== 'undefined' && crypto.randomUUID)
     ? crypto.randomUUID()
@@ -8424,9 +8681,9 @@ async function executeHoldSettlement() {
     );
 
     if (target.type === 'table') {
-      await createFinalBillForTableSession(target.tableNumber, selectedMethod, txnRef, idempotencyKey, true, !isHoldWorkflow);
+      await createFinalBillForTableSession(target.tableNumber, selectedMethod, txnRef, idempotencyKey, true, !isHoldWorkflow, splitBreakdown);
     } else {
-      await settleSingleHeldOrder(target.orderId, selectedMethod, txnRef, idempotencyKey, false);
+      await settleSingleHeldOrder(target.orderId, selectedMethod, txnRef, idempotencyKey, false, splitBreakdown);
     }
     closeHoldSettleModal();
   } catch (err) {
@@ -8447,6 +8704,24 @@ async function executeHoldSettlement() {
 function initHoldSettleModalListeners() {
   $('hold-settle-close-btn')?.addEventListener('click', closeHoldSettleModal);
   $('hold-settle-cancel-btn')?.addEventListener('click', closeHoldSettleModal);
+  $('hold-settle-split-toggle')?.addEventListener('click', () => {
+    currentHoldSettleSplitEnabled = !currentHoldSettleSplitEnabled;
+    const panel = $('hold-settle-split-panel');
+    const btn = $('hold-settle-split-toggle');
+    if (panel) panel.style.display = currentHoldSettleSplitEnabled ? 'flex' : 'none';
+    if (btn) btn.classList.toggle('adm-btn-primary', currentHoldSettleSplitEnabled);
+    if (currentHoldSettleSplitEnabled) {
+      currentHoldSettleSplitRows = [];
+      renderHoldSettleSplitRows();
+    } else if ($('hold-settle-split-status')) {
+      $('hold-settle-split-status').style.display = 'none';
+    }
+  });
+  $('hold-settle-split-add')?.addEventListener('click', () => {
+    const types = getStoreScopedPaymentTypes();
+    currentHoldSettleSplitRows.push({ method: types[0]?.code || 'cash', amount: 0 });
+    renderHoldSettleSplitRows();
+  });
 
   const modal = $('adm-hold-settle-modal');
   if (modal) {
@@ -9335,8 +9610,8 @@ async function settleBill(billId, paymentMethod = 'cash', txnRef = '', idempoten
 
     const validMethod = (paymentMethod === 'online' || paymentMethod === 'upi')
       ? 'upi'
-      : (['card', 'pay_later'].includes(paymentMethod) ? paymentMethod : 'cash');
-    const methodLabel = validMethod === 'upi' ? 'Online' : (validMethod === 'card' ? 'Card' : 'Cash');
+      : (String(paymentMethod || 'cash').toLowerCase().trim() || 'cash');
+    const methodLabel = validMethod === 'upi' ? 'Online' : validMethod.toUpperCase();
     const upiRefNote = (validMethod === 'upi' && txnRef) ? ` [UPI_REF: ${txnRef}]` : '';
     const updatedAt = bill._settleAttemptAt || new Date().toISOString();
     bill._settleAttemptAt = updatedAt;
@@ -9446,12 +9721,16 @@ async function settleBill(billId, paymentMethod = 'cash', txnRef = '', idempoten
 
     // 2. In-memory state update (only after atomic DB commit succeeds)
     const settledRow = rpcResult?.order || {};
+    const resolvedBreakdown = Array.isArray(settledRow.payment_breakdown) && settledRow.payment_breakdown.length > 0
+      ? settledRow.payment_breakdown
+      : [{ method: validMethod, amount: Number(bill.total_amount || 0) }];
     const settlePayload = {
       payment_status: 'paid',
       ticket_status: 'CLOSED',
       status: 'delivered',
       payment_method: validMethod,
       payment_mode: validMethod,
+      payment_breakdown: resolvedBreakdown,
       notes: settledRow.notes || updatedNotes,
       idempotency_key: settleIdempotencyKey,
       settled_at: rpcResult?.settled_at || settledRow.settled_at || updatedAt,
@@ -9462,6 +9741,15 @@ async function settleBill(billId, paymentMethod = 'cash', txnRef = '', idempoten
     delete bill._settleAttemptAt;
 
     persistOrdersCache();
+    try { await insforge.database.from('orders').update({ payment_breakdown: resolvedBreakdown }).eq('id', bill.id); } catch {}
+    if (bill.customer_phone && bill.customer_phone !== '9999999999') {
+      posDomainCatalogCrm.recordOrderLoyalty({
+        phone: bill.customer_phone,
+        name: bill.customer_name,
+        orderId: bill.id,
+        orderTotal: Number(bill.total_amount || 0)
+      }).catch(() => {});
+    }
 
     // 3. Thermal Receipt Printout (only when explicitly requested, prevented by default during payment recording)
     if (autoPrintBill) {
@@ -13657,6 +13945,14 @@ export function switchPanel(panelId, pushHistory = true) {
     renderBillingTotalBills();
   }
   if (panelId === 'online-orders') renderOnlineOrdersPanel();
+  if (panelId === 'enterprise-reports') enterpriseShiftsReports.renderEnterpriseReportsPanel?.('sales-summary');
+  if (panelId === 'enterprise-shifts') enterpriseShiftsReports.renderEnterpriseShiftsPanel?.();
+  if (panelId === 'enterprise-items') enterpriseCatalog.renderEnterpriseItemsPanel?.('list');
+  if (panelId === 'enterprise-employees') enterpriseRbac.renderEnterpriseEmployeesPanel?.('list');
+  if (panelId === 'enterprise-integrations') enterpriseSettings.renderEnterpriseIntegrationsPanel?.('apps');
+  if (panelId === 'enterprise-settings') enterpriseSettings.renderEnterpriseSettingsPanel?.('features');
+  if (panelId === 'enterprise-help') enterpriseSettings.renderEnterpriseHelpPanel?.('center');
+  if (panelId === 'customer-display') enterpriseSettings.renderCustomerDisplayPanel?.();
   if (panelId === 'order-detail') {
     const wasAlreadyMounted = posBillingMounted;
     renderOrderDetailPicker();
@@ -13889,6 +14185,8 @@ async function ensureOrderItemsLoaded(orderIds, options = {}) {
   const idsToFetch = [];
 
   for (const id of uniqueIds) {
+    // Skip local temporary / offline IDs so PostgreSQL .in('order_id', batch) never rejects with 22P02 UUID error
+    if (id.startsWith('offline-') || id.startsWith('temp-')) continue;
     if (!force && loadedItemOrderIds.has(id)) continue;
     if (inFlightOrderItemPromises.has(id)) {
       pendingPromises.push(inFlightOrderItemPromises.get(id));
@@ -13910,10 +14208,18 @@ async function ensureOrderItemsLoaded(orderIds, options = {}) {
     const batch = idsToFetch.slice(i, i + batchSize);
     const batchPromise = (async () => {
       try {
-        const { data: batchItems, error: itemErr } = await insforge.database
+        let { data: batchItems, error: itemErr } = await insforge.database
           .from('order_items')
           .select(ORDER_ITEM_SELECT_COLUMNS)
           .in('order_id', batch);
+        if (itemErr && (itemErr.code === '42703' || (itemErr.message || '').includes('does not exist'))) {
+          const baseRes = await insforge.database
+            .from('order_items')
+            .select(ORDER_ITEM_BASE_COLUMNS)
+            .in('order_id', batch);
+          batchItems = baseRes.data;
+          itemErr = baseRes.error;
+        }
         if (!itemErr && Array.isArray(batchItems)) {
           const batchOrderSet = new Set(batch);
           const preservedItems = force
@@ -15468,7 +15774,11 @@ async function refreshDashboard(isManual = false) {
     } catch (err) {
       console.error('Auto sync error:', err);
       if (isManual) {
-        alert('Failed to load remote data. Rendering local/cached view.');
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          showAdminToast('Offline mode active — showing saved local bills & orders.', 'info');
+        } else {
+          showAdminToast('Remote sync unavailable. Rendering local/cached view.', 'warning');
+        }
       }
     }
 
@@ -15520,12 +15830,7 @@ function cleanAuthParams() {
 }
 
 async function initAuth() {
-  const isLocalDev = typeof window !== 'undefined' && (
-    window.location.hostname === 'localhost' ||
-    window.location.hostname === '127.0.0.1' ||
-    window.location.hostname === '0.0.0.0' ||
-    (typeof import.meta !== 'undefined' && import.meta.env?.DEV === true)
-  );
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
 
@@ -15538,8 +15843,8 @@ async function initAuth() {
   }
   cleanAuthParams();
 
-  // 🚀 LOCAL DEV AUTO-LOGIN (npm run dev): Open admin panel directly without requiring login
-  if (isLocalDev && !isStrict) {
+  // Optional dev auto-login only when explicitly enabled via VITE_DEV_AUTO_LOGIN=true
+  if (allowDevAutoLogin && !isStrict) {
     if (!authUser) {
       authUser = {
         id: 'dev-admin-local',
@@ -15612,6 +15917,9 @@ function initDashboardAuth() {
     try { localStorage.removeItem('limra_dev_admin'); } catch (e) {}
     try { localStorage.removeItem('limra_cached_orders'); } catch (e) {}
     try { localStorage.removeItem('limra_cached_order_items'); } catch (e) {}
+    try { localStorage.removeItem('limra_cached_bookings'); } catch (e) {}
+    try { localStorage.removeItem('limra_cached_staff_identity'); } catch (e) {}
+    try { offlineSync.clearPosCartDraft?.(); } catch (e) {}
     try { offlineSync.clearSensitiveUserData(); } catch (e) {}
     if (insforge.realtime && typeof insforge.realtime.teardownAll === 'function') {
       await insforge.realtime.teardownAll();
@@ -15664,6 +15972,7 @@ window.toggleSidebar = toggleSidebar;
 function initDashboardUI() {
   document.querySelectorAll('.adm-nav-item[data-panel]').forEach(btn => {
     btn.addEventListener('click', () => {
+      if (btn.classList.contains('adm-accordion-trigger')) return;
       if (window.location.hash.startsWith('#/')) {
         history.pushState({ panel: btn.dataset.panel }, '', `#panel=${btn.dataset.panel}`);
       }
@@ -15678,7 +15987,7 @@ function initDashboardUI() {
       const childMenu = group?.querySelector('.adm-accordion-children');
       const expanded = trigger.getAttribute('aria-expanded') === 'true';
       trigger.setAttribute('aria-expanded', String(!expanded));
-      trigger.classList.toggle('expanded', !expanded);
+      group?.classList.toggle('expanded', !expanded);
       if (childMenu) childMenu.style.display = expanded ? 'none' : 'flex';
     });
   });
@@ -15698,7 +16007,8 @@ function initDashboardUI() {
         const grp = b.closest('.adm-accordion-group');
         const trig = grp?.querySelector('.adm-accordion-trigger');
         const kids = grp?.querySelector('.adm-accordion-children');
-        if (trig) { trig.setAttribute('aria-expanded', 'true'); trig.classList.add('expanded'); }
+        if (trig) trig.setAttribute('aria-expanded', 'true');
+        grp?.classList.add('expanded');
         if (kids) kids.style.display = 'flex';
       }
     });
@@ -15719,6 +16029,7 @@ function initDashboardUI() {
       switchPanel('stock', false);
       await enterpriseStock.renderEnterpriseInventoryPanel(sub || 'purchase-orders');
     } else if (mod === 'employees') {
+      if (sub === 'waiters') return switchPanel('staff-manager', false);
       switchPanel('enterprise-employees', false);
       await enterpriseRbac.renderEnterpriseEmployeesPanel(sub || 'list');
     } else if (mod === 'customers') {
@@ -15750,6 +16061,9 @@ function initDashboardUI() {
     posState.setActiveStoreId(sid);
     await enterpriseSettings.loadStoreSettingsForActiveStore(sid);
     await enterpriseShiftsReports.loadActiveShiftForStore(sid);
+    await enterpriseRbac.hydrateTimeclockState?.();
+    renderPosPaymentTypes?.();
+    renderPosSavedDiscountsDropdown?.();
     if (window.location.hash.startsWith('#/')) {
       navigateEnterpriseRoute(window.location.hash, false);
     } else {
@@ -15761,10 +16075,14 @@ function initDashboardUI() {
   $('header-pin-lock-btn')?.addEventListener('click', () => enterpriseRbac.openPinLockModal({ mode: 'switch' }));
 
   // Non-blocking Enterprise Bootstrap
-  enterpriseSettings.bootstrapEnterpriseContext().then(() => {
-    enterpriseShiftsReports.loadActiveShiftForStore();
+  enterpriseSettings.bootstrapEnterpriseContext().then(async () => {
+    await enterpriseShiftsReports.loadActiveShiftForStore();
+    await enterpriseRbac.hydrateTimeclockState?.();
     posDomainSettingsStaff.loadRolesFromDB?.();
-    enterpriseCatalog.loadEnterpriseCatalog?.();
+    await enterpriseCatalog.loadEnterpriseCatalog?.();
+    renderPosPaymentTypes?.();
+    renderPosSavedDiscountsDropdown?.();
+    updatePosCartUI?.(true);
   }).catch(() => {});
 
   // Client-side panel routing with browser back/forward support (popstate)
@@ -20933,10 +21251,175 @@ function renderPosCustomerSuggestions(matches, queryStr = '') {
 window.lookupPosCustomers = lookupPosCustomers;
 window.selectPosCustomerSuggestion = selectPosCustomerSuggestion;
 
+let posSplitPayEnabled = false;
+let posSplitTenders = [];
+let posActiveCustomerPoints = 0;
+
+function getStoreScopedPaymentTypes() {
+  const activeStoreId = posState.getActiveStoreId?.();
+  const configured = (posState.getPaymentTypes?.() || []).filter(pt => {
+    if (!pt || pt.active === false) return false;
+    if (activeStoreId && activeStoreId !== 'all' && Array.isArray(pt.store_ids) && pt.store_ids.length > 0) {
+      return pt.store_ids.includes(activeStoreId);
+    }
+    return true;
+  });
+  if (configured.length > 0) {
+    return configured.map(pt => ({
+      code: String(pt.code || pt.name || 'cash').toLowerCase().replace(/\s+/g, '_'),
+      name: pt.name || 'Cash',
+      type: pt.type || 'cash'
+    }));
+  }
+  return [
+    { code: 'cash', name: 'Cash', type: 'cash' },
+    { code: 'upi', name: 'UPI', type: 'other' },
+    { code: 'card', name: 'Card', type: 'card' },
+    { code: 'pay_later', name: 'Pay Later', type: 'other' }
+  ];
+}
+
+function getPaymentIconForType(type, code) {
+  const c = String(code || '').toLowerCase();
+  if (type === 'cash' || c === 'cash') return '💵';
+  if (type === 'card' || c.includes('card')) return '💳';
+  if (c.includes('upi') || c.includes('qr')) return '📱';
+  if (c.includes('later') || c.includes('credit')) return '🕒';
+  return '💰';
+}
+
+function renderPosPaymentTypes() {
+  const grid = $('pos-pay-grid');
+  const sel = $('pos-payment-mode');
+  const types = getStoreScopedPaymentTypes();
+  const current = (sel?.value || types[0]?.code || 'cash').toLowerCase();
+
+  if (sel) {
+    sel.innerHTML = types.map(pt => `<option value="${escapeHtml(pt.code)}">${escapeHtml(pt.name)}</option>`).join('');
+    sel.value = types.some(pt => pt.code === current) ? current : (types[0]?.code || 'cash');
+  }
+
+  if (grid) {
+    const activeCode = sel?.value || types[0]?.code || 'cash';
+    grid.innerHTML = types.map(pt => {
+      const active = pt.code === activeCode;
+      return `<button type="button" class="pos-pay-mode-pill adm-btn ${active ? 'adm-btn-primary' : 'adm-btn-outline'}" data-pay="${escapeHtml(pt.code)}">${getPaymentIconForType(pt.type, pt.code)} ${escapeHtml(pt.name)}</button>`;
+    }).join('');
+
+    grid.querySelectorAll('.pos-pay-mode-pill').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const mode = btn.dataset.pay;
+        if (sel) sel.value = mode;
+        grid.querySelectorAll('.pos-pay-mode-pill').forEach(b => {
+          b.className = 'pos-pay-mode-pill adm-btn ' + (b === btn ? 'adm-btn-primary' : 'adm-btn-outline');
+        });
+        updatePosCartUI();
+      });
+    });
+  }
+}
+
+function renderPosSavedDiscountsDropdown() {
+  const sel = $('pos-saved-discount-select');
+  if (!sel) return;
+  const activeStoreId = posState.getActiveStoreId?.();
+  const list = (posState.getDiscounts?.() || []).filter(d => {
+    if (!d || d.active === false) return false;
+    if (activeStoreId && activeStoreId !== 'all' && Array.isArray(d.store_ids) && d.store_ids.length > 0) {
+      return d.store_ids.includes(activeStoreId);
+    }
+    return true;
+  });
+  sel.innerHTML = `<option value="">-- Saved Discounts (${list.length}) --</option>` + list.map(d => {
+    const lbl = d.type === 'fixed' ? `₹${Number(d.value || 0).toFixed(0)} OFF` : `${Number(d.value || 0)}% OFF`;
+    return `<option value="${escapeHtml(d.id)}">${escapeHtml(d.name)} (${lbl})${d.restricted ? ' 🔒' : ''}</option>`;
+  }).join('');
+}
+
+function renderPosSplitRows(grandTotal = 0) {
+  const listEl = $('pos-split-rows-list');
+  const remEl = $('pos-split-remaining');
+  if (!listEl) return;
+  const types = getStoreScopedPaymentTypes();
+  if (posSplitTenders.length === 0) {
+    posSplitTenders = [
+      { method: types[0]?.code || 'cash', amount: Math.max(0, Number(grandTotal || 0)) },
+      { method: types[1]?.code || 'upi', amount: 0 }
+    ];
+  }
+  listEl.innerHTML = posSplitTenders.map((row, idx) => `
+    <div class="pos-split-row" data-idx="${idx}" style="display:flex;gap:4px;align-items:center;">
+      <select class="adm-input pos-split-method" data-idx="${idx}" style="font-size:0.78rem;padding:3px 6px;flex:1;">
+        ${types.map(pt => `<option value="${escapeHtml(pt.code)}" ${row.method === pt.code ? 'selected' : ''}>${escapeHtml(pt.name)}</option>`).join('')}
+      </select>
+      <input type="number" min="0" step="1" class="adm-input pos-split-amt" data-idx="${idx}" value="${Number(row.amount || 0)}" style="width:84px;font-size:0.78rem;padding:3px 6px;" />
+      ${posSplitTenders.length > 2 ? `<button type="button" class="adm-btn adm-btn-outline adm-btn-sm pos-split-del" data-idx="${idx}" style="padding:2px 6px;font-size:0.75rem;">✕</button>` : ''}
+    </div>
+  `).join('');
+
+  const paid = posSplitTenders.reduce((s, r) => s + Math.max(0, Number(r.amount || 0)), 0);
+  const rem = Math.round((Number(grandTotal || 0) - paid) * 100) / 100;
+  if (remEl) {
+    remEl.textContent = rem === 0 ? 'Balanced ₹0.00' : (rem > 0 ? `Remaining: ₹${rem.toFixed(2)}` : `Change: ₹${Math.abs(rem).toFixed(2)}`);
+    remEl.style.color = Math.abs(rem) < 0.01 ? '#059669' : '#d97706';
+  }
+
+  listEl.querySelectorAll('.pos-split-method').forEach(s => {
+    s.onchange = () => { posSplitTenders[Number(s.dataset.idx)].method = s.value; };
+  });
+  listEl.querySelectorAll('.pos-split-amt').forEach(inp => {
+    inp.oninput = () => {
+      posSplitTenders[Number(inp.dataset.idx)].amount = Math.max(0, parseFloat(inp.value) || 0);
+      const p = posSplitTenders.reduce((sum, r) => sum + Math.max(0, Number(r.amount || 0)), 0);
+      const r2 = Math.round((Number(getPosCartTotals().grand || 0) - p) * 100) / 100;
+      if (remEl) {
+        remEl.textContent = r2 === 0 ? 'Balanced ₹0.00' : (r2 > 0 ? `Remaining: ₹${r2.toFixed(2)}` : `Change: ₹${Math.abs(r2).toFixed(2)}`);
+        remEl.style.color = Math.abs(r2) < 0.01 ? '#059669' : '#d97706';
+      }
+    };
+  });
+  listEl.querySelectorAll('.pos-split-del').forEach(btn => {
+    btn.onclick = () => {
+      posSplitTenders.splice(Number(btn.dataset.idx), 1);
+      renderPosSplitRows(getPosCartTotals().grand);
+    };
+  });
+}
+
+function getPosPaymentBreakdown(grandTotal, primaryPayMode) {
+  if (posSplitPayEnabled && posSplitTenders.length > 0) {
+    const valid = posSplitTenders
+      .filter(t => Number(t.amount) > 0)
+      .map(t => ({ method: String(t.method || 'cash'), amount: Math.round(Number(t.amount) * 100) / 100 }));
+    if (valid.length > 0) return valid;
+  }
+  return [{ method: primaryPayMode || 'cash', amount: Math.round(Number(grandTotal || 0) * 100) / 100 }];
+}
+
+async function refreshPosCustomerLoyaltyHint(phoneRaw) {
+  const digits = String(phoneRaw || '').replace(/\D/g, '');
+  const hint = $('pos-loyalty-balance-hint');
+  if (digits.length < 10) {
+    posActiveCustomerPoints = 0;
+    if (hint) hint.textContent = '0 pts';
+    return;
+  }
+  const cached = (customerProfilesCache || []).find(p => String(p.phone || '').replace(/\D/g, '').endsWith(digits.slice(-10)));
+  if (cached) {
+    posActiveCustomerPoints = Number(cached.points_balance || 0);
+  } else {
+    const prof = await posDomainCatalogCrm.fetchCustomerProfileByPhone?.(phoneRaw);
+    posActiveCustomerPoints = Number(prof?.points_balance || 0);
+  }
+  if (hint) hint.textContent = `${posActiveCustomerPoints.toFixed(0)} pts`;
+}
+
 function getPosCartTotals() {
   const s = getBillSettings();
   const rawDiscount = parseFloat($('pos-discount-pct')?.value || '0');
   const discountPct = (isNaN(rawDiscount) || rawDiscount < 0) ? 0 : Math.min(100, rawDiscount);
+  const rawFixedDiscount = parseFloat($('pos-discount-fixed-amt')?.value || '0');
+  const fixedDiscountAmt = (isNaN(rawFixedDiscount) || rawFixedDiscount < 0) ? 0 : rawFixedDiscount;
   const rawDelFee = parseFloat($('pos-delivery-fee')?.value || '0');
   const deliveryFee = posOrderType === 'delivery' ? ((isNaN(rawDelFee) || rawDelFee < 0) ? 0 : rawDelFee) : 0;
 
@@ -20953,29 +21436,71 @@ function getPosCartTotals() {
     }
   }
 
-  const billing = calculateOrderBilling({
-    items: posCart,
-    deliveryFee,
-    discountPct,
-    coupon: effectiveCoupon,
-    cgstRate: s.cgstRate ?? 2.5,
-    sgstRate: s.sgstRate ?? 2.5
+  const reqPoints = parseFloat($('pos-loyalty-redeem-pts')?.value || '0') || 0;
+  const loyaltyCfg = posState.getLoyaltyConfig?.() || { earn_percentage: 1, point_value_inr: 1, active: true };
+  const loyaltyRedeem = posDomainCatalogCrm.calculateLoyaltyRedeemDiscount(
+    reqPoints,
+    posActiveCustomerPoints > 0 ? posActiveCustomerPoints : reqPoints,
+    cartSubtotal + deliveryFee,
+    loyaltyCfg
+  );
+
+  const activeStoreId = posState.getActiveStoreId?.();
+  const storeTaxes = (posState.getTaxes?.() || []).filter(t => {
+    if (!t || t.active === false) return false;
+    if (activeStoreId && activeStoreId !== 'all' && Array.isArray(t.store_ids) && t.store_ids.length > 0) {
+      return t.store_ids.includes(activeStoreId);
+    }
+    return true;
   });
 
-  return { 
-    subtotal: billing.subtotal, 
+  const enrichedItems = posCart.map(item => {
+    const entMatch = enterpriseCatalog.findEnterpriseItemMatch?.(item);
+    return entMatch && Array.isArray(entMatch.tax_ids) && entMatch.tax_ids.length > 0
+      ? { ...item, tax_ids: entMatch.tax_ids }
+      : item;
+  });
+
+  const billing = storeTaxes.length > 0
+    ? calculateEnterpriseOrderBilling({
+        items: enrichedItems,
+        taxes: storeTaxes,
+        deliveryFee,
+        discountPct,
+        discountAmt: fixedDiscountAmt,
+        coupon: effectiveCoupon,
+        loyaltyRedeemAmt: loyaltyRedeem.discountInr
+      })
+    : calculateEnterpriseOrderBilling({
+        items: enrichedItems,
+        taxes: [{ name: `CGST ${s.cgstRate ?? 2.5}% + SGST ${s.sgstRate ?? 2.5}%`, rate: (s.cgstRate ?? 2.5) + (s.sgstRate ?? 2.5), tax_type: 'added' }],
+        deliveryFee,
+        discountPct,
+        discountAmt: fixedDiscountAmt,
+        coupon: effectiveCoupon,
+        loyaltyRedeemAmt: loyaltyRedeem.discountInr
+      });
+
+  return {
+    subtotal: billing.subtotal,
     taxableSubtotal: billing.taxableSubtotal,
-    discountPct: billing.discountPct, 
-    discountAmt: billing.discountAmt, 
+    discountPct: billing.discountPct,
+    discountAmt: billing.discountAmt,
+    fixedDiscountAmt,
     appliedCoupon: effectiveCoupon,
-    taxable: billing.taxableValue, 
-    cgst: billing.cgstAmt, 
-    sgst: billing.sgstAmt, 
-    deliveryFee: billing.deliveryFee, 
-    grand: billing.grandTotal, 
+    taxable: billing.taxableValue,
+    cgst: billing.cgstAmt,
+    sgst: billing.sgstAmt,
+    addedTaxTotal: billing.addedTaxTotal ?? ((billing.cgstAmt || 0) + (billing.sgstAmt || 0)),
+    includedTaxTotal: billing.includedTaxTotal ?? 0,
+    taxBreakdown: billing.taxBreakdown || [],
+    loyaltyPointsUsed: loyaltyRedeem.pointsUsed,
+    loyaltyRedeemAmt: billing.loyaltyRedeemAmt || 0,
+    deliveryFee: billing.deliveryFee,
+    grand: billing.grandTotal,
     roundOff: billing.roundOff,
-    cgstRate: billing.cgstRate, 
-    sgstRate: billing.sgstRate 
+    cgstRate: billing.cgstRate,
+    sgstRate: billing.sgstRate
   };
 }
 
@@ -21067,6 +21592,128 @@ function togglePosExtraPopover(name) {
 window.togglePosExtraPopover = togglePosExtraPopover;
 window.closeAllPosExtraPopovers = closeAllPosExtraPopovers;
 
+let _isRestoringPosDraft = false;
+
+function persistActivePosWorkstationDraft() {
+  if (_isRestoringPosDraft) return;
+  try {
+    const customerName = $('pos-customer-name')?.value || '';
+    const customerPhone = $('pos-customer-phone')?.value || '';
+    const tableNumber = $('pos-table-number')?.value || '';
+    const deliveryAddress = $('pos-delivery-address')?.value || '';
+    const placeSearch = $('pos-place-search')?.value || '';
+    const deliveryFee = $('pos-delivery-fee')?.value || '0';
+    const discountPct = $('pos-discount-pct')?.value || '0';
+    const discountFixedAmt = $('pos-discount-fixed-amt')?.value || '0';
+    const notes = $('pos-notes')?.value || '';
+    const waiter = $('pos-waiter-select')?.value || '';
+    const paymentMode = $('pos-payment-mode')?.value || 'cash';
+
+    const hasNonEmptyText = Boolean(customerName.trim() || customerPhone.trim() || notes.trim() || deliveryAddress.trim());
+    if (posCart.length === 0 && !posEditingOrderId && !hasNonEmptyText) {
+      offlineSync.clearPosCartDraft?.();
+      posState.clearPosCartDraft?.();
+      return;
+    }
+
+    const draft = {
+      cart: posCart,
+      orderType: posOrderType || 'table',
+      editingOrderId: posEditingOrderId || null,
+      selectedPlace: posSelectedPlace || null,
+      customerName,
+      customerPhone,
+      tableNumber,
+      deliveryAddress,
+      placeSearch,
+      deliveryFee,
+      discountPct,
+      discountFixedAmt,
+      notes,
+      waiter,
+      paymentMode,
+      appliedCoupon: posAppliedCoupon || null
+    };
+
+    offlineSync.savePosCartDraft?.(draft);
+    if (typeof posState.persistPosCartDraft === 'function') {
+      posState._posCart = Array.isArray(posCart) ? posCart : [];
+      posState._posOrderType = posOrderType || 'table';
+      posState._posEditingOrderId = posEditingOrderId || null;
+      posState._posSelectedPlace = posSelectedPlace || null;
+      posState.persistPosCartDraft(draft);
+    }
+  } catch (e) {
+    console.warn('[POS Draft] Save warning:', e);
+  }
+}
+
+async function restoreActivePosWorkstationDraft() {
+  if (_isRestoringPosDraft) return false;
+  try {
+    let draft = offlineSync.loadPosCartDraft?.();
+    if (!draft && typeof offlineSync.restorePosCartDraftFromIDB === 'function') {
+      draft = await offlineSync.restorePosCartDraftFromIDB();
+    }
+    if (!draft || (!Array.isArray(draft.cart) || draft.cart.length === 0) && !draft.editingOrderId) {
+      return false;
+    }
+
+    _isRestoringPosDraft = true;
+    posCart = Array.isArray(draft.cart) ? draft.cart : [];
+    posOrderType = draft.orderType || 'table';
+    posEditingOrderId = draft.editingOrderId || null;
+    posSelectedPlace = draft.selectedPlace || null;
+    posAppliedCoupon = draft.appliedCoupon || null;
+
+    if ($('pos-customer-name')) $('pos-customer-name').value = draft.customerName || '';
+    if ($('pos-customer-phone')) $('pos-customer-phone').value = draft.customerPhone || '';
+    if ($('pos-table-number')) $('pos-table-number').value = draft.tableNumber || '';
+    if ($('pos-delivery-address')) $('pos-delivery-address').value = draft.deliveryAddress || '';
+    if ($('pos-place-search')) $('pos-place-search').value = draft.placeSearch || '';
+    if ($('pos-delivery-fee')) $('pos-delivery-fee').value = draft.deliveryFee ?? '0';
+    if ($('pos-discount-pct')) $('pos-discount-pct').value = draft.discountPct ?? '0';
+    if ($('pos-discount-fixed-amt')) $('pos-discount-fixed-amt').value = draft.discountFixedAmt ?? '0';
+    if ($('pos-notes')) $('pos-notes').value = draft.notes || '';
+    if ($('pos-coupon-code-input') && posAppliedCoupon?.code) {
+      $('pos-coupon-code-input').value = posAppliedCoupon.code;
+    }
+    if (draft.waiter) {
+      renderPosWaiterControls?.(draft.waiter);
+    }
+
+    const payMode = draft.paymentMode || 'cash';
+    if ($('pos-payment-mode')) $('pos-payment-mode').value = payMode;
+    document.querySelectorAll('.pos-pay-mode-pill').forEach(b => {
+      const isThis = b.dataset.pay === payMode;
+      b.className = 'pos-pay-mode-pill adm-btn ' + (isThis ? 'adm-btn-primary' : 'adm-btn-outline');
+    });
+
+    if (posSelectedPlace) {
+      const chip = $('pos-selected-place-chip');
+      const chipText = $('pos-selected-place-text');
+      if (chip && chipText) {
+        chipText.innerHTML = `📍 <strong>${escapeHtml(posSelectedPlace.name)}</strong> (₹${Number(posSelectedPlace.charge || 0).toFixed(0)})`;
+        chip.style.display = 'inline-flex';
+      }
+      renderPosPlaceChips();
+    }
+
+    syncPosOrderTypeState(posOrderType);
+    updatePosCartUI(true);
+    renderPosCouponPicker();
+    if (posCart.length > 0) {
+      showAdminToast(`Restored ${posCart.length} item${posCart.length === 1 ? '' : 's'} in active POS cart draft`, 'info');
+    }
+    return true;
+  } catch (e) {
+    console.warn('[POS Draft] Restore warning:', e);
+    return false;
+  } finally {
+    _isRestoringPosDraft = false;
+  }
+}
+
 function updatePosCartUI(shouldUpdateGrid = false) {
   const cartEl = $('pos-cart-items');
   if (!cartEl) return;
@@ -21137,6 +21784,13 @@ function updatePosCartUI(shouldUpdateGrid = false) {
   const discRow = $('pos-discount-row');
   if (discRow) discRow.style.display = (!t.appliedCoupon && t.discountAmt > 0) ? 'flex' : 'none';
 
+  const loyRow = $('pos-loyalty-row');
+  if (loyRow) {
+    loyRow.style.display = t.loyaltyRedeemAmt > 0 ? 'flex' : 'none';
+    if ($('pos-loyalty-pts-label')) $('pos-loyalty-pts-label').textContent = t.loyaltyPointsUsed || 0;
+    if ($('pos-loyalty-amt-show')) $('pos-loyalty-amt-show').textContent = `-₹${Number(t.loyaltyRedeemAmt || 0).toFixed(2)}`;
+  }
+
   const taxRow = $('pos-taxable-row');
   if (taxRow) {
     taxRow.style.display = t.discountAmt > 0 ? 'flex' : 'none';
@@ -21148,6 +21802,26 @@ function updatePosCartUI(shouldUpdateGrid = false) {
   if ($('pos-cgst-amt')) $('pos-cgst-amt').textContent = `₹${t.cgst.toFixed(2)}`;
   if ($('pos-sgst-amt')) $('pos-sgst-amt').textContent = `₹${t.sgst.toFixed(2)}`;
   if ($('pos-gst-total-val')) $('pos-gst-total-val').textContent = (t.cgst + t.sgst).toFixed(2);
+  const extraTaxEl = $('pos-extra-taxes-rows');
+  if (extraTaxEl) {
+    const tb = Array.isArray(t.taxBreakdown) ? t.taxBreakdown : [];
+    if (tb.length > 0 && posState.getTaxes?.()?.length > 0) {
+      extraTaxEl.style.display = 'flex';
+      extraTaxEl.innerHTML = tb.map(tx => `
+        <div style="display:flex;justify-content:space-between;">
+          <span>${escapeHtml(tx.name)} (${tx.rate}% ${tx.tax_type === 'included' ? 'Incl.' : 'Added'})</span>
+          <span>₹${Number(tx.amount || 0).toFixed(2)}</span>
+        </div>
+      `).join('');
+      if ($('pos-tax-summary-label')) $('pos-tax-summary-label').textContent = 'Taxes';
+    } else {
+      extraTaxEl.style.display = 'none';
+      if ($('pos-tax-summary-label')) $('pos-tax-summary-label').textContent = 'GST (5%)';
+    }
+  }
+  if (posSplitPayEnabled) {
+    renderPosSplitRows(t.grand);
+  }
   
   const delFeeWrap = $('pos-delivery-fee-wrap');
   if (delFeeWrap) delFeeWrap.style.display = 'flex';
@@ -21168,6 +21842,7 @@ function updatePosCartUI(shouldUpdateGrid = false) {
   // Sync compact popover badges for Discount, Delivery Fee, and Kitchen Notes
   syncPosExtraBadges(t);
   enterpriseSettings.broadcastCustomerDisplayCart(posCart, t);
+  persistActivePosWorkstationDraft();
 
   // Update item count badge & context badge
   const totalItemCount = posCart.reduce((sum, item) => sum + (item.qty || 1), 0);
@@ -21258,7 +21933,9 @@ function initPosEditModalListeners() {
 
     const name = $('pos-edit-item-name')?.value?.trim();
     const price = parseFloat($('pos-edit-item-price')?.value);
-    const qty = parseInt($('pos-edit-item-qty')?.value, 10);
+    const isWeight = posCart[idx].sold_by === 'weight';
+    const rawQty = parseFloat($('pos-edit-item-qty')?.value);
+    const qty = isWeight ? (Number.isFinite(rawQty) ? Math.round(rawQty * 1000) / 1000 : NaN) : parseInt($('pos-edit-item-qty')?.value, 10);
     const notes = $('pos-edit-item-notes')?.value?.trim() || '';
 
     if (!name) {
@@ -21271,8 +21948,8 @@ function initPosEditModalListeners() {
       $('pos-edit-item-price')?.focus();
       return;
     }
-    if (isNaN(qty) || qty < 1) {
-      showAdminToast('Quantity must be at least 1.', 'error');
+    if (isNaN(qty) || qty < (isWeight ? 0.001 : 1)) {
+      showAdminToast(isWeight ? 'Weight quantity must be greater than 0.' : 'Quantity must be at least 1.', 'error');
       $('pos-edit-item-qty')?.focus();
       return;
     }
@@ -21445,8 +22122,37 @@ async function buildOrderFromPos(action) {
   const notes = $('pos-notes')?.value?.trim() || '';
   const selectedWaiter = ($('pos-waiter-select')?.value || '').trim();
   const t = getPosCartTotals();
+  const storeSettings = posState.getStoreSettings?.() || {};
+
+  // Shift enforcement check when shifts_enabled is true
+  if (storeSettings.shifts_enabled && action === 'bill' && !posState.getActiveShift?.()) {
+    showAdminToast('No open cash shift found for this store. Open a shift under Reports → Shifts (proceeding with warning).', 'warning');
+  }
+
+  // Negative stock alert check when negative_stock_alerts is true
+  if (storeSettings.negative_stock_alerts && !posEditingOrderId) {
+    try {
+      const stkItems = (await import('./stock/stock-data.js')).stockStore?.items || [];
+      const lowHits = [];
+      for (const ci of posCart) {
+        const match = stkItems.find(si =>
+          (ci.sku && si.sku && si.sku.toLowerCase() === ci.sku.toLowerCase()) ||
+          (si.name && ci.name && si.name.toLowerCase() === ci.name.toLowerCase())
+        );
+        if (match && Number(match.storedQty || 0) < Number(ci.qty || 1)) {
+          lowHits.push(`${ci.name} (stock: ${match.storedQty})`);
+        }
+      }
+      if (lowHits.length > 0) {
+        showAdminToast(`Low/Negative Stock Alert: ${lowHits.slice(0, 2).join(', ')}`, 'warning');
+      }
+    } catch {}
+  }
+
+  const paymentBreakdown = getPosPaymentBreakdown(t.grand, payMode);
 
   let notesStr = '[SOURCE: pos]';
+  if (currentAdminUser?.name) notesStr += ` [CASHIER: ${currentAdminUser.name}]`;
   if (posOrderType === 'table') notesStr += ` [TABLE: ${tableNum}]`;
   else if (posOrderType === 'delivery') notesStr += ` [DELIVERY] Place: ${selectedPlaceName || 'N/A'} | Address: ${fullDeliveryAddress} | Delivery charge: ₹${t.deliveryFee.toFixed(2)} [DELIVERY_FEE: ${t.deliveryFee}]`;
   else notesStr += ' [SELF PICKUP]';
@@ -21462,8 +22168,11 @@ async function buildOrderFromPos(action) {
   if (t.appliedCoupon && t.appliedCoupon.code) {
     notesStr += ` [COUPON: ${t.appliedCoupon.code}]`;
   }
-  if (t.discountPct > 0) {
+  if (t.discountPct > 0 || t.discountAmt > 0) {
     notesStr += ` [DISCOUNT_PCT: ${t.discountPct}%] [DISCOUNT_AMT: ${t.discountAmt.toFixed(2)}]`;
+  }
+  if (t.loyaltyPointsUsed > 0) {
+    notesStr += ` [LOYALTY_REDEEM: ${t.loyaltyPointsUsed}]`;
   }
   notesStr += ` [PAYMENT: ${payMode}] [CGST: ${t.cgstRate}%] [SGST: ${t.sgstRate}%]`;
   if (notes) notesStr += ` ${notes}`;
@@ -21489,6 +22198,8 @@ async function buildOrderFromPos(action) {
         packaging_fee: 0,
         round_off_amount: t.roundOff || 0,
         payment_method: payMode,
+        payment_breakdown: paymentBreakdown,
+        tax_breakdown: t.taxBreakdown || [],
         status: action === 'hold' ? 'hold' : (action === 'bill' ? 'confirmed' : (action === 'kot' ? 'pending' : 'confirmed')),
         payment_status: action === 'bill' ? 'unpaid' : (action === 'hold' || action === 'kot' ? 'unpaid' : (payMode === 'pay_later' ? 'unpaid' : (existingOrder.payment_status === 'paid' ? 'paid' : 'unpaid'))),
         ticket_status: action === 'hold' ? 'HOLD' : (action === 'bill' ? 'BILLED' : 'OPEN'),
@@ -21515,6 +22226,12 @@ async function buildOrderFromPos(action) {
             .select()
             .single();
         }
+        if (updateRes.error && (updateRes.error.code === '42703' || (updateRes.error.message || '').includes('does not exist'))) {
+          const baseUpd = { ...updateData };
+          delete baseUpd.payment_breakdown;
+          delete baseUpd.tax_breakdown;
+          updateRes = await insforge.database.from('orders').update(baseUpd).eq('id', posEditingOrderId).select().single();
+        }
         if (updateRes.error) {
           throw updateRes.error;
         }
@@ -21532,15 +22249,24 @@ async function buildOrderFromPos(action) {
         item_name: i.notes ? `${i.name} [Note: ${i.notes}]` : i.name,
         quantity: i.qty,
         unit_price: i.price,
-        line_total: i.price * i.qty,
+        line_total: Math.round(i.price * i.qty * 100) / 100,
         menu_item_id: (i.id && !isNaN(Number(i.id)) && Number(i.id) < 9000) ? Number(i.id) : null,
+        item_uuid: i.item_uuid || null,
+        variant_id: i.variant_id || null,
+        modifier_selections: Array.isArray(i.modifier_selections) ? i.modifier_selections : []
       }));
 
       try {
         if (!cloudUpdateFailed) {
           const { error: delItemsErr } = await insforge.database.from('order_items').delete().eq('order_id', posEditingOrderId);
           if (delItemsErr) throw delItemsErr;
-          const { data: insItems, error: insErr } = await insforge.database.from('order_items').insert(itemRows).select();
+          let { data: insItems, error: insErr } = await insforge.database.from('order_items').insert(itemRows).select();
+          if (insErr && (insErr.code === '42703' || (insErr.message || '').includes('does not exist'))) {
+            const stripped = itemRows.map(({ item_uuid, variant_id, modifier_selections, ...rest }) => rest);
+            const retryRes = await insforge.database.from('order_items').insert(stripped).select();
+            insItems = retryRes.data;
+            insErr = retryRes.error;
+          }
           if (insErr) throw insErr;
           orderItems = orderItems.filter(i => String(i.order_id) !== String(posEditingOrderId));
           if (insItems && insItems.length > 0) {
@@ -21626,10 +22352,9 @@ async function buildOrderFromPos(action) {
     packaging_fee: 0,
     round_off_amount: t.roundOff || 0,
     payment_method: payMode,
-    payment_breakdown: [{ method: payMode, amount: t.grand }],
+    payment_breakdown: paymentBreakdown,
     tax_breakdown: t.taxBreakdown || [{ name: 'GST 5%', rate: 5, tax_type: 'added', amount: (t.cgst || 0) + (t.sgst || 0) }],
-    store_id: posState.getActiveStoreId() || null,
-    cashier_name: currentAdminUser?.name || null,
+    store_id: (posState.getActiveStoreId() && posState.getActiveStoreId() !== 'all') ? posState.getActiveStoreId() : null,
     status: action === 'hold' ? 'hold' : (action === 'bill' ? 'confirmed' : (action === 'kot' ? 'pending' : 'confirmed')),
     payment_status: 'unpaid',
     ticket_status: action === 'hold' ? 'HOLD' : (action === 'bill' ? 'BILLED' : 'OPEN'),
@@ -21767,6 +22492,18 @@ async function buildOrderFromPos(action) {
     redeemCoupon(redeemedCode, phone, newOrder.id).catch(e => {
       console.warn('[POS Coupon] Non-blocking coupon usage record warning:', e);
     });
+  }
+
+  // Record Loyalty Earn / Redeem when billing or saving customer order
+  if ((action === 'bill' || action === 'save') && phone && phone !== '9999999999' && phone !== '0000000000') {
+    posDomainCatalogCrm.recordOrderLoyalty({
+      phone,
+      name,
+      address: fullDeliveryAddress,
+      orderId: newOrder.id,
+      orderTotal: t.grand,
+      redeemPoints: t.loyaltyPointsUsed || 0
+    }).then(() => refreshPosCustomerLoyaltyHint(phone)).catch(() => {});
   }
 
   // Refresh UI
@@ -22059,6 +22796,45 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const isReprint = Boolean(options && options.isReprint);
   const showDuplicateBanner = Boolean(options && (options.showDuplicateBanner === true || (isReprint && options.showDuplicateBanner !== false)));
   const p = printerSettings;
+  const ss = posState.getStoreSettings?.() || {};
+  const isBn = ss.receipt_language === 'bn';
+  const showCustInfo = ss.show_customer_info !== false;
+  const showComments = ss.show_comments !== false;
+  const i18n = isBn ? {
+    taxInvoice: 'কর চালান',
+    dupInvoice: 'ডুপ্লিকেট চালান',
+    billNo: 'বিল #',
+    date: 'তারিখ',
+    cust: 'গ্রাহক',
+    phone: 'ফোন',
+    item: 'আইটেম',
+    qty: 'পরিমাণ',
+    rate: 'দর',
+    amt: 'মোট',
+    subtotal: 'মোট মূল্য',
+    discount: 'ছাড়',
+    grandTotal: 'সর্বমোট',
+    pay: 'পেমেন্ট',
+    status: 'অবস্থা',
+    thanks: 'ধন্যবাদ! আবার আসবেন।'
+  } : {
+    taxInvoice: 'TAX INVOICE',
+    dupInvoice: 'DUPLICATE TAX INVOICE',
+    billNo: 'Bill #',
+    date: 'Date',
+    cust: 'Cust',
+    phone: 'Phone',
+    item: 'Item',
+    qty: 'Qty',
+    rate: 'Rate',
+    amt: 'Amt',
+    subtotal: 'Subtotal',
+    discount: 'Discount',
+    grandTotal: 'GRAND TOTAL',
+    pay: 'Pay',
+    status: 'Status',
+    thanks: p.bill_footer_message || 'Thank You! Visit Again.'
+  };
   const fontSizeNum = parseFloat(p.bill_font_size ?? 11.5) || 11.5;
   const fontSizePx = `${fontSizeNum}px`;
   const headerFontSize = `${Math.max(13, fontSizeNum + 3.5)}px`;
@@ -22079,7 +22855,7 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const sepMargin = isUltraCompact ? '2px 0' : (isCompact ? '3px 0' : '4px 0');
 
   // Exact full width calibration for TVS RP3200 Plus (80mm roll, 71.95mm physical thermal head = 576 dots = 272 CSS px @ 96 DPI)
-  const paperWidthVal = p.bill_paper_width || 80;
+  const paperWidthVal = p.bill_paper_width || (ss.bill_format === '58mm' ? 58 : (ss.bill_format === 'A4' ? 'A4' : 80));
   const isA4 = paperWidthVal === 'A4';
   const is58 = String(paperWidthVal) === '58';
   const wPx = isA4 ? 595 : (is58 ? 220 : 272);
@@ -22142,10 +22918,10 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   } else {
     orderTypeLabel = 'DINE-IN';
   }
-  const invoiceBadge = `${showDuplicateBanner ? 'DUPLICATE TAX INVOICE' : 'TAX INVOICE'} — ${orderTypeLabel}`;
+  const invoiceBadge = `${showDuplicateBanner ? i18n.dupInvoice : i18n.taxInvoice} — ${orderTypeLabel}`;
 
   const itemRowsHtml = items.map(i => {
-    const itemNote = (i.clean_item_note || (parsedMeta.itemsNotes && parsedMeta.itemsNotes[i.item_name || i.name]) || '').replace(/\[MRP:[^\]]+\]/gi, '').trim();
+    const itemNote = showComments ? (i.clean_item_note || (parsedMeta.itemsNotes && parsedMeta.itemsNotes[i.item_name || i.name]) || '').replace(/\[MRP:[^\]]+\]/gi, '').trim() : '';
     const mrpUnit = Number(i.resolved_mrp || 0);
     const actualUnit = Number(i.unit_price || i.price || 0);
     const discUnit = Number(i.mrp_discount_unit || 0);
@@ -22180,9 +22956,11 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
   const reviewQrDataUrl = showReviewQr ? await getCachedReviewQr(p.bill_review_url) : '';
 
   const showLogo = p.bill_show_logo !== false;
-  const logoSrc = (p.bill_logo_url && !p.bill_logo_url.startsWith('/images/logo.png'))
-    ? p.bill_logo_url
-    : (LIMRA_LOGO_BASE64 || p.bill_logo_url || '/images/logo.png');
+  const logoSrc = (ss.printed_logo_url && String(ss.printed_logo_url).trim())
+    ? ss.printed_logo_url
+    : ((p.bill_logo_url && !p.bill_logo_url.startsWith('/images/logo.png'))
+      ? p.bill_logo_url
+      : (LIMRA_LOGO_BASE64 || p.bill_logo_url || '/images/logo.png'));
 
   return `
     <div style="width:${wPx}px;max-width:${wPx}px;font-family:'Courier New',Courier,monospace,sans-serif;font-size:${fontSizePx};font-weight:${fontWeight};color:#000;padding:0 ${sideGapPx}px;margin:0;box-sizing:border-box;line-height:${lineSpacing};-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;">
@@ -22222,33 +23000,44 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
       <!-- COMPACT ORDER METADATA -->
       <div style="font-size:${subFontSize};font-weight:700;line-height:1.3;margin-bottom:3px;border-bottom:1px dashed #000;padding-bottom:2px;color:#000;">
         <div style="display:flex;justify-content:space-between;">
-          <span><strong>Bill #:</strong> ${formatDailyOrderNumber(order)}</span>
-          <span><strong>Date:</strong> ${formattedDate}</span>
+          <span><strong>${i18n.billNo}:</strong> ${formatDailyOrderNumber(order)}</span>
+          <span><strong>${i18n.date}:</strong> ${formattedDate}</span>
         </div>
+        ${showCustInfo ? `
         <div style="display:flex;justify-content:space-between;">
-          <span><strong>Cust:</strong> ${escapeHtml(order.customer_name || 'Walk-in')}</span>
-          <span>${order.customer_phone ? `<strong>Phone:</strong> ${escapeHtml(order.customer_phone)}` : ''}</span>
+          <span><strong>${i18n.cust}:</strong> ${escapeHtml(order.customer_name || 'Walk-in')}</span>
+          <span>${order.customer_phone ? `<strong>${i18n.phone}:</strong> ${escapeHtml(order.customer_phone)}` : ''}</span>
         </div>
+        ` : ''}
       </div>
       
       <!-- ITEMS TABLE: Exact Monospace Calibration for 272px Physical Viewport -->
       <table style="width:100%;border-collapse:collapse;table-layout:fixed;border-bottom:1.5px solid #000;margin-bottom:3px;color:#000;">
         <thead>
+          ${isBn ? `
+          <tr style="border-top:1.5px solid #000;border-bottom:1.5px solid #000;">
+            <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:left;width:136px;color:#000;vertical-align:top;">আইটেম</th>
+            <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:center;width:28px;color:#000;vertical-align:top;">পরিমাণ</th>
+            <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:right;width:44px;padding-right:4px;color:#000;vertical-align:top;">দর</th>
+            <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:right;width:60px;color:#000;vertical-align:top;">মোট</th>
+          </tr>
+          ` : `
           <tr style="border-top:1.5px solid #000;border-bottom:1.5px solid #000;">
             <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:left;width:136px;color:#000;vertical-align:top;">Item</th>
             <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:center;width:28px;color:#000;vertical-align:top;">Qty</th>
             <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:right;width:44px;padding-right:4px;color:#000;vertical-align:top;">Rate</th>
             <th style="font-size:${subFontSize};font-weight:${boldHeaders ? '900' : '700'};padding:${rowPadding};text-align:right;width:60px;color:#000;vertical-align:top;">Amt</th>
           </tr>
+          `}
         </thead>
         <tbody>${itemRowsHtml}</tbody>
       </table>
       
       <!-- COMPACT TOTALS & TAX BREAKDOWN -->
       <div style="font-size:${fontSizePx};line-height:${lineSpacing};color:#000;">
-        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Subtotal:</span><span>₹${subtotal.toFixed(2)}</span></div>
+        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>${i18n.subtotal}:</span><span>₹${subtotal.toFixed(2)}</span></div>
         ${billing.discountAmt > 0 ? `
-          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Discount${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}:</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>
+          <div style="display:flex;justify-content:space-between;font-weight:700;"><span>${i18n.discount}${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}:</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>
         ` : ''}
         ${taxableSubtotal < subtotal ? `
           <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Taxable (5%):</span><span>₹${taxable.toFixed(2)}</span></div>
@@ -22267,7 +23056,7 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
           <div style="display:flex;justify-content:space-between;font-weight:700;color:#000;"><span>Round Off:</span><span>${billing.roundOff < 0 ? '-' : '+'}₹${Math.abs(billing.roundOff).toFixed(2)}</span></div>
         ` : ''}
         <div style="display:flex;justify-content:space-between;font-weight:${boldTotals ? '900' : '800'};font-size:${totalFontSize};border-top:1.5px solid #000;border-bottom:1.5px solid #000;margin-top:2px;padding:3px 0;color:#000;">
-          <span>GRAND TOTAL:</span><span>${formatBillAmount(grandTotal)}</span>
+          <span>${i18n.grandTotal}:</span><span>${formatBillAmount(grandTotal)}</span>
         </div>
         ${totalMrpSavings > 0 ? `
           <div style="text-align:center;font-size:${subFontSize};font-weight:900;padding:2.5px 0;border-bottom:1px dashed #000;color:#000;">
@@ -22277,8 +23066,8 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
       </div>
       
       <div style="border-bottom:1px dashed #000;margin-bottom:3px;padding-bottom:2px;font-size:${subFontSize};font-weight:800;display:flex;justify-content:space-between;color:#000;">
-        <span><strong>Pay:</strong> ${payMode}</span>
-        <span><strong>Status:</strong> ${(order.payment_status || 'unpaid').toUpperCase()}</span>
+        <span><strong>${i18n.pay}:</strong> ${payMode}</span>
+        <span><strong>${i18n.status}:</strong> ${(order.payment_status || 'unpaid').toUpperCase()}</span>
       </div>
       
       <!-- DYNAMIC UPI QR (Auto-Scaled or Hidden to save paper) -->
@@ -22302,7 +23091,7 @@ async function generateBillWithTaxHtml(order = {}, itemsList = [], options = {})
       
       <!-- COMPACT FOOTER -->
       <div style="text-align:center;border-top:1px dashed #000;padding-top:3px;margin-top:3px;font-size:${subFontSize};color:#000;">
-        <div style="font-weight:900;">${escapeHtml(p.bill_footer_message || 'Thank You! Visit Again.')}</div>
+        <div style="font-weight:900;">${escapeHtml(i18n.thanks)}</div>
         <div style="margin-top:1px;font-weight:700;">${escapeHtml(p.restaurant_name || 'LIMRA RESTAURANT')}</div>
       </div>
       ${feedSpaces}
@@ -23945,8 +24734,10 @@ function renderFoodGrid(filterText) {
         ${(() => {
           const entMatch = enterpriseCatalog.findEnterpriseItemMatch?.(f);
           if (entMatch && entMatch.pos_representation === 'color_shape') {
+            const tileShape = entMatch.shape || entMatch.pos_shape || 'square';
+            const tileColor = entMatch.color_hex || entMatch.pos_color || '#f59e0b';
             return `
-              <div class="pos-tile-shape-box shape-${escapeHtml(entMatch.pos_shape || 'square')}" style="background:${escapeHtml(entMatch.pos_color || '#f59e0b')};">
+              <div class="pos-tile-shape-box ${escapeHtml(tileShape)}" style="background:${escapeHtml(tileColor)};">
                 <span>${escapeHtml(fName.slice(0, 2).toUpperCase())}</span>
                 ${cartQty > 0 ? `<span class="pos-tile-badge">${cartQty} in cart</span>` : ''}
               </div>
@@ -24136,6 +24927,11 @@ function initBillingPanel() {
   updateCatalogCatHeader();
   renderFoodGrid();
 
+  // Restore any unsaved POS billing cart / customer draft from local persistence after page reload
+  if (!posEditingOrderId && posCart.length === 0) {
+    restoreActivePosWorkstationDraft();
+  }
+
   // 2. Fetch combos and coupons asynchronously in the background without blocking UI
   if (!adminCombos || adminCombos.length === 0) {
     getCombos().then(combos => {
@@ -24208,11 +25004,78 @@ function initBillingPanel() {
           if ($('pos-coupon-code-input')) $('pos-coupon-code-input').value = '';
           showPosCouponFeedback('', 'error');
         }
+        if ($('pos-discount-fixed-amt')) $('pos-discount-fixed-amt').value = '0';
+        if ($('pos-saved-discount-select')) $('pos-saved-discount-select').value = '';
         inp.value = chip.dataset.discPreset;
         updatePosCartUI(false);
         renderPosCouponPicker();
       }
     });
+  });
+
+  $('pos-discount-fixed-amt')?.addEventListener('input', () => {
+    if (parseFloat($('pos-discount-fixed-amt')?.value || '0') > 0 && $('pos-discount-pct')) {
+      $('pos-discount-pct').value = '0';
+    }
+    updatePosCartUI(false);
+  });
+
+  $('pos-loyalty-redeem-pts')?.addEventListener('input', () => {
+    updatePosCartUI(false);
+  });
+
+  renderPosSavedDiscountsDropdown();
+  $('pos-saved-discount-select')?.addEventListener('change', (e) => {
+    const discId = e.target.value;
+    if (!discId) return;
+    const disc = (posState.getDiscounts?.() || []).find(d => d.id === discId);
+    if (!disc) return;
+    const applySelectedDiscount = () => {
+      if (disc.type === 'fixed') {
+        if ($('pos-discount-pct')) $('pos-discount-pct').value = '0';
+        if ($('pos-discount-fixed-amt')) $('pos-discount-fixed-amt').value = String(disc.value || 0);
+      } else {
+        if ($('pos-discount-fixed-amt')) $('pos-discount-fixed-amt').value = '0';
+        if ($('pos-discount-pct')) $('pos-discount-pct').value = String(disc.value || 0);
+      }
+      updatePosCartUI(false);
+    };
+    if (disc.restricted && !posDomainSettingsStaff.canPermission('pos', 'apply_restricted_discounts')) {
+      e.target.value = '';
+      enterpriseRbac.openPinLockModal?.({
+        mode: 'override',
+        requiredPermission: 'apply_restricted_discounts',
+        onVerified: (staff) => {
+          if (posDomainSettingsStaff.canPermission('pos', 'apply_restricted_discounts', staff?.role_name || staff?.role)) {
+            e.target.value = discId;
+            applySelectedDiscount();
+          } else {
+            showAdminToast('Selected staff role lacks restricted discount permission.', 'error');
+          }
+        }
+      });
+      return;
+    }
+    applySelectedDiscount();
+  });
+
+  // Dynamic Store Payment Modes & Split Tender
+  renderPosPaymentTypes();
+  $('pos-split-pay-toggle')?.addEventListener('click', () => {
+    posSplitPayEnabled = !posSplitPayEnabled;
+    const panel = $('pos-split-pay-panel');
+    const btn = $('pos-split-pay-toggle');
+    if (panel) panel.style.display = posSplitPayEnabled ? 'flex' : 'none';
+    if (btn) btn.classList.toggle('adm-btn-primary', posSplitPayEnabled);
+    if (posSplitPayEnabled) {
+      posSplitTenders = [];
+      renderPosSplitRows(getPosCartTotals().grand);
+    }
+  });
+  $('pos-split-add-row-btn')?.addEventListener('click', () => {
+    const types = getStoreScopedPaymentTypes();
+    posSplitTenders.push({ method: types[0]?.code || 'cash', amount: 0 });
+    renderPosSplitRows(getPosCartTotals().grand);
   });
 
   // Promo Coupon Picker Controls
@@ -24284,6 +25147,7 @@ function initBillingPanel() {
 
   $('pos-customer-phone')?.addEventListener('input', (e) => {
     triggerDebouncedCustomerLookup(e.target.value, 'phone');
+    refreshPosCustomerLoyaltyHint(e.target.value);
   });
 
   $('pos-customer-name')?.addEventListener('input', (e) => {
@@ -24330,7 +25194,19 @@ function initBillingPanel() {
     });
   });
 
-  $('pos-notes')?.addEventListener('input', () => syncPosExtraBadges());
+  $('pos-notes')?.addEventListener('input', () => {
+    syncPosExtraBadges();
+    persistActivePosWorkstationDraft();
+  });
+
+  ['pos-customer-name', 'pos-customer-phone', 'pos-table-number', 'pos-delivery-address'].forEach(id => {
+    $(id)?.addEventListener('input', () => {
+      if (posCart.length > 0 || posEditingOrderId) persistActivePosWorkstationDraft();
+    });
+  });
+  $('pos-waiter-select')?.addEventListener('change', () => {
+    if (posCart.length > 0 || posEditingOrderId) persistActivePosWorkstationDraft();
+  });
 
   document.addEventListener('click', (e) => {
     const bar = $('pos-extra-controls-bar');
@@ -24368,6 +25244,8 @@ function initBillingPanel() {
     posEditingOrderId = null;
     posCart = [];
     posAppliedCoupon = null;
+    offlineSync.clearPosCartDraft?.();
+    posState.clearPosCartDraft?.();
     posActiveCat = 'all';
     posVegOnlyFilter = false;
     $('pos-veg-filter-btn')?.classList.remove('active');
@@ -24381,7 +25259,13 @@ function initBillingPanel() {
     if (picker) picker.value = '';
 
     // Clear inputs and remove any invalid red highlights
-    ['pos-customer-name','pos-customer-phone','pos-table-number','pos-notes','pos-discount-pct','pos-delivery-fee','pos-food-search','pos-place-search','pos-coupon-code-input'].forEach(id => {
+    posSplitPayEnabled = false;
+    posSplitTenders = [];
+    posActiveCustomerPoints = 0;
+    if ($('pos-split-pay-panel')) $('pos-split-pay-panel').style.display = 'none';
+    if ($('pos-split-pay-toggle')) $('pos-split-pay-toggle').classList.remove('adm-btn-primary');
+    if ($('pos-loyalty-balance-hint')) $('pos-loyalty-balance-hint').textContent = '0 pts';
+    ['pos-customer-name','pos-customer-phone','pos-table-number','pos-notes','pos-discount-pct','pos-discount-fixed-amt','pos-loyalty-redeem-pts','pos-saved-discount-select','pos-delivery-fee','pos-food-search','pos-place-search','pos-coupon-code-input'].forEach(id => {
       const el = $(id);
       if (el) {
         el.value = '';
@@ -24506,6 +25390,8 @@ function initBillingPanel() {
     if (confirm('Clear all items from current cart?')) {
       posCart = [];
       posAppliedCoupon = null;
+      offlineSync.clearPosCartDraft?.();
+      posState.clearPosCartDraft?.();
       if ($('pos-coupon-code-input')) $('pos-coupon-code-input').value = '';
       showPosCouponFeedback('', 'error');
       updatePosCartUI(true);
@@ -24581,6 +25467,8 @@ function initBillingPanel() {
     posEditingOrderId = null;
     posCart = [];
     posAppliedCoupon = null;
+    offlineSync.clearPosCartDraft?.();
+    posState.clearPosCartDraft?.();
     posActiveCat = 'all';
     posVegOnlyFilter = false;
     $('pos-veg-filter-btn')?.classList.remove('active');
@@ -24752,6 +25640,9 @@ function initBillingPanel() {
     if (!result) return;
     showAdminToast(`Order #${result.order.order_number} saved! ✅`, 'success');
     posCart = [];
+    posEditingOrderId = null;
+    offlineSync.clearPosCartDraft?.();
+    posState.clearPosCartDraft?.();
     if (posEl) posEl.style.display = 'none';
     if (totalSection) totalSection.style.display = 'block';
     renderBillingQuickCards();

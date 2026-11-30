@@ -52,24 +52,76 @@ export async function bootstrapEnterpriseContext() {
     if (Array.isArray(paymentsRes.data)) posState.setPaymentTypes(paymentsRes.data);
     if (Array.isArray(taxesRes.data)) posState.setTaxes(taxesRes.data);
     if (Array.isArray(devicesRes.data)) posState.setPosDevices(devicesRes.data);
-    if (Array.isArray(loyaltyRes.data) && loyaltyRes.data[0]) posState.setLoyaltyConfig(loyaltyRes.data[0]);
+    if (Array.isArray(loyaltyRes.data) && loyaltyRes.data[0]) {
+      const storeLoy = loyaltyRes.data.find(l => l.store_id === activeStoreId) || loyaltyRes.data[0];
+      posState.setLoyaltyConfig(storeLoy);
+    }
 
     if (activeStoreId) {
       await loadStoreSettingsForActiveStore(activeStoreId);
     }
-    populateHeaderStoreSelect(stores, activeStoreId);
+
+    if ((stores.length > 0 || Array.isArray(paymentsRes.data)) && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('limra_cached_enterprise_context', JSON.stringify({
+          stores: posState.getStores(),
+          paymentTypes: posState.getPaymentTypes(),
+          taxes: posState.getTaxes(),
+          loyaltyConfig: posState.getLoyaltyConfig(),
+          storeSettings: posState.getStoreSettings(),
+          cachedAt: Date.now()
+        }));
+      } catch (e) {}
+    } else if (stores.length === 0 && typeof localStorage !== 'undefined') {
+      try {
+        const cachedCtx = JSON.parse(localStorage.getItem('limra_cached_enterprise_context') || 'null');
+        if (cachedCtx && typeof cachedCtx === 'object') {
+          if (Array.isArray(cachedCtx.stores)) posState.setStores(cachedCtx.stores);
+          if (Array.isArray(cachedCtx.paymentTypes)) posState.setPaymentTypes(cachedCtx.paymentTypes);
+          if (Array.isArray(cachedCtx.taxes)) posState.setTaxes(cachedCtx.taxes);
+          if (cachedCtx.loyaltyConfig) posState.setLoyaltyConfig(cachedCtx.loyaltyConfig);
+          if (cachedCtx.storeSettings) posState.setStoreSettings(cachedCtx.storeSettings);
+          activeStoreId = posState.getActiveStoreId() || cachedCtx.stores?.[0]?.id || activeStoreId;
+        }
+      } catch (e) {}
+    }
+
+    populateHeaderStoreSelect(posState.getStores() || stores, activeStoreId);
   } catch (err) {
     console.warn('[Enterprise Context Bootstrap Notice]:', err?.message || err);
+    if (typeof localStorage !== 'undefined') {
+      try {
+        const cachedCtx = JSON.parse(localStorage.getItem('limra_cached_enterprise_context') || 'null');
+        if (cachedCtx && typeof cachedCtx === 'object') {
+          if (Array.isArray(cachedCtx.stores)) posState.setStores(cachedCtx.stores);
+          if (Array.isArray(cachedCtx.paymentTypes)) posState.setPaymentTypes(cachedCtx.paymentTypes);
+          if (Array.isArray(cachedCtx.taxes)) posState.setTaxes(cachedCtx.taxes);
+          if (cachedCtx.loyaltyConfig) posState.setLoyaltyConfig(cachedCtx.loyaltyConfig);
+          if (cachedCtx.storeSettings) posState.setStoreSettings(cachedCtx.storeSettings);
+          populateHeaderStoreSelect(cachedCtx.stores || [], posState.getActiveStoreId());
+        }
+      } catch (e) {}
+    }
   }
 }
 
 export async function loadStoreSettingsForActiveStore(storeId = null) {
-  const sid = storeId || posState.getActiveStoreId();
+  const rawSid = storeId || posState.getActiveStoreId();
+  const sid = rawSid && rawSid !== 'all' ? rawSid : (posState.getStores()?.[0]?.id || null);
   if (!sid) return null;
   try {
     const { data } = await insforge.from('store_settings').select('*').eq('store_id', sid).maybeSingle();
     if (data) {
       posState.setStoreSettings(data);
+      try {
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(`limra_cached_store_settings_${sid}`, JSON.stringify(data));
+        }
+      } catch (e) {}
+      if (typeof document !== 'undefined') {
+        const tcBtn = document.getElementById('header-timeclock-btn');
+        if (tcBtn) tcBtn.classList.toggle('adm-hidden', !data.time_clock_enabled);
+      }
       savePrinterSettings({
         headerText: data.receipt_header || printerSettings.headerText,
         footerText: data.receipt_footer || printerSettings.footerText,
@@ -85,6 +137,14 @@ export async function loadStoreSettingsForActiveStore(storeId = null) {
     }
   } catch (err) {
     console.warn('[Store Settings Load Notice]:', err?.message || err);
+  }
+  if (!posState.getStoreSettings() && typeof localStorage !== 'undefined') {
+    try {
+      const cached = JSON.parse(localStorage.getItem(`limra_cached_store_settings_${sid}`) || 'null');
+      if (cached && typeof cached === 'object') {
+        posState.setStoreSettings(cached);
+      }
+    } catch (e) {}
   }
   return posState.getStoreSettings();
 }
@@ -191,6 +251,10 @@ async function renderFeaturesSettings(host, subNavHtml) {
       const { data, error } = await insforge.from('store_settings').upsert(payload, { onConflict: 'store_id' }).select().single();
       if (error) throw error;
       posState.setStoreSettings(data || payload);
+      if (typeof document !== 'undefined') {
+        const tcBtn = document.getElementById('header-timeclock-btn');
+        if (tcBtn) tcBtn.classList.toggle('adm-hidden', !payload.time_clock_enabled);
+      }
       savePrinterSettings({ kitchen_printers_enabled: payload.kitchen_printers_enabled });
       notify('Feature toggles saved.', 'success');
     } catch (err) {
@@ -295,7 +359,7 @@ async function renderPaymentTypesSettings(host, subNavHtml) {
         name, code,
         type: document.getElementById('pay-f-type').value,
         sort_order: Number(document.getElementById('pay-f-sort').value) || 0,
-        store_ids: storeIds.length ? storeIds : null,
+        store_ids: storeIds,
         active: document.getElementById('pay-f-active').checked
       };
       const q = item ? insforge.from('payment_types').update(payload).eq('id', item.id) : insforge.from('payment_types').insert(payload);
@@ -318,9 +382,19 @@ async function renderPaymentTypesSettings(host, subNavHtml) {
 
 // 4. LOYALTY
 async function renderLoyaltySettings(host, subNavHtml) {
-  const { data } = await insforge.from('loyalty_config').select('*').limit(1);
-  const cfg = (Array.isArray(data) && data[0]) || posState.getLoyaltyConfig() || { enabled: false, points_percentage: 2, redeem_value_per_point: 1, min_redeem_points: 50 };
+  const storeId = posState.getActiveStoreId();
+  const validStoreId = storeId && storeId !== 'all' ? storeId : null;
+  const { data } = await insforge.from('loyalty_config').select('*');
+  const rows = Array.isArray(data) ? data : [];
+  const cfg = (validStoreId && rows.find(r => r.store_id === validStoreId))
+    || rows[0]
+    || posState.getLoyaltyConfig()
+    || { active: true, earn_percentage: 1.0, point_value_inr: 1.0 };
   posState.setLoyaltyConfig(cfg);
+
+  const earnPct = cfg.earn_percentage ?? cfg.points_percentage ?? 1.0;
+  const pointVal = cfg.point_value_inr ?? cfg.redeem_value_per_point ?? 1.0;
+  const isActive = cfg.active !== undefined ? Boolean(cfg.active) : Boolean(cfg.enabled);
 
   host.innerHTML = `
     ${subNavHtml}
@@ -332,25 +406,27 @@ async function renderLoyaltySettings(host, subNavHtml) {
       <div class="ent-card-body" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;">
         <div style="grid-column:1 / -1;">
           <label style="display:flex;align-items:center;gap:10px;font-weight:700;cursor:pointer;">
-            <input type="checkbox" id="loy-enabled" ${cfg.enabled ? 'checked' : ''} style="width:18px;height:18px;" /> Enable Customer Loyalty Points
+            <input type="checkbox" id="loy-enabled" ${isActive ? 'checked' : ''} style="width:18px;height:18px;" /> Enable Customer Loyalty Points
           </label>
         </div>
-        <div><label class="adm-label">Points Earning % of Spend</label><input id="loy-pct" type="number" step="0.1" class="adm-input" value="${cfg.points_percentage ?? 2}" /></div>
-        <div><label class="adm-label">Currency Value Per Point (₹)</label><input id="loy-val" type="number" step="0.01" class="adm-input" value="${cfg.redeem_value_per_point ?? 1}" /></div>
-        <div><label class="adm-label">Minimum Points to Redeem</label><input id="loy-min" type="number" class="adm-input" value="${cfg.min_redeem_points ?? 50}" /></div>
+        <div><label class="adm-label">Points Earning % of Spend</label><input id="loy-pct" type="number" step="0.1" min="0" class="adm-input" value="${earnPct}" /></div>
+        <div><label class="adm-label">Currency Value Per Point (₹)</label><input id="loy-val" type="number" step="0.01" min="0.01" class="adm-input" value="${pointVal}" /></div>
       </div>
     </div>
   `;
 
   document.getElementById('ent-save-loyalty-btn')?.addEventListener('click', async () => {
     const payload = {
-      enabled: document.getElementById('loy-enabled').checked,
-      points_percentage: Number(document.getElementById('loy-pct').value) || 0,
-      redeem_value_per_point: Number(document.getElementById('loy-val').value) || 1,
-      min_redeem_points: Number(document.getElementById('loy-min').value) || 0,
+      store_id: validStoreId || cfg.store_id || null,
+      active: document.getElementById('loy-enabled').checked,
+      earn_percentage: Math.max(0, Number(document.getElementById('loy-pct').value) || 0),
+      point_value_inr: Math.max(0.01, Number(document.getElementById('loy-val').value) || 1),
       updated_at: new Date().toISOString()
     };
-    const q = cfg.id ? insforge.from('loyalty_config').update(payload).eq('id', cfg.id).select().single() : insforge.from('loyalty_config').insert(payload).select().single();
+    const isStoreSpecificMatch = validStoreId ? cfg.store_id === validStoreId : Boolean(cfg.id);
+    const q = (cfg.id && isStoreSpecificMatch)
+      ? insforge.from('loyalty_config').update(payload).eq('id', cfg.id).select().single()
+      : insforge.from('loyalty_config').insert(payload).select().single();
     const { data: saved, error } = await q;
     if (error) return notify(error.message, 'error');
     posState.setLoyaltyConfig(saved);
@@ -701,18 +777,21 @@ export async function renderEnterpriseIntegrationsPanel(subRoute = 'apps') {
           <table class="adm-table" style="width:100%;">
             <thead><tr><th>Name</th><th>Prefix</th><th>Scopes</th><th>Status</th><th>Created</th><th style="text-align:right;">Action</th></tr></thead>
             <tbody>
-              ${rows.length === 0 ? `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--adm-muted);">No API tokens created yet.</td></tr>` : rows.map(t => `
+              ${rows.length === 0 ? `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--adm-muted);">No API tokens created yet.</td></tr>` : rows.map(t => {
+                const isActive = t.revoked !== true;
+                return `
                 <tr>
                   <td style="font-weight:700;">${escapeHtml(t.name)}</td>
                   <td><code>${escapeHtml(t.token_prefix)}...</code></td>
                   <td>${(t.scopes || []).join(', ')}</td>
-                  <td><span class="adm-badge ${t.is_active ? 'adm-badge-success' : 'adm-badge-danger'}">${t.is_active ? 'Active' : 'Revoked'}</span></td>
+                  <td><span class="adm-badge ${isActive ? 'adm-badge-success' : 'adm-badge-danger'}">${isActive ? 'Active' : 'Revoked'}</span></td>
                   <td style="font-size:0.8rem;">${new Date(t.created_at).toLocaleDateString()}</td>
                   <td style="text-align:right;">
-                    ${t.is_active ? `<button class="adm-btn adm-btn-danger adm-btn-sm ent-revoke-tok-btn" data-id="${escapeHtml(t.id)}">Revoke</button>` : '—'}
+                    ${isActive ? `<button class="adm-btn adm-btn-danger adm-btn-sm ent-revoke-tok-btn" data-id="${escapeHtml(t.id)}">Revoke</button>` : '—'}
                   </td>
                 </tr>
-              `).join('')}
+              `;
+              }).join('')}
             </tbody>
           </table>
         </div>
@@ -726,13 +805,15 @@ export async function renderEnterpriseIntegrationsPanel(subRoute = 'apps') {
       const prefix = raw.slice(0, 16);
       const digestBuf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
       const hashHex = Array.from(new Uint8Array(digestBuf)).map(b => b.toString(16).padStart(2, '0')).join('');
+      const u = posState.getCurrentUser();
+      const createdBy = (u?.staff_id && /^[0-9a-f-]{36}$/i.test(String(u.staff_id))) ? u.staff_id : null;
       const { error } = await insforge.from('api_tokens').insert({
         name: name.trim(),
         token_hash: hashHex,
         token_prefix: prefix,
         scopes: ['read:orders', 'read:items', 'write:inventory'],
-        store_id: posState.getActiveStoreId() || null,
-        is_active: true
+        revoked: false,
+        created_by: createdBy
       });
       if (error) return notify(error.message, 'error');
       prompt('Copy your new API token now (shown once):', raw);
@@ -740,7 +821,7 @@ export async function renderEnterpriseIntegrationsPanel(subRoute = 'apps') {
     });
 
     host.querySelectorAll('.ent-revoke-tok-btn').forEach(b => b.addEventListener('click', async () => {
-      await insforge.from('api_tokens').update({ is_active: false }).eq('id', b.dataset.id);
+      await insforge.from('api_tokens').update({ revoked: true }).eq('id', b.dataset.id);
       notify('Token revoked.', 'info');
       await renderEnterpriseIntegrationsPanel('tokens');
     }));

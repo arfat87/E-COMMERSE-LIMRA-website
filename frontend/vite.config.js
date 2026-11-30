@@ -1,10 +1,45 @@
 import { defineConfig } from 'vite'
 import tailwindcss from '@tailwindcss/vite'
+import fs from 'node:fs'
 import path from 'node:path'
+
+function limraSwAssetManifest() {
+  return {
+    name: 'limra-sw-asset-manifest',
+    writeBundle(options, bundle) {
+      const outDir = options.dir || path.resolve(__dirname, 'dist')
+      const shellUrls = [
+        '/',
+        '/index.html',
+        '/admin.html',
+        '/admin-login.html',
+        '/privacy.html',
+        '/table/index.html',
+        '/table/qr-admin.html'
+      ]
+      const bundleUrls = Object.keys(bundle || {})
+        .filter((fileName) => /\.(js|mjs|css)$/i.test(fileName))
+        .map((fileName) => '/' + fileName.replace(/\\/g, '/').replace(/^\/+/, ''))
+
+      const assets = Array.from(new Set([...shellUrls, ...bundleUrls]))
+      fs.mkdirSync(outDir, { recursive: true })
+      fs.writeFileSync(
+        path.join(outDir, 'sw-assets.json'),
+        JSON.stringify({
+          cacheVersion: 'limra-pwa-v2.3',
+          generatedAt: new Date().toISOString(),
+          assets
+        }, null, 2),
+        'utf8'
+      )
+    }
+  }
+}
 
 export default defineConfig({
   plugins: [
     tailwindcss(),
+    limraSwAssetManifest(),
     {
       name: 'dev-admin-rewrite',
       configureServer(server) {

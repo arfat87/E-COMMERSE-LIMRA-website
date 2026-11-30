@@ -1,31 +1,93 @@
 /**
- * LIMRA Restaurant PWA Service Worker (v2.1)
- * Provides offline shell caching, network-first navigation, and stale-while-revalidate for static assets.
+ * LIMRA Restaurant PWA Service Worker (v2.3)
+ * Provides full offline shell + Vite bundle precaching, network-first navigation with query fallback,
+ * stale-while-revalidate for static/src assets, and warm runtime asset caching.
  * Strictly bypasses API requests, Razorpay, Supabase, and dynamic database endpoints.
  */
 
-const CACHE_NAME = 'limra-pwa-v2.2';
+const CACHE_NAME = 'limra-pwa-v2.3';
 
 const STATIC_PRECACHE = [
   '/',
   '/index.html',
   '/admin.html',
+  '/admin-login.html',
+  '/privacy.html',
   '/table/index.html',
+  '/table/qr-admin.html',
   '/manifest.json',
   '/favicon.png',
-  '/apple-touch-icon.png'
+  '/apple-touch-icon.png',
+  '/images/logo.png',
+  '/images/food_starters.png'
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      console.log('[SW] Precaching app shell assets');
-      return cache.addAll(STATIC_PRECACHE).catch((err) => {
-        console.warn('[SW] Precache partial error (non-fatal):', err);
-      });
-    })
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    console.log('[SW] Precaching app shell & Vite bundles');
+
+    await Promise.allSettled(
+      STATIC_PRECACHE.map((url) =>
+        cache.add(url).catch((err) => {
+          console.warn('[SW] Precache shell skip:', url, err?.message || err);
+        })
+      )
+    );
+
+    try {
+      const manifestRes = await fetch('/sw-assets.json', { cache: 'no-cache' });
+      if (manifestRes && manifestRes.ok) {
+        const manifest = await manifestRes.json();
+        const manifestAssets = Array.isArray(manifest?.assets) ? manifest.assets : [];
+        await Promise.allSettled(
+          manifestAssets.map((assetUrl) =>
+            cache.add(assetUrl).catch((err) => {
+              console.warn('[SW] Precache bundle skip:', assetUrl, err?.message || err);
+            })
+          )
+        );
+      }
+    } catch (err) {
+      console.warn('[SW] sw-assets.json not available yet (dev mode):', err?.message || err);
+    }
+  })());
   self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  const data = event?.data;
+  if (!data || typeof data !== 'object') return;
+
+  if (data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+    return;
+  }
+
+  if (data.type === 'CACHE_URLS' && Array.isArray(data.urls)) {
+    event.waitUntil((async () => {
+      const cache = await caches.open(CACHE_NAME);
+      const validUrls = data.urls
+        .filter((u) => typeof u === 'string' && u.length > 0)
+        .filter((u) => {
+          try {
+            const parsed = new URL(u, self.location.origin);
+            return parsed.origin === self.location.origin && !parsed.pathname.startsWith('/api/');
+          } catch {
+            return false;
+          }
+        });
+
+      await Promise.allSettled(
+        validUrls.map(async (u) => {
+          const existing = await cache.match(u);
+          if (!existing) {
+            await cache.add(u);
+          }
+        })
+      );
+    })());
+  }
 });
 
 self.addEventListener('activate', (event) => {
@@ -64,7 +126,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 3. Navigation requests (HTML pages): Network-First, fallback to Cache
+  // 3. Navigation requests (HTML pages): Network-First, fallback to Cache (including query-agnostic match)
   if (req.mode === 'navigate') {
     event.respondWith(
       fetch(req)
@@ -76,13 +138,33 @@ self.addEventListener('fetch', (event) => {
           return res;
         })
         .catch(async () => {
-          const cached = await caches.match(req);
+          const cached =
+            (await caches.match(req)) ||
+            (await caches.match(url.pathname)) ||
+            (await caches.match(req, { ignoreSearch: true }));
           if (cached) return cached;
-          if (url.pathname.includes('/admin')) {
+
+          if (url.pathname.includes('/admin-login')) {
+            return (await caches.match('/admin-login.html')) || (await caches.match('/'));
+          }
+          if (
+            url.pathname.includes('/admin') ||
+            url.pathname.includes('/cashier') ||
+            url.pathname.includes('/waiter') ||
+            url.pathname.includes('/delivery') ||
+            url.pathname.includes('/kitchen') ||
+            url.pathname.includes('/stock-user')
+          ) {
             return (await caches.match('/admin.html')) || (await caches.match('/'));
+          }
+          if (url.pathname.includes('/table/qr-admin')) {
+            return (await caches.match('/table/qr-admin.html')) || (await caches.match('/table/index.html'));
           }
           if (url.pathname.includes('/table')) {
             return (await caches.match('/table/index.html')) || (await caches.match('/'));
+          }
+          if (url.pathname.includes('/privacy')) {
+            return (await caches.match('/privacy.html')) || (await caches.match('/index.html'));
           }
           return (await caches.match('/index.html')) || (await caches.match('/'));
         })
@@ -90,14 +172,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 4. Static assets (JS, CSS, images, fonts): Stale-While-Revalidate
+  // 4. Static assets (JS, MJS, CSS, JSON, images, fonts, /assets/, /src/, /images/): Stale-While-Revalidate
   const isStatic =
-    url.pathname.match(/\.(js|css|png|jpg|jpeg|svg|webp|woff2?|ico)$/i) ||
-    url.pathname.startsWith('/assets/');
+    url.pathname.match(/\.(js|mjs|css|json|png|jpg|jpeg|svg|webp|gif|woff2?|ttf|ico)$/i) ||
+    url.pathname.startsWith('/assets/') ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/images/');
 
   if (isStatic) {
     event.respondWith(
-      caches.match(req).then((cached) => {
+      (async () => {
+        const cached =
+          (await caches.match(req)) ||
+          (await caches.match(req, { ignoreSearch: true }));
+
         const fetchPromise = fetch(req)
           .then((networkRes) => {
             if (networkRes && networkRes.status === 200) {
@@ -109,7 +197,7 @@ self.addEventListener('fetch', (event) => {
           .catch(() => cached);
 
         return cached || fetchPromise;
-      })
+      })()
     );
   }
 });

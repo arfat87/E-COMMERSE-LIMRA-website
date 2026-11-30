@@ -74,10 +74,54 @@ export async function loadEnterpriseCatalog(force = false) {
     if (!discRes.error) catalogState.discounts = discRes.data || [];
     if (!stkRes.error) catalogState.stockItems = stkRes.data || [];
 
+    if (!itemRes.error && typeof localStorage !== 'undefined') {
+      try {
+        localStorage.setItem('limra_cached_enterprise_catalog', JSON.stringify({
+          categories: catalogState.categories,
+          items: catalogState.items,
+          variants: catalogState.variants,
+          modifierGroups: catalogState.modifierGroups,
+          modifierOptions: catalogState.modifierOptions,
+          itemModifierLinks: catalogState.itemModifierLinks,
+          discounts: catalogState.discounts,
+          cachedAt: Date.now()
+        }));
+      } catch (e) {}
+    } else if (itemRes.error && catalogState.items.length === 0 && typeof localStorage !== 'undefined') {
+      try {
+        const cached = JSON.parse(localStorage.getItem('limra_cached_enterprise_catalog') || 'null');
+        if (cached && typeof cached === 'object') {
+          if (Array.isArray(cached.categories)) catalogState.categories = cached.categories;
+          if (Array.isArray(cached.items)) catalogState.items = cached.items;
+          if (Array.isArray(cached.variants)) catalogState.variants = cached.variants;
+          if (Array.isArray(cached.modifierGroups)) catalogState.modifierGroups = cached.modifierGroups;
+          if (Array.isArray(cached.modifierOptions)) catalogState.modifierOptions = cached.modifierOptions;
+          if (Array.isArray(cached.itemModifierLinks)) catalogState.itemModifierLinks = cached.itemModifierLinks;
+          if (Array.isArray(cached.discounts)) catalogState.discounts = cached.discounts;
+        }
+      } catch (e) {}
+    }
+
     catalogState.loaded = true;
     posEvents.emit('enterprise_catalog:loaded', catalogState);
   } catch (err) {
     console.warn('[EnterpriseCatalog] Load notice:', err?.message || err);
+    if (catalogState.items.length === 0 && typeof localStorage !== 'undefined') {
+      try {
+        const cached = JSON.parse(localStorage.getItem('limra_cached_enterprise_catalog') || 'null');
+        if (cached && typeof cached === 'object') {
+          if (Array.isArray(cached.categories)) catalogState.categories = cached.categories;
+          if (Array.isArray(cached.items)) catalogState.items = cached.items;
+          if (Array.isArray(cached.variants)) catalogState.variants = cached.variants;
+          if (Array.isArray(cached.modifierGroups)) catalogState.modifierGroups = cached.modifierGroups;
+          if (Array.isArray(cached.modifierOptions)) catalogState.modifierOptions = cached.modifierOptions;
+          if (Array.isArray(cached.itemModifierLinks)) catalogState.itemModifierLinks = cached.itemModifierLinks;
+          if (Array.isArray(cached.discounts)) catalogState.discounts = cached.discounts;
+          catalogState.loaded = true;
+          posEvents.emit('enterprise_catalog:loaded', catalogState);
+        }
+      } catch (e) {}
+    }
   }
   return catalogState;
 }
@@ -102,13 +146,34 @@ export function getItemModifierGroups(itemId) {
 
 export function findEnterpriseItemMatch(foodOrId) {
   if (!foodOrId) return null;
-  const idStr = typeof foodOrId === 'object' ? String(foodOrId.id || '') : String(foodOrId);
-  const nameStr = typeof foodOrId === 'object' ? String(foodOrId.name || '').trim().toLowerCase() : '';
-  return catalogState.items.find(it =>
-    String(it.id) === idStr ||
-    (it.legacy_menu_id && String(it.legacy_menu_id) === idStr) ||
+  const isObj = typeof foodOrId === 'object';
+  const idStr = isObj ? String(foodOrId.id || foodOrId.item_uuid || '') : String(foodOrId);
+  const skuStr = isObj ? String(foodOrId.sku || '').trim().toLowerCase() : '';
+  const barcodeStr = isObj ? String(foodOrId.barcode || '').trim().toLowerCase() : '';
+  const nameStr = isObj ? String(foodOrId.name || '').trim().toLowerCase() : '';
+  const rawCode = !isObj ? String(foodOrId).trim().toLowerCase() : '';
+
+  const byItem = catalogState.items.find(it =>
+    (idStr && (String(it.id) === idStr || (it.legacy_menu_id && String(it.legacy_menu_id) === idStr))) ||
+    (skuStr && it.sku && String(it.sku).trim().toLowerCase() === skuStr) ||
+    (barcodeStr && it.barcode && String(it.barcode).trim().toLowerCase() === barcodeStr) ||
+    (rawCode && ((it.sku && String(it.sku).trim().toLowerCase() === rawCode) || (it.barcode && String(it.barcode).trim().toLowerCase() === rawCode))) ||
     (nameStr && String(it.name || '').trim().toLowerCase() === nameStr)
-  ) || null;
+  );
+  if (byItem) return byItem;
+
+  // Check variant SKU / barcode fallback
+  const lookupCodes = [skuStr, barcodeStr, rawCode].filter(Boolean);
+  if (lookupCodes.length > 0) {
+    const varMatch = catalogState.variants.find(v =>
+      (v.sku && lookupCodes.includes(String(v.sku).trim().toLowerCase())) ||
+      (v.barcode && lookupCodes.includes(String(v.barcode).trim().toLowerCase()))
+    );
+    if (varMatch) {
+      return catalogState.items.find(it => String(it.id) === String(varMatch.item_id)) || null;
+    }
+  }
+  return null;
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -488,8 +553,9 @@ async function importEnterpriseItemsCSV(file) {
 // ─────────────────────────────────────────────────────────────────────────────
 export function openEnterpriseItemModal(itemId = null, onSaved = null) {
   const modal = $('ent-generic-modal');
-  const card = $('ent-generic-modal-card');
-  if (!modal || !card) return;
+  const titleEl = $('ent-generic-modal-title');
+  const bodyEl = $('ent-generic-modal-body');
+  if (!modal || !titleEl || !bodyEl) return;
 
   const existing = itemId ? catalogState.items.find(i => String(i.id) === String(itemId)) : null;
   let localVariants = existing ? getItemVariants(existing.id).map(v => ({ ...v })) : [];
@@ -501,21 +567,21 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
   let selectedColor = existing?.color_hex || '#3b82f6';
   let selectedShape = existing?.shape || 'square';
   let selectedRep = existing?.pos_representation || 'image';
+  const allTaxes = (posState.getTaxes && posState.getTaxes()) || [];
+  const existingTaxIds = new Set(
+    existing && Array.isArray(existing.tax_ids)
+      ? existing.tax_ids.map(String)
+      : allTaxes.filter(t => t.apply_to_all !== false).map(t => String(t.id))
+  );
 
   const calcBomCost = () => localRecipes.reduce((sum, r) => {
     const stk = catalogState.stockItems.find(s => String(s.id) === String(r.stock_item_id));
     return sum + (Number(r.qty_required || 0) * Number(stk?.cost_price || 0));
   }, 0);
 
-  card.innerHTML = `
-    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
-      <div>
-        <h3 style="margin:0;font-size:1.05rem;font-weight:800;">${existing ? '✏️ Edit Item' : '➕ Create Item'}</h3>
-        <p style="margin:2px 0 0;font-size:0.75rem;color:#94a3b8;">Configure pricing, variants, modifiers, recipe BOM, and POS tile style</p>
-      </div>
-      <button type="button" id="ent-im-close" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
-    </div>
-    <form id="ent-im-form" style="padding:1.25rem;display:flex;flex-direction:column;gap:0.9rem;background:#f8fafc;">
+  titleEl.textContent = existing ? `✏️ Edit Item: ${existing.name}` : '➕ Create Item';
+  bodyEl.innerHTML = `
+    <form id="ent-im-form" style="display:flex;flex-direction:column;gap:0.9rem;">
       <div style="display:grid;grid-template-columns:1.5fr 1fr;gap:0.75rem;">
         <div>
           <label class="adm-label">Item Name *</label>
@@ -612,6 +678,20 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
         </div>
       </div>
 
+      ${allTaxes.length > 0 ? `
+        <div class="ent-card" style="padding:0.85rem;">
+          <strong style="font-size:0.85rem;display:block;margin-bottom:0.45rem;">Applicable Taxes</strong>
+          <div style="display:flex;gap:0.65rem;flex-wrap:wrap;">
+            ${allTaxes.map(tx => `
+              <label style="display:inline-flex;align-items:center;gap:0.35rem;background:#f8fafc;border:1px solid #cbd5e1;padding:0.3rem 0.6rem;border-radius:8px;font-size:0.78rem;font-weight:600;cursor:pointer;">
+                <input type="checkbox" class="ent-im-tax-chk" value="${escapeHtml(tx.id)}" ${existingTaxIds.has(String(tx.id)) ? 'checked' : ''} />
+                ${escapeHtml(tx.name)} (${Number(tx.rate)}%, ${tx.tax_type === 'included' ? 'Incl.' : 'Added'})
+              </label>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
+
       <!-- POS Representation -->
       <div class="ent-card" style="padding:0.85rem;">
         <strong style="font-size:0.85rem;display:block;margin-bottom:0.5rem;">Representation on POS</strong>
@@ -627,6 +707,7 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
             <option value="square" ${selectedShape === 'square' ? 'selected' : ''}>■ Square</option>
             <option value="circle" ${selectedShape === 'circle' ? 'selected' : ''}>● Circle</option>
             <option value="pentagon" ${selectedShape === 'pentagon' ? 'selected' : ''}>⬟ Pentagon</option>
+            <option value="octagon" ${selectedShape === 'octagon' ? 'selected' : ''}>⯃ Octagon</option>
           </select>
         </div>
         <div id="ent-im-rep-img-wrap" style="display:${selectedRep !== 'color_shape' ? 'block' : 'none'};">
@@ -642,7 +723,7 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
   `;
 
   const closeModal = () => { modal.style.display = 'none'; };
-  $('ent-im-close')?.addEventListener('click', closeModal);
+  if ($('ent-generic-modal-close')) $('ent-generic-modal-close').onclick = closeModal;
   $('ent-im-cancel')?.addEventListener('click', closeModal);
 
   const updateMarginBadge = () => {
@@ -746,15 +827,15 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
     renderBomRows();
   });
 
-  card.querySelectorAll('input[name="ent-im-rep"]').forEach(r => r.addEventListener('change', () => {
+  bodyEl.querySelectorAll('input[name="ent-im-rep"]').forEach(r => r.addEventListener('change', () => {
     selectedRep = r.value;
     if ($('ent-im-rep-color-wrap')) $('ent-im-rep-color-wrap').style.display = selectedRep === 'color_shape' ? 'flex' : 'none';
     if ($('ent-im-rep-img-wrap')) $('ent-im-rep-img-wrap').style.display = selectedRep !== 'color_shape' ? 'block' : 'none';
   }));
 
-  card.querySelectorAll('#ent-im-swatches .ent-swatch-btn').forEach(btn => btn.addEventListener('click', () => {
+  bodyEl.querySelectorAll('#ent-im-swatches .ent-swatch-btn').forEach(btn => btn.addEventListener('click', () => {
     selectedColor = btn.dataset.color;
-    card.querySelectorAll('#ent-im-swatches .ent-swatch-btn').forEach(b => b.classList.toggle('selected', b === btn));
+    bodyEl.querySelectorAll('#ent-im-swatches .ent-swatch-btn').forEach(b => b.classList.toggle('selected', b === btn));
   }));
 
   $('ent-im-form')?.addEventListener('submit', async (e) => {
@@ -768,7 +849,7 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
         category_id: $('ent-im-cat').value || null,
         description: $('ent-im-desc').value.trim(),
         available_for_sale: $('ent-im-avail').checked,
-        sold_by: card.querySelector('input[name="ent-im-soldby"]:checked')?.value || 'each',
+        sold_by: bodyEl.querySelector('input[name="ent-im-soldby"]:checked')?.value || 'each',
         price: parseFloat($('ent-im-price').value) || 0,
         cost: parseFloat($('ent-im-cost').value) || 0,
         sku: $('ent-im-sku').value.trim() || null,
@@ -779,6 +860,9 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
         color_hex: selectedColor,
         shape: $('ent-im-shape')?.value || 'square',
         image_url: $('ent-im-img-url')?.value.trim() || null,
+        tax_ids: allTaxes.length > 0
+          ? Array.from(bodyEl.querySelectorAll('.ent-im-tax-chk:checked')).map(c => c.value)
+          : (existing?.tax_ids || []),
         updated_at: new Date().toISOString()
       };
 
@@ -809,7 +893,7 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
 
       // Sync modifier group links
       await supabase.from('item_modifier_groups').delete().eq('item_id', savedItemId);
-      const checkedModIds = Array.from(card.querySelectorAll('.ent-im-mod-chk:checked')).map(c => ({
+      const checkedModIds = Array.from(bodyEl.querySelectorAll('.ent-im-mod-chk:checked')).map(c => ({
         item_id: savedItemId,
         group_id: c.value
       }));
@@ -911,18 +995,16 @@ function renderCategoriesView(body) {
 
 function openCategoryModal(catId = null, onSaved = null) {
   const modal = $('ent-generic-modal');
-  const card = $('ent-generic-modal-card');
-  if (!modal || !card) return;
+  const titleEl = $('ent-generic-modal-title');
+  const bodyEl = $('ent-generic-modal-body');
+  if (!modal || !titleEl || !bodyEl) return;
 
   const existing = catId ? catalogState.categories.find(c => String(c.id) === String(catId)) : null;
   let chosenColor = existing?.color_hex || COLOR_SWATCHES[0];
 
-  card.innerHTML = `
-    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
-      <h3 style="margin:0;font-size:1rem;font-weight:800;">${existing ? '✏️ Edit Category' : '➕ Add Category'}</h3>
-      <button type="button" id="ent-catm-close" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
-    </div>
-    <form id="ent-catm-form" style="padding:1.25rem;display:flex;flex-direction:column;gap:0.9rem;">
+  titleEl.textContent = existing ? '✏️ Edit Category' : '➕ Add Category';
+  bodyEl.innerHTML = `
+    <form id="ent-catm-form" style="display:flex;flex-direction:column;gap:0.9rem;">
       <div style="display:grid;grid-template-columns:80px 1fr;gap:0.75rem;">
         <div>
           <label class="adm-label">Emoji</label>
@@ -948,14 +1030,14 @@ function openCategoryModal(catId = null, onSaved = null) {
   `;
 
   const closeModal = () => { modal.style.display = 'none'; };
-  $('ent-catm-close')?.addEventListener('click', closeModal);
+  if ($('ent-generic-modal-close')) $('ent-generic-modal-close').onclick = closeModal;
   $('ent-catm-cancel')?.addEventListener('click', closeModal);
 
-  card.querySelectorAll('#ent-catm-swatches .ent-swatch-btn').forEach(btn => {
+  bodyEl.querySelectorAll('#ent-catm-swatches .ent-swatch-btn').forEach(btn => {
     btn.addEventListener('click', () => {
       chosenColor = btn.dataset.color;
       if ($('ent-catm-color-hex')) $('ent-catm-color-hex').value = chosenColor;
-      card.querySelectorAll('#ent-catm-swatches .ent-swatch-btn').forEach(b => b.classList.toggle('selected', b === btn));
+      bodyEl.querySelectorAll('#ent-catm-swatches .ent-swatch-btn').forEach(b => b.classList.toggle('selected', b === btn));
     });
   });
   $('ent-catm-color-hex')?.addEventListener('input', (e) => { chosenColor = e.target.value; });
@@ -1046,8 +1128,9 @@ function renderModifiersView(body) {
 
 function openModifierModal(groupId = null, onSaved = null) {
   const modal = $('ent-generic-modal');
-  const card = $('ent-generic-modal-card');
-  if (!modal || !card) return;
+  const titleEl = $('ent-generic-modal-title');
+  const bodyEl = $('ent-generic-modal-body');
+  if (!modal || !titleEl || !bodyEl) return;
 
   const existing = groupId ? catalogState.modifierGroups.find(g => String(g.id) === String(groupId)) : null;
   let localOpts = existing
@@ -1057,12 +1140,9 @@ function openModifierModal(groupId = null, onSaved = null) {
     existing ? catalogState.itemModifierLinks.filter(l => String(l.group_id) === String(existing.id)).map(l => String(l.item_id)) : []
   );
 
-  card.innerHTML = `
-    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
-      <h3 style="margin:0;font-size:1rem;font-weight:800;">${existing ? '✏️ Edit Modifier Group' : '➕ Add Modifier Group'}</h3>
-      <button type="button" id="ent-modm-close" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
-    </div>
-    <form id="ent-modm-form" style="padding:1.25rem;display:flex;flex-direction:column;gap:0.85rem;">
+  titleEl.textContent = existing ? `✏️ Edit Modifier Group: ${existing.name}` : '➕ Add Modifier Group';
+  bodyEl.innerHTML = `
+    <form id="ent-modm-form" style="display:flex;flex-direction:column;gap:0.85rem;">
       <div>
         <label class="adm-label">Modifier Name *</label>
         <input type="text" id="ent-modm-name" class="adm-input" required value="${escapeHtml(existing?.name || '')}" placeholder="e.g. Spice Level or Extra Toppings" />
@@ -1109,7 +1189,7 @@ function openModifierModal(groupId = null, onSaved = null) {
   `;
 
   const closeModal = () => { modal.style.display = 'none'; };
-  $('ent-modm-close')?.addEventListener('click', closeModal);
+  if ($('ent-generic-modal-close')) $('ent-generic-modal-close').onclick = closeModal;
   $('ent-modm-cancel')?.addEventListener('click', closeModal);
 
   const renderOpts = () => {
@@ -1164,7 +1244,7 @@ function openModifierModal(groupId = null, onSaved = null) {
       }
 
       await supabase.from('item_modifier_groups').delete().eq('group_id', savedId);
-      const itemLinks = Array.from(card.querySelectorAll('.ent-modm-item-chk:checked')).map(c => ({
+      const itemLinks = Array.from(bodyEl.querySelectorAll('.ent-modm-item-chk:checked')).map(c => ({
         item_id: c.value,
         group_id: savedId
       }));
@@ -1248,16 +1328,14 @@ function renderDiscountsView(body) {
 
 function openDiscountModal(discId = null, onSaved = null) {
   const modal = $('ent-generic-modal');
-  const card = $('ent-generic-modal-card');
-  if (!modal || !card) return;
+  const titleEl = $('ent-generic-modal-title');
+  const bodyEl = $('ent-generic-modal-body');
+  if (!modal || !titleEl || !bodyEl) return;
   const existing = discId ? catalogState.discounts.find(d => String(d.id) === String(discId)) : null;
 
-  card.innerHTML = `
-    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
-      <h3 style="margin:0;font-size:1rem;font-weight:800;">${existing ? '✏️ Edit Discount' : '➕ Create Discount'}</h3>
-      <button type="button" id="ent-discm-close" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
-    </div>
-    <form id="ent-discm-form" style="padding:1.25rem;display:flex;flex-direction:column;gap:0.85rem;">
+  titleEl.textContent = existing ? `✏️ Edit Discount: ${existing.name}` : '➕ Create Discount';
+  bodyEl.innerHTML = `
+    <form id="ent-discm-form" style="display:flex;flex-direction:column;gap:0.85rem;">
       <div>
         <label class="adm-label">Discount Name *</label>
         <input type="text" id="ent-discm-name" class="adm-input" required value="${escapeHtml(existing?.name || '')}" placeholder="e.g. Staff Discount 15% or Flat ₹100 Off" />
@@ -1299,7 +1377,7 @@ function openDiscountModal(discId = null, onSaved = null) {
   `;
 
   const closeModal = () => { modal.style.display = 'none'; };
-  $('ent-discm-close')?.addEventListener('click', closeModal);
+  if ($('ent-generic-modal-close')) $('ent-generic-modal-close').onclick = closeModal;
   $('ent-discm-cancel')?.addEventListener('click', closeModal);
 
   $('ent-discm-form')?.addEventListener('submit', async (e) => {
@@ -1463,9 +1541,13 @@ export function openPosVariantModifierModal(item, onConfirm) {
         opts.forEach(o => flatMods.push({
           group_id: gId,
           group_name: g?.name || '',
+          groupName: g?.name || '',
           option_id: o.id,
+          optionId: o.id,
           name: o.name,
-          price: Number(o.price || 0)
+          optionName: o.name,
+          price: Number(o.price || 0),
+          price_delta: Number(o.price || 0)
         }));
       });
       const finalTotals = calcTotal();

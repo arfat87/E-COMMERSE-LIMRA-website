@@ -164,7 +164,7 @@
           <button type="button" class="adm-accordion-subitem" data-route="#/items/categories">Categories</button>
           <button type="button" class="adm-accordion-subitem" data-route="#/items/modifiers">Modifiers</button>
           <button type="button" class="adm-accordion-subitem" data-route="#/items/discounts">Discounts</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/items/legacy-dishes">Menu Cards &amp; Combos</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/legacy">Menu Cards &amp; Combos</button>
         </div>
       </div>
 
@@ -253,7 +253,7 @@
         <div class="adm-accordion-children">
           <button type="button" class="adm-accordion-subitem" data-route="#/help/center">Help center</button>
           <button type="button" class="adm-accordion-subitem" data-route="#/help/community">Community</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/help/live-chat">Live chat</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/help/chat">Live chat</button>
         </div>
       </div>
     </nav>
@@ -1928,21 +1928,27 @@
                     <span class="pos-summary-label" style="color:#dc2626;">Discount (<span id="pos-discount-pct-label">0</span>%)</span>
                     <span id="pos-discount-show" class="pos-summary-val" style="color:#dc2626;">-₹0.00</span>
                   </div>
+
+                  <div id="pos-loyalty-row" class="pos-summary-row" style="display:none;">
+                    <span class="pos-summary-label" style="color:#d97706;">Loyalty Redeemed (<span id="pos-loyalty-pts-label">0</span> pts)</span>
+                    <span id="pos-loyalty-amt-show" class="pos-summary-val" style="color:#d97706;">-₹0.00</span>
+                  </div>
                   
                   <div id="pos-taxable-row" class="pos-summary-row" style="display:none;">
                     <span class="pos-summary-label">Net Taxable</span>
                     <span id="pos-taxable-amt" class="pos-summary-val">₹0.00</span>
                   </div>
                   
-                  <div class="pos-summary-row">
-                    <span class="pos-summary-label">GST (5%)</span>
+                  <div class="pos-summary-row" id="pos-gst-summary-row">
+                    <span class="pos-summary-label" id="pos-tax-summary-label">GST (5%)</span>
                     <span style="font-weight:700;font-size:0.85rem;color:#1e293b;">
                       ₹<span id="pos-gst-total-val">0.00</span>
-                      <small style="font-size:0.75rem;color:#64748b;font-weight:400;margin-left:2px;">(CGST <span id="pos-cgst-amt">₹0.00</span> + SGST <span id="pos-sgst-amt">₹0.00</span>)</small>
+                      <small id="pos-gst-split-detail" style="font-size:0.75rem;color:#64748b;font-weight:400;margin-left:2px;">(CGST <span id="pos-cgst-amt">₹0.00</span> + SGST <span id="pos-sgst-amt">₹0.00</span>)</small>
                     </span>
                     <span id="pos-cgst-rate-label" style="display:none;">2.5</span>
                     <span id="pos-sgst-rate-label" style="display:none;">2.5</span>
                   </div>
+                  <div id="pos-extra-taxes-rows" style="display:none;flex-direction:column;gap:2px;font-size:0.75rem;color:#475569;"></div>
 
                   <div id="pos-delivery-charge-row" class="pos-summary-row" style="display:none;">
                     <span class="pos-summary-label">Delivery Charge</span>
@@ -2001,6 +2007,20 @@
                       <button type="button" class="pos-extra-preset-chip" data-disc-preset="15">15%</button>
                       <button type="button" class="pos-extra-preset-chip" data-disc-preset="20">20%</button>
                     </div>
+                    <div style="margin-top:6px;display:flex;flex-direction:column;gap:6px;border-top:1px dashed #e2e8f0;padding-top:6px;">
+                      <div style="display:flex;align-items:center;gap:6px;">
+                        <label for="pos-discount-fixed-amt" class="pos-ctrl-label" style="white-space:nowrap;">Fixed (₹):</label>
+                        <input id="pos-discount-fixed-amt" type="number" class="pos-ctrl-input" placeholder="0" min="0" step="1" style="width:82px;" />
+                      </div>
+                      <select id="pos-saved-discount-select" class="adm-input" style="font-size:0.78rem;padding:4px 8px;">
+                        <option value="">-- Saved Discounts --</option>
+                      </select>
+                      <div id="pos-loyalty-redeem-wrap" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+                        <label for="pos-loyalty-redeem-pts" class="pos-ctrl-label" style="white-space:nowrap;">🪙 Redeem Pts:</label>
+                        <input id="pos-loyalty-redeem-pts" type="number" class="pos-ctrl-input" placeholder="0" min="0" step="1" style="width:76px;" />
+                        <span id="pos-loyalty-balance-hint" style="font-size:0.75rem;color:#d97706;font-weight:700;">0 pts</span>
+                      </div>
+                    </div>
                   </div>
 
                   <!-- Popover 1B: Promo Coupons Picker -->
@@ -2049,6 +2069,26 @@
                       <button type="button" class="pos-extra-preset-chip" data-note-preset="Extra Spicy">Extra Spicy</button>
                       <button type="button" class="pos-extra-preset-chip" data-note-preset="No Onion">No Onion</button>
                       <button type="button" class="pos-extra-preset-chip" data-note-preset="Pack Separately">Pack Separately</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Dynamic Store Payment Modes & Split Tender -->
+                <div style="display:flex;flex-direction:column;gap:0.35rem;">
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;">
+                    <span style="font-size:0.75rem;font-weight:700;color:#64748b;text-transform:uppercase;">Payment Mode</span>
+                    <button type="button" id="pos-split-pay-toggle" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:2px 8px;">Split Pay</button>
+                  </div>
+                  <div id="pos-pay-grid" class="pos-canva-pay-grid">
+                    <button type="button" class="pos-pay-mode-pill adm-btn adm-btn-primary" data-pay="cash">💵 Cash</button>
+                    <button type="button" class="pos-pay-mode-pill adm-btn adm-btn-outline" data-pay="upi">📱 UPI</button>
+                    <button type="button" class="pos-pay-mode-pill adm-btn adm-btn-outline" data-pay="card">💳 Card</button>
+                  </div>
+                  <div id="pos-split-pay-panel" style="display:none;flex-direction:column;gap:0.35rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.45rem;">
+                    <div id="pos-split-rows-list" style="display:flex;flex-direction:column;gap:0.3rem;"></div>
+                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;">
+                      <button type="button" id="pos-split-add-row-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:2px 8px;">+ Add Tender</button>
+                      <span id="pos-split-remaining" style="font-weight:700;color:#475569;">Remaining: ₹0.00</span>
                     </div>
                   </div>
                 </div>
@@ -2102,6 +2142,10 @@
             <button type="button" id="customers-add-btn" class="adm-btn adm-btn-primary" style="display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
               <span>+ Add Customer</span>
             </button>
+            <button type="button" id="customers-import-btn" class="adm-btn adm-btn-outline" style="color:#4338ca;border-color:#c7d2fe;background:#eef2ff;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
+              <span>📤</span> Import CSV
+            </button>
+            <input type="file" id="customers-import-file" accept=".csv,text/csv" style="display:none;" />
             <button type="button" id="customers-export-btn" class="adm-btn adm-btn-outline" style="color:#059669;border-color:#a7f3d0;background:#ecfdf5;display:inline-flex;align-items:center;gap:0.35rem;font-weight:700;">
               <span>📥</span> Export (.csv)
             </button>
@@ -4553,9 +4597,6 @@
           </div>
 
         </div>
-
-        <!-- Hidden Native Driver Thermal Print IFrame -->
-        <iframe id="thermal-native-print-frame" style="position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:none;"></iframe>
       </section>
 
       <!-- ═════════════════════════════════════════════════════════════════════ -->
@@ -5460,6 +5501,15 @@
           </button>
 
         </div>
+        <div id="hold-settle-extra-methods" style="display:flex;flex-wrap:wrap;gap:0.45rem;margin-top:0.55rem;"></div>
+        <div style="margin-top:0.55rem;display:flex;justify-content:space-between;align-items:center;">
+          <button type="button" id="hold-settle-split-toggle" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;">Split Payment</button>
+          <span id="hold-settle-split-status" style="font-size:0.75rem;color:#64748b;display:none;"></span>
+        </div>
+        <div id="hold-settle-split-panel" style="display:none;flex-direction:column;gap:0.4rem;margin-top:0.5rem;padding:0.6rem;background:#fff;border:1px solid #e2e8f0;border-radius:8px;">
+          <div id="hold-settle-split-rows" style="display:flex;flex-direction:column;gap:0.35rem;"></div>
+          <button type="button" id="hold-settle-split-add" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;align-self:flex-start;">+ Add Tender</button>
+        </div>
       </div>
 
       <!-- Optional UPI Transaction Reference / UTR -->
@@ -5860,6 +5910,10 @@
             <span style="font-size:0.75rem;color:var(--adm-muted);display:block;">Total Visits</span>
             <strong id="cust-modal-total-visits" style="font-size:1.1rem;color:#111827;">0</strong>
           </div>
+          <div>
+            <span style="font-size:0.75rem;color:var(--adm-muted);display:block;">Loyalty Points</span>
+            <strong id="cust-modal-points-balance" style="font-size:1.1rem;color:#d97706;">0 pts</strong>
+          </div>
           <button type="button" id="cust-modal-edit-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="font-weight:700;border-color:#cbd5e1;">
             ✏️ Edit Profile
           </button>
@@ -6082,9 +6136,6 @@
         </p>
       </div>
     </div>
-
-    <!-- Hidden Native Driver Thermal Print IFrame -->
-    <iframe id="thermal-native-print-frame" style="position:fixed;top:-9999px;left:-9999px;width:0;height:0;border:none;"></iframe>
 
     <!-- 2-Column Interactive Studio Grid -->
     <div style="display:grid;grid-template-columns:1fr 420px;gap:1.5rem;align-items:start;">
@@ -7436,7 +7487,7 @@
     <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
       <div>
         <h3 id="ent-pin-modal-title" style="margin:0;font-size:1.05rem;font-weight:800;">🔐 POS Staff PIN</h3>
-        <p id="ent-pin-modal-sub" style="margin:2px 0 0;font-size:0.75rem;color:#94a3b8;">Enter 4–6 digit personal PIN</p>
+        <p id="ent-pin-modal-subtitle" style="margin:2px 0 0;font-size:0.75rem;color:#94a3b8;">Enter 4–6 digit personal PIN</p>
       </div>
       <button type="button" id="ent-pin-close-btn" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
     </div>
@@ -7478,7 +7529,13 @@
 </div>
 
 <div id="ent-generic-modal" class="adm-hold-modal" style="display:none;align-items:center;justify-content:center;z-index:10080;">
-  <div id="ent-generic-modal-card" class="adm-hold-modal-content" style="max-width:660px;max-height:90vh;overflow-y:auto;background:#fff;border-radius:16px;"></div>
+  <div id="ent-generic-modal-card" class="adm-hold-modal-content" style="max-width:660px;max-height:90vh;overflow-y:auto;background:#fff;border-radius:16px;padding:0;">
+    <div style="padding:1rem 1.25rem;background:#0f172a;color:#fff;display:flex;justify-content:space-between;align-items:center;">
+      <h3 id="ent-generic-modal-title" style="margin:0;font-size:1rem;font-weight:800;">Details</h3>
+      <button type="button" id="ent-generic-modal-close" style="background:rgba(255,255,255,0.12);border:none;color:#fff;width:30px;height:30px;border-radius:8px;cursor:pointer;">✕</button>
+    </div>
+    <div id="ent-generic-modal-body" style="padding:1.25rem;background:#fff;"></div>
+  </div>
 </div>
 
 <!-- ORDER DETAIL SLIDE-OVER DRAWER (Independent overlay across all POS panels) -->
@@ -7525,7 +7582,16 @@
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
-      navigator.serviceWorker.register('/sw.js').catch((err) => {
+      navigator.serviceWorker.register('/sw.js').then(() => {
+        return navigator.serviceWorker.ready;
+      }).then((reg) => {
+        if (reg && reg.active) {
+          const urls = Array.from(document.querySelectorAll('script[src], link[rel="stylesheet"][href]'))
+            .map((el) => el.getAttribute('src') || el.getAttribute('href'))
+            .filter(Boolean);
+          reg.active.postMessage({ type: 'CACHE_URLS', urls });
+        }
+      }).catch((err) => {
         console.warn('[PWA Admin] Service Worker registration failed:', err);
       });
     });

@@ -91,7 +91,8 @@ const TEST_STEPS = [
   { name: "47. Online Orders Security, Permissions & Offline Safety (Phase 7)", cmd: "node --test backend/tests/online-orders-security-phase7.test.mjs" },
   { name: "48. Online Orders E2E Integration & Release Readiness (Phase 8)", cmd: "node --test backend/tests/online-orders-e2e-phase8.test.mjs" },
   { name: "49. POS Professional Upgrade Suite (9 Requirements)", cmd: "node --test backend/tests/pos-professional-upgrade.test.mjs" },
-  { name: "50. Phase 1 Database, RBAC Toggles, Delivery Auto-Routing & Customer Profile Foundation", cmd: "node --test backend/tests/phase1-database-security-foundation.test.mjs" }
+  { name: "50. Phase 1 Database, RBAC Toggles, Delivery Auto-Routing & Customer Profile Foundation", cmd: "node --test backend/tests/phase1-database-security-foundation.test.mjs" },
+  { name: "51. Phase 2 Offline Billing Reload Persistence & Service Worker Bundle Precaching", cmd: "node --test backend/tests/phase2-offline-reload-and-sw.test.mjs" }
 ];
 
 let allPassed = true;

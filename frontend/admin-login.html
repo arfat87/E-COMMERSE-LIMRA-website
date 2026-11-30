@@ -106,5 +106,23 @@
 </div>
 
 <script type="module" src="/src/admin-login.js"></script>
+<script>
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').then(() => {
+        return navigator.serviceWorker.ready;
+      }).then((reg) => {
+        if (reg && reg.active) {
+          const urls = Array.from(document.querySelectorAll('script[src], link[rel="stylesheet"][href]'))
+            .map((el) => el.getAttribute('src') || el.getAttribute('href'))
+            .filter(Boolean);
+          reg.active.postMessage({ type: 'CACHE_URLS', urls });
+        }
+      }).catch((err) => {
+        console.warn('[PWA Admin Login] Service Worker registration failed:', err);
+      });
+    });
+  }
+</script>
 </body>
 </html>
