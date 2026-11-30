@@ -1,5 +1,11 @@
 import { supabase } from "./lib/supabase.js";
-import { requireRole } from "./lib/auth-middleware.js";
+import { authenticateUser, hasRequiredRole, hasSectionAccess } from "./lib/auth-middleware.js";
+
+function getTodayIstStartIso() {
+  const istOffsetMs = 5.5 * 60 * 60 * 1000;
+  const istDate = new Date(Date.now() + istOffsetMs).toISOString().slice(0, 10);
+  return `${istDate}T00:00:00.000+05:30`;
+}
 
 export default async function handler(req, res) {
   if (req.method !== "GET") {
@@ -7,15 +13,38 @@ export default async function handler(req, res) {
   }
 
   try {
-    // Analytics is strictly restricted to owners and managers
-    const auth = await requireRole(req, res, ["owner", "manager", "admin"]);
-    if (!auth) return; // Response sent by requireRole
+    const auth = await authenticateUser(req);
+    if (!auth.user) {
+      return res.status(401).json({
+        success: false,
+        error: auth.error || "Unauthorized. Please log in to perform this action."
+      });
+    }
 
-    // 1. Fetch Orders for analytics
-    const { data: allOrders, error: ordErr } = await supabase
+    const requestedScope = String(req.query?.scope || "full").toLowerCase().trim();
+    const hasFullSales =
+      hasRequiredRole(auth.role, ["owner", "manager", "admin"]) ||
+      (auth.role === "cashier" && hasSectionAccess(auth, "cashier.full_sales"));
+    const hasDailyOnly =
+      requestedScope === "daily" &&
+      auth.role === "cashier" &&
+      hasSectionAccess(auth, "cashier.daily_data_only");
+
+    if (!hasFullSales && !hasDailyOnly) {
+      return res.status(403).json({
+        success: false,
+        error: `Forbidden. Role '${auth.role}' is not authorized to access ${requestedScope} analytics.`
+      });
+    }
+
+    // 1. Fetch Orders for analytics (strictly scoped to Today IST for daily-only cashiers)
+    let ordersQuery = supabase
       .from("orders")
-      .select("id, total_amount, status, payment_status, order_type, created_at")
-      .limit(5000);
+      .select("id, total_amount, status, payment_status, order_type, created_at");
+    if (!hasFullSales && hasDailyOnly) {
+      ordersQuery = ordersQuery.gte("created_at", getTodayIstStartIso());
+    }
+    const { data: allOrders, error: ordErr } = await ordersQuery.limit(5000);
 
     if (ordErr) throw ordErr;
 

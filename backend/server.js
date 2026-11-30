@@ -53,7 +53,10 @@ const apiHandlers = {
   "/api/razorpay-webhook": () => import("./api/webhook.js"),
   "/api/analytics": () => import("./api/analytics.js"),
   "/api/auth": () => import("./api/auth.js"),
-  "/api/print-silent": () => import("./api/print-silent.js")
+  "/api/print-silent": () => import("./api/print-silent.js"),
+  "/api/rbac": () => import("./api/rbac.js"),
+  "/api/delivery": () => import("./api/delivery.js"),
+  "/api/customer-profile": () => import("./api/customer-profile.js")
 };
 
 async function parseBody(req) {

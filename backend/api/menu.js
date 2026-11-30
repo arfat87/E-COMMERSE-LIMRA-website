@@ -1,5 +1,5 @@
 import { supabase } from "./lib/supabase.js";
-import { requireRole } from "./lib/auth-middleware.js";
+import { authenticateUser, hasRequiredRole, hasSectionAccess } from "./lib/auth-middleware.js";
 
 export default async function handler(req, res) {
   try {
@@ -19,10 +19,24 @@ export default async function handler(req, res) {
       });
     }
 
-    // 2. POST / UPSERT Menu Item Override (Manager or Owner Only)
+    // 2. POST / UPSERT Menu Item Override (Admin/Manager/Owner or Data User with menu_edit)
     if (req.method === "POST") {
-      const auth = await requireRole(req, res, ["owner", "manager", "admin"]);
-      if (!auth) return; // Response sent by requireRole
+      const auth = await authenticateUser(req);
+      if (!auth.user) {
+        return res.status(401).json({
+          success: false,
+          error: auth.error || "Unauthorized. Please log in to perform this action."
+        });
+      }
+      const canManageMenu =
+        hasRequiredRole(auth.role, ["owner", "manager", "admin"]) ||
+        (auth.role === "data_user" && hasSectionAccess(auth, "data_user.menu_edit"));
+      if (!canManageMenu) {
+        return res.status(403).json({
+          success: false,
+          error: `Forbidden. Role '${auth.role}' is not authorized to modify menu items.`
+        });
+      }
 
       const { id, price, mrp, available = true, featured = false, description = "" } = req.body || {};
 
@@ -58,12 +72,35 @@ export default async function handler(req, res) {
       });
     }
 
-    // 3. PATCH: Toggle availability or update stock/price (Manager or Owner Only)
+    // 3. PATCH: Toggle availability or update stock/price (Manager/Owner, Data User, or Kitchen OOS toggle)
     if (req.method === "PATCH") {
-      const auth = await requireRole(req, res, ["owner", "manager", "admin"]);
-      if (!auth) return; // Response sent by requireRole
+      const auth = await authenticateUser(req);
+      if (!auth.user) {
+        return res.status(401).json({
+          success: false,
+          error: auth.error || "Unauthorized. Please log in to perform this action."
+        });
+      }
 
       const { id, available, price, mrp, featured, description } = req.body || {};
+      const isOnlyAvailabilityToggle =
+        available !== undefined &&
+        price === undefined &&
+        mrp === undefined &&
+        featured === undefined &&
+        description === undefined;
+
+      const canPatchMenu =
+        hasRequiredRole(auth.role, ["owner", "manager", "admin"]) ||
+        (auth.role === "data_user" && hasSectionAccess(auth, "data_user.menu_edit")) ||
+        (isOnlyAvailabilityToggle && auth.role === "kitchen" && hasSectionAccess(auth, "kitchen.oos_toggle"));
+
+      if (!canPatchMenu) {
+        return res.status(403).json({
+          success: false,
+          error: `Forbidden. Role '${auth.role}' is not authorized to update this menu item.`
+        });
+      }
 
       if (!id) {
         return res.status(400).json({ success: false, error: "Item id is required." });

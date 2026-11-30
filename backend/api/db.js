@@ -1,5 +1,5 @@
 import { supabase } from "./lib/supabase.js";
-import { authenticateUser } from "./lib/auth-middleware.js";
+import { authenticateUser, isStaffBackendRole, normalizeBackendRole } from "./lib/auth-middleware.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import crypto from "crypto";
 
@@ -48,17 +48,19 @@ const PUBLIC_PERMITTED_RPCS = new Set([
 
 // RPCs requiring staff authorization with minimum required roles
 const STAFF_RESTRICTED_RPCS = {
-  record_stock_in: ["owner", "manager", "admin"],
-  record_stock_out: ["owner", "manager", "cashier", "kitchen", "admin"],
+  record_stock_in: ["owner", "manager", "admin", "data_user"],
+  record_stock_out: ["owner", "manager", "cashier", "kitchen", "admin", "data_user"],
   reverse_stock_entry: ["owner", "manager", "admin"],
-  get_stock_daily_summary: ["owner", "manager", "cashier", "admin"],
-  update_order_payment_status: ["owner", "manager", "cashier", "admin"],
-  settle_order_atomic: ["owner", "manager", "cashier", "admin"],
-  deduct_order_inventory_atomic: ["owner", "manager", "cashier", "kitchen", "admin"],
+  get_stock_daily_summary: ["owner", "manager", "cashier", "admin", "data_user"],
+  update_order_payment_status: ["owner", "manager", "cashier", "admin", "delivery"],
+  settle_order_atomic: ["owner", "manager", "cashier", "admin", "delivery"],
+  deduct_order_inventory_atomic: ["owner", "manager", "cashier", "kitchen", "admin", "data_user"],
   void_closed_order_atomic: ["owner", "manager", "admin"],
   amend_closed_order_atomic: ["owner", "manager", "admin"],
   transfer_table_session_atomic: ["owner", "manager", "cashier", "admin"],
-  swap_table_sessions_atomic: ["owner", "manager", "cashier", "admin"]
+  swap_table_sessions_atomic: ["owner", "manager", "cashier", "admin"],
+  update_delivery_order_progress: ["owner", "manager", "admin", "cashier", "delivery"],
+  settle_rider_handover_atomic: ["owner", "manager", "admin", "cashier"]
 };
 
 // Tables accessible for public SELECT
@@ -78,15 +80,17 @@ const FORBIDDEN_TABLES = new Set([
 ]);
 
 function isStaffRole(role) {
-  if (!role) return false;
-  const r = role.toLowerCase().trim();
-  return ["owner", "manager", "cashier", "kitchen", "admin"].includes(r);
+  return isStaffBackendRole(role);
 }
 
-function roleCanAccessRpc(role, rpcName) {
+function roleCanAccessRpc(role, rpcName, authState = null) {
   if (!role) return false;
-  const r = role.toLowerCase().trim();
+  const r = normalizeBackendRole(role);
   if (r === "owner") return true;
+
+  if (r === "waiter" && ["transfer_table_session_atomic", "swap_table_sessions_atomic"].includes(rpcName)) {
+    return Boolean(authState?.sectionToggles?.["waiter.table_transfer"]);
+  }
 
   const allowedRoles = STAFF_RESTRICTED_RPCS[rpcName];
   if (!allowedRoles) return false;
@@ -140,7 +144,7 @@ export default async function handler(req, res) {
           });
         }
 
-        if (!roleCanAccessRpc(userRole, rpcName)) {
+        if (!roleCanAccessRpc(userRole, rpcName, authState)) {
           return res.status(403).json({
             data: null,
             error: { message: `Forbidden. Role '${userRole}' is not authorized to call RPC '${rpcName}'.` }
@@ -363,10 +367,60 @@ export default async function handler(req, res) {
           error: { message: "Forbidden. Cashiers cannot delete orders or financial records. Manager authorization required." }
         });
       }
-      if (cleanTable === "admin_users") {
+      if (["admin_users", "roles"].includes(cleanTable)) {
         return res.status(403).json({
           data: null,
-          error: { message: "Forbidden. Cashiers cannot manage administrator users." }
+          error: { message: "Forbidden. Cashiers cannot manage administrator users or roles." }
+        });
+      }
+    }
+
+    // Delivery Partner role restrictions:
+    if (userRole === "delivery") {
+      if (["admin_users", "roles", "printer_settings", "store_settings", "cash_shifts", "cash_drawer_movements", "api_tokens"].includes(cleanTable)) {
+        return res.status(403).json({
+          data: null,
+          error: { message: `Forbidden. Delivery Partners cannot access table '${cleanTable}'.` }
+        });
+      }
+      const isDelivWrite = ["delete", "insert"].includes(action) || (!action && ["DELETE", "POST"].includes(req.method));
+      if (isDelivWrite && ["orders", "order_items", "payment_history"].includes(cleanTable)) {
+        return res.status(403).json({
+          data: null,
+          error: { message: "Forbidden. Delivery Partners cannot create or delete orders or payment history." }
+        });
+      }
+    }
+
+    // Waiter role restrictions:
+    if (userRole === "waiter") {
+      if (["admin_users", "roles", "printer_settings", "store_settings", "cash_shifts", "cash_drawer_movements", "api_tokens"].includes(cleanTable)) {
+        return res.status(403).json({
+          data: null,
+          error: { message: `Forbidden. Waiter role cannot access table '${cleanTable}'.` }
+        });
+      }
+      if ((action === "delete" || (!action && req.method === "DELETE")) && ["orders", "order_items", "payment_history"].includes(cleanTable)) {
+        return res.status(403).json({
+          data: null,
+          error: { message: "Forbidden. Waiters cannot delete orders or financial records." }
+        });
+      }
+    }
+
+    // Data / Stock User role restrictions (no financial/admin settings):
+    if (userRole === "data_user") {
+      if (["admin_users", "roles", "printer_settings", "store_settings", "cash_shifts", "cash_drawer_movements", "payment_history", "api_tokens"].includes(cleanTable)) {
+        return res.status(403).json({
+          data: null,
+          error: { message: `Forbidden. Stock/Data User cannot access table '${cleanTable}'.` }
+        });
+      }
+      const isDataOrderMutation = action !== "select" && !(!action && req.method === "GET");
+      if (isDataOrderMutation && ["orders", "order_items"].includes(cleanTable)) {
+        return res.status(403).json({
+          data: null,
+          error: { message: "Forbidden. Stock/Data User cannot modify customer orders." }
         });
       }
     }
@@ -397,6 +451,8 @@ export default async function handler(req, res) {
         } else if (cleanTable === "customer_profiles") {
           query = query.eq("id", currentUser.id);
         }
+      } else if (userRole === "delivery" && cleanTable === "orders" && authState.staffId) {
+        query = query.eq("assigned_delivery_partner_id", authState.staffId);
       }
 
       if (filter && typeof filter === "object") {
@@ -489,6 +545,31 @@ export default async function handler(req, res) {
           const allowedKitchenKeys = ["status", "updated_at"];
           for (const key of Object.keys(safeUpdate)) {
             if (!allowedKitchenKeys.includes(key)) {
+              delete safeUpdate[key];
+            }
+          }
+        } else if (userRole === "delivery") {
+          const requestedDeliveryStatus = String(safeUpdate.delivery_status || "").toLowerCase().trim();
+          if (["accept", "accepted", "reject", "rejected"].includes(requestedDeliveryStatus)) {
+            return res.status(400).json({
+              data: null,
+              error: { message: "ACCEPT_REJECT_NOT_SUPPORTED: In-house Delivery Partners receive auto-assigned orders without Accept/Reject actions." }
+            });
+          }
+          const allowedDeliveryKeys = [
+            "delivery_status",
+            "delivery_notes",
+            "delivery_picked_up_at",
+            "delivery_delivered_at",
+            "delivery_collected_amount",
+            "delivery_payment_mode",
+            "status",
+            "payment_status",
+            "payment_method",
+            "updated_at"
+          ];
+          for (const key of Object.keys(safeUpdate)) {
+            if (!allowedDeliveryKeys.includes(key)) {
               delete safeUpdate[key];
             }
           }

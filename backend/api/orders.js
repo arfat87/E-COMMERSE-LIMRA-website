@@ -1,5 +1,5 @@
 import { supabase } from "./lib/supabase.js";
-import { authenticateUser } from "./lib/auth-middleware.js";
+import { authenticateUser, isStaffBackendRole, normalizeBackendRole } from "./lib/auth-middleware.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import crypto from "crypto";
 import {
@@ -33,9 +33,7 @@ function sanitizePaymentStatus(status) {
 }
 
 function isStaffRole(role) {
-  if (!role) return false;
-  const r = role.toLowerCase().trim();
-  return ["owner", "manager", "cashier", "kitchen", "admin"].includes(r);
+  return isStaffBackendRole(role);
 }
 
 /**
@@ -269,7 +267,10 @@ export default async function handler(req, res) {
 
       const orderItems = [];
       for (const item of items) {
-        const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
+        const rawQty = parseFloat(item.quantity ?? item.qty);
+        const qty = (Number.isFinite(rawQty) && rawQty > 0)
+          ? Math.max(0.001, Math.round(rawQty * 1000) / 1000)
+          : 1;
         let price = Math.max(0, Number(item.price || item.unit_price) || 0);
         const mId = item.menu_item_id ? Number(item.menu_item_id) : (item.id && !isNaN(Number(item.id)) && Number(item.id) < 9000 ? Number(item.id) : null);
         const cId = item.combo_id ? Number(item.combo_id) : (typeof item.id === 'string' && item.id.startsWith('combo-') ? parseInt(item.id.replace('combo-', ''), 10) : null);
@@ -304,7 +305,7 @@ export default async function handler(req, res) {
           item_name: itemName,
           quantity: qty,
           unit_price: price,
-          line_total: qty * price
+          line_total: Math.round(qty * price * 100) / 100
         });
       }
 
@@ -621,6 +622,9 @@ export default async function handler(req, res) {
       if (!isStaff) {
         query = query.eq("user_id", currentUser.id);
       } else {
+        if (normalizeBackendRole(userRole) === "delivery" && authState.staffId) {
+          query = query.eq("assigned_delivery_partner_id", authState.staffId);
+        }
         if (status) {
           const s = String(status).toLowerCase().trim();
           if (s === "closed" || s === "settled") {

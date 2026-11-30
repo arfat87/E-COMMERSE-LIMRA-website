@@ -49,6 +49,15 @@ CREATE TABLE IF NOT EXISTS public.orders (
   user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
   settled_at TIMESTAMPTZ,
   consolidated_into_order_id UUID REFERENCES public.orders(id) ON DELETE SET NULL,
+  assigned_delivery_partner_id UUID,
+  delivery_status TEXT DEFAULT NULL CHECK (delivery_status IS NULL OR delivery_status IN ('assigned', 'picked_up', 'out_for_delivery', 'delivered')),
+  delivery_assigned_at TIMESTAMPTZ,
+  delivery_picked_up_at TIMESTAMPTZ,
+  delivery_delivered_at TIMESTAMPTZ,
+  delivery_collected_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00 CHECK (delivery_collected_amount >= 0),
+  delivery_payment_mode TEXT DEFAULT NULL,
+  delivery_settled_at TIMESTAMPTZ,
+  delivery_settled_by UUID,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -169,6 +178,7 @@ CREATE TABLE IF NOT EXISTS public.admin_users (
   is_active BOOLEAN NOT NULL DEFAULT true,
   notes TEXT DEFAULT '',
   pin_hash TEXT,
+  section_overrides JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -332,6 +342,11 @@ CREATE TABLE IF NOT EXISTS public.customer_profiles (
   favorite_items JSONB DEFAULT '[]'::jsonb,
   total_orders INTEGER DEFAULT 0,
   total_spent NUMERIC(10, 2) DEFAULT 0,
+  auth_user_id UUID REFERENCES auth.users(id) ON DELETE SET NULL,
+  last_login_at TIMESTAMPTZ,
+  auth_provider TEXT DEFAULT 'phone',
+  default_address_id TEXT DEFAULT NULL,
+  privacy_prefs JSONB NOT NULL DEFAULT '{"save_addresses": true, "order_updates": true, "promo_offers": false, "share_live_location": true}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
@@ -561,7 +576,11 @@ BEGIN
   RETURN EXISTS (
     SELECT 1 FROM public.admin_users
     WHERE (user_id = v_uid OR lower(email) = lower(v_email))
-      AND lower(COALESCE(role, 'admin')) IN ('owner', 'manager', 'cashier', 'kitchen', 'admin')
+      AND COALESCE(is_active, true) = true
+      AND lower(COALESCE(role, 'admin')) IN (
+        'owner', 'manager', 'cashier', 'kitchen', 'waiter', 'captain',
+        'delivery', 'delivery partner', 'rider', 'data_user', 'stock_user', 'admin', 'administrator'
+      )
   );
 END;
 $$ LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = '';
@@ -582,7 +601,8 @@ BEGIN
   END IF;
   SELECT lower(role) INTO v_role
   FROM public.admin_users
-  WHERE user_id = v_uid OR lower(email) = lower(v_email)
+  WHERE (user_id = v_uid OR lower(email) = lower(v_email))
+    AND COALESCE(is_active, true) = true
   LIMIT 1;
 
   IF v_role IS NULL THEN
@@ -591,6 +611,16 @@ BEGIN
 
   IF v_role = 'owner' THEN
     RETURN TRUE;
+  END IF;
+
+  IF v_role = 'administrator' THEN
+    v_role := 'admin';
+  ELSIF v_role IN ('delivery partner', 'rider') THEN
+    v_role := 'delivery';
+  ELSIF v_role = 'captain' THEN
+    v_role := 'waiter';
+  ELSIF v_role IN ('stock_user', 'data / stock user') THEN
+    v_role := 'data_user';
   END IF;
 
   RETURN v_role = ANY(required_roles);
