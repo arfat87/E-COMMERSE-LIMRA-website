@@ -47,6 +47,10 @@ export default defineConfig({
           if (req.url === '/admin' || req.url === '/admin/') {
             req.url = '/admin.html';
           }
+          const portalPath = String(req.url || '').split('?')[0].replace(/\/+$/, '');
+          if (['/cashier', '/waiter', '/delivery', '/kitchen', '/stock-user'].includes(portalPath)) {
+            req.url = '/portal.html';
+          }
           next();
         });
       }
@@ -70,6 +74,7 @@ export default defineConfig({
         admin: path.resolve(__dirname, 'admin.html'),
         adminLogin: path.resolve(__dirname, 'admin-login.html'),
         privacy: path.resolve(__dirname, 'privacy.html'),
+        portal: path.resolve(__dirname, 'portal.html'),
         table: path.resolve(__dirname, 'table/index.html'),
         qrAdmin: path.resolve(__dirname, 'table/qr-admin.html')
       },

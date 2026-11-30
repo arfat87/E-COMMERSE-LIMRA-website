@@ -93,7 +93,8 @@ const TEST_STEPS = [
   { name: "49. POS Professional Upgrade Suite (9 Requirements)", cmd: "node --test backend/tests/pos-professional-upgrade.test.mjs" },
   { name: "50. Phase 1 Database, RBAC Toggles, Delivery Auto-Routing & Customer Profile Foundation", cmd: "node --test backend/tests/phase1-database-security-foundation.test.mjs" },
   { name: "51. Phase 2 Offline Billing Reload Persistence & Service Worker Bundle Precaching", cmd: "node --test backend/tests/phase2-offline-reload-and-sw.test.mjs" },
-  { name: "52. Phase 3 Website Phone/Email Login Fix, Editable Account & Blinkit Google Maps Gate", cmd: "node --test backend/tests/phase3-website-login-account-maps.test.mjs" }
+  { name: "52. Phase 3 Website Phone/Email Login Fix, Editable Account & Blinkit Google Maps Gate", cmd: "node --test backend/tests/phase3-website-login-account-maps.test.mjs" },
+  { name: "53. Phase 4 Master Admin Controls & Dedicated Role Portals (Cashier/Waiter/Delivery/Kitchen/Stock)", cmd: "node --test backend/tests/phase4-master-access-role-portals.test.mjs" }
 ];
 
 let allPassed = true;

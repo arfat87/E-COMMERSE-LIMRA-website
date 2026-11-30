@@ -159,7 +159,9 @@ const server = http.createServer(async (req, res) => {
   }
 
   // 2. STATIC FILE SERVING
+  const STAFF_PORTAL_PATHS = new Set(["/cashier", "/waiter", "/delivery", "/kitchen", "/stock-user"]);
   let relativePath = pathname === "/" ? "index.html" : pathname.slice(1);
+  if (STAFF_PORTAL_PATHS.has(pathname.replace(/\/+$/, ""))) relativePath = "portal.html";
   let filePath = path.join(DIST_DIR, relativePath);
 
   if (!fs.existsSync(filePath) && fs.existsSync(filePath + ".html")) {

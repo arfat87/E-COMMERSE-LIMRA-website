@@ -6,6 +6,7 @@ import {
   getAuthRedirectUrl,
   getRedirectTarget,
 } from './lib/admin-routes.js';
+import { fetchMyAccess, portalPathForRole } from './lib/staff-api.js';
 
 let pendingVerifyEmail = '';
 
@@ -13,7 +14,21 @@ const $ = id => document.getElementById(id);
 const show = el => el?.classList.remove('hidden');
 const hide = el => el?.classList.add('hidden');
 
-function goToDashboard() {
+async function goToDashboard() {
+  // Explicit ?redirect= always wins; otherwise staff land on their dedicated role portal.
+  const hasExplicitRedirect = new URLSearchParams(window.location.search).has('redirect');
+  if (!hasExplicitRedirect) {
+    try {
+      const me = await fetchMyAccess();
+      const portal = portalPathForRole(me?.role);
+      if (portal) {
+        window.location.href = portal;
+        return;
+      }
+    } catch (e) {
+      // Fall through to the full admin dashboard (owner/admin/manager or legacy allow-list).
+    }
+  }
   window.location.href = getRedirectTarget(ADMIN_DASHBOARD_PATH);
 }
 
@@ -124,7 +139,7 @@ function handleEmailVerifyCallback() {
 async function afterAuthSuccess(user) {
   const isAdmin = await checkAdminAccess(user);
   if (isAdmin) {
-    goToDashboard();
+    await goToDashboard();
     return;
   }
   await insforge.auth.signOut();

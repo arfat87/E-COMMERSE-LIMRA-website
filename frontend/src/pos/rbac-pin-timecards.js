@@ -14,6 +14,7 @@ import { posState } from './state.js';
 import { escapeHtml } from './pos-utils.js';
 import { showAdminToast } from './audio-alerts.js';
 import { createPagination } from './pagination.js';
+import { renderMasterAccessView } from './master-access-control.js';
 import {
   POS_PERMISSIONS_DEF,
   BACKOFFICE_PERMISSIONS_DEF,
@@ -60,6 +61,7 @@ export async function renderEnterpriseEmployeesPanel(subRoute = 'list') {
         <button class="adm-btn ${subRoute === 'list' ? 'adm-btn-primary' : 'adm-btn-outline'} adm-btn-sm" onclick="window.navigateEnterpriseRoute && window.navigateEnterpriseRoute('#/employees/list')">Employee List (${staff.length})</button>
         <button class="adm-btn ${subRoute === 'access-rights' ? 'adm-btn-primary' : 'adm-btn-outline'} adm-btn-sm" onclick="window.navigateEnterpriseRoute && window.navigateEnterpriseRoute('#/employees/access-rights')">Access Rights (${cachedRoles.length})</button>
         <button class="adm-btn ${subRoute === 'timecards' ? 'adm-btn-primary' : 'adm-btn-outline'} adm-btn-sm" onclick="window.navigateEnterpriseRoute && window.navigateEnterpriseRoute('#/employees/timecards')">Timecards & Clock</button>
+        <button class="adm-btn ${subRoute === 'master-access' ? 'adm-btn-primary' : 'adm-btn-outline'} adm-btn-sm" onclick="window.navigateEnterpriseRoute && window.navigateEnterpriseRoute('#/employees/master-access')">Master Access</button>
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;">
         <button class="adm-btn adm-btn-outline adm-btn-sm" id="ent-open-pin-switch-btn">PIN Switch / Lock</button>
@@ -70,7 +72,9 @@ export async function renderEnterpriseEmployeesPanel(subRoute = 'list') {
     </div>
   `;
 
-  if (subRoute === 'access-rights') {
+  if (subRoute === 'master-access') {
+    await renderMasterAccessView(host, tabs);
+  } else if (subRoute === 'access-rights') {
     await renderAccessRightsView(host, tabs);
   } else if (subRoute === 'timecards') {
     await renderTimecardsView(host, tabs, staff);
@@ -488,11 +492,13 @@ function openRoleMatrixModal(roleObj) {
 }
 
 // ── 3. TIMECARDS & CLOCK IN/OUT ───────────────────────────────────────
+const isUuidTc = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
+
 async function renderTimecardsView(host, tabs, staff) {
   try {
-    let q = insforge.from('timecards').select('*').order('clock_in_at', { ascending: false }).limit(200);
+    let q = insforge.from('timecards').select('*').order('clock_in', { ascending: false }).limit(200);
     const activeStore = posState.getActiveStoreId();
-    if (activeStore) q = q.eq('store_id', activeStore);
+    if (activeStore && activeStore !== 'all' && isUuidTc(activeStore)) q = q.eq('store_id', activeStore);
     const { data, error } = await q;
     if (error) throw error;
     cachedTimecards = Array.isArray(data) ? data : [];
@@ -527,12 +533,12 @@ async function renderTimecardsView(host, tabs, staff) {
               ${slice.length === 0 ? `<tr><td colspan="6" style="text-align:center;padding:24px;color:var(--adm-muted);">No timecards logged yet. Click "Clock In / Out" above.</td></tr>` : slice.map(tc => `
                 <tr>
                   <td style="font-weight:700;">${escapeHtml(staffMap.get(String(tc.staff_id)) || 'Staff Member')}</td>
-                  <td>${tc.clock_in_at ? new Date(tc.clock_in_at).toLocaleString() : '—'}</td>
-                  <td>${tc.clock_out_at ? new Date(tc.clock_out_at).toLocaleString() : '<span class="adm-badge adm-badge-success">Clocked In</span>'}</td>
-                  <td style="font-weight:700;">${tc.total_hours != null ? `${Number(tc.total_hours).toFixed(2)} hrs` : 'Active'}</td>
+                  <td>${tc.clock_in ? new Date(tc.clock_in).toLocaleString() : '—'}</td>
+                  <td>${tc.clock_out ? new Date(tc.clock_out).toLocaleString() : '<span class="adm-badge adm-badge-success">Clocked In</span>'}</td>
+                  <td style="font-weight:700;">${tc.total_minutes != null ? `${(Number(tc.total_minutes) / 60).toFixed(2)} hrs (${tc.total_minutes}m)` : 'Active'}</td>
                   <td style="font-size:0.82rem;color:var(--adm-muted);">${escapeHtml(tc.notes || '—')}</td>
                   <td style="text-align:right;">
-                    ${!tc.clock_out_at ? `<button class="adm-btn adm-btn-danger adm-btn-sm ent-tc-out-btn" data-id="${escapeHtml(tc.id)}" data-in="${escapeHtml(tc.clock_in_at)}">Clock Out</button>` : '—'}
+                    ${!tc.clock_out ? `<button class="adm-btn adm-btn-danger adm-btn-sm ent-tc-out-btn" data-id="${escapeHtml(tc.id)}" data-in="${escapeHtml(tc.clock_in)}">Clock Out</button>` : '—'}
                   </td>
                 </tr>
               `).join('')}
@@ -555,24 +561,56 @@ async function renderTimecardsView(host, tabs, staff) {
   draw();
 }
 
-async function clockOutTimecard(id, clockInAt) {
+async function clockOutTimecard(id, clockIn) {
   const now = new Date();
-  const hrs = Math.max(0.01, (now - new Date(clockInAt)) / 3600000);
+  const totalMinutes = Math.max(1, Math.round((now - new Date(clockIn)) / 60000));
   const { error } = await insforge.from('timecards').update({
-    clock_out_at: now.toISOString(),
-    total_hours: Number(hrs.toFixed(2))
+    clock_out: now.toISOString(),
+    total_minutes: totalMinutes
   }).eq('id', id);
   if (error) return notify(error.message, 'error');
   activeTimecardRow = null;
   updateTimeclockBadge();
-  notify(`Clocked out (${hrs.toFixed(2)} hrs logged).`, 'success');
+  notify(`Clocked out (${(totalMinutes / 60).toFixed(2)} hrs / ${totalMinutes} mins logged).`, 'success');
+}
+
+export async function hydrateTimeclockState() {
+  try {
+    const storeSettings = posState.getStoreSettings?.();
+    if (typeof document !== 'undefined') {
+      const btn = document.getElementById('header-timeclock-btn');
+      if (btn && storeSettings) {
+        btn.classList.toggle('adm-hidden', !storeSettings.time_clock_enabled);
+      }
+    }
+    const user = posState.getCurrentUser();
+    const staffList = await loadStaffMembersFromDB();
+    const matched = staffList.find(s => String(s.email || '').toLowerCase() === String(user?.email || '').toLowerCase()) || staffList[0];
+    if (!matched || String(matched.id).startsWith('st-') || !isUuidTc(matched.id)) {
+      activeTimecardRow = null;
+      updateTimeclockBadge();
+      return null;
+    }
+    const { data: openRows } = await insforge
+      .from('timecards')
+      .select('*')
+      .eq('staff_id', matched.id)
+      .is('clock_out', null)
+      .order('clock_in', { ascending: false })
+      .limit(1);
+    activeTimecardRow = Array.isArray(openRows) && openRows[0] ? openRows[0] : null;
+    updateTimeclockBadge();
+    return activeTimecardRow;
+  } catch (err) {
+    return null;
+  }
 }
 
 export async function handleHeaderTimeclockClick(onUpdated = null) {
   const user = posState.getCurrentUser();
   const staffList = await loadStaffMembersFromDB();
   const matched = staffList.find(s => String(s.email || '').toLowerCase() === String(user?.email || '').toLowerCase()) || staffList[0];
-  if (!matched || String(matched.id).startsWith('st-')) {
+  if (!matched || String(matched.id).startsWith('st-') || !isUuidTc(matched.id)) {
     return notify('Please select or create a DB employee with a valid ID before clocking in.', 'warning');
   }
 
@@ -581,17 +619,19 @@ export async function handleHeaderTimeclockClick(onUpdated = null) {
       .from('timecards')
       .select('*')
       .eq('staff_id', matched.id)
-      .is('clock_out_at', null)
-      .order('clock_in_at', { ascending: false })
+      .is('clock_out', null)
+      .order('clock_in', { ascending: false })
       .limit(1);
 
     if (openRows && openRows.length > 0) {
-      await clockOutTimecard(openRows[0].id, openRows[0].clock_in_at);
+      await clockOutTimecard(openRows[0].id, openRows[0].clock_in);
     } else {
+      const activeSid = posState.getActiveStoreId();
+      const storeId = (activeSid && activeSid !== 'all' && isUuidTc(activeSid)) ? activeSid : (isUuidTc(matched.store_id) ? matched.store_id : null);
       const { data: inserted, error } = await insforge.from('timecards').insert({
-        store_id: posState.getActiveStoreId() || matched.store_id || null,
+        store_id: storeId,
         staff_id: matched.id,
-        clock_in_at: new Date().toISOString()
+        clock_in: new Date().toISOString()
       }).select().single();
       if (error) throw error;
       activeTimecardRow = inserted;
@@ -607,11 +647,14 @@ export async function handleHeaderTimeclockClick(onUpdated = null) {
 export function updateTimeclockBadge() {
   if (typeof document === 'undefined') return;
   const lbl = document.getElementById('header-timeclock-label');
+  const btn = document.getElementById('header-timeclock-btn');
   if (lbl) lbl.textContent = activeTimecardRow ? 'Clocked In' : 'Clock In';
+  if (btn) btn.style.borderColor = activeTimecardRow ? '#10b981' : '';
 }
 
 // ── 4. POS PIN LOCK / SWITCH CASHIER / MANAGER OVERRIDE MODAL ─────────
-export function openPinLockModal({ mode = 'switch', requiredPermission = null, onVerified = null } = {}) {
+export function openPinLockModal({ mode = 'switch', requiredPermission = null, onVerified = null, onSuccess = null } = {}) {
+  const verifiedCb = onVerified || onSuccess;
   if (typeof document === 'undefined') return;
   const modal = document.getElementById('ent-pin-lock-modal');
   const titleEl = document.getElementById('ent-pin-modal-title');
@@ -643,9 +686,10 @@ export function openPinLockModal({ mode = 'switch', requiredPermission = null, o
       return;
     }
     try {
+      const activeSid = posState.getActiveStoreId();
       const { data, error } = await insforge.rpc('verify_staff_pin', {
         p_pin: pin,
-        p_store_id: posState.getActiveStoreId() || null
+        p_store_id: (activeSid && activeSid !== 'all' && isUuidTc(activeSid)) ? activeSid : null
       });
       if (error) throw error;
       if (!data?.success || !data?.staff) {
@@ -674,7 +718,7 @@ export function openPinLockModal({ mode = 'switch', requiredPermission = null, o
         }
         modal.style.display = 'none';
         notify(`Authorized by ${staffUser.name}`, 'success');
-        if (onVerified) onVerified(staffUser, perms);
+        if (verifiedCb) verifiedCb(staffUser, perms);
         return;
       }
 
@@ -695,6 +739,7 @@ export function openPinLockModal({ mode = 'switch', requiredPermission = null, o
       const pinLbl = document.getElementById('header-pin-label');
       if (pinLbl) pinLbl.textContent = staffUser.name;
       applyStaffRoleUIRestrictions(posState.getCurrentUser());
+      hydrateTimeclockState();
       modal.style.display = 'none';
       notify(`Switched POS operator to ${staffUser.name} (${staffUser.role_name || staffUser.role})`, 'success');
       if (onVerified) onVerified(staffUser, perms);
