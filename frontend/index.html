@@ -100,19 +100,24 @@
   <div class="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 flex items-center justify-between h-14 md:h-16">
 
     <!-- Brand & Location Info (Blinkit Style) -->
-    <div class="flex items-center gap-3">
-      <a href="#home" class="flex items-center gap-2 select-none group">
+    <div class="flex items-center gap-2.5 sm:gap-3 min-w-0">
+      <a href="#home" class="flex items-center gap-2 select-none group shrink-0">
         <div class="relative">
           <img src="/images/logo.png" alt="LIMRA Logo" class="w-8 h-8 md:w-9 md:h-9 rounded-full object-cover border-2 shadow-xs transition-transform group-hover:scale-105" style="border-color:var(--color-accent)" />
           <span class="status-dot-pulse absolute -bottom-0.5 -right-0.5 border border-white"></span>
         </div>
-        <div class="flex flex-col">
-          <span class="font-extrabold text-base md:text-lg tracking-tight leading-none text-slate-900">LIMRA</span>
-          <span class="text-[10px] text-emerald-700 font-bold leading-tight flex items-center gap-1 mt-0.5">
-            <span>⚡ 20-30 min</span> · <span class="text-slate-600 font-medium">Egra</span>
-          </span>
-        </div>
+        <span class="font-extrabold text-base md:text-lg tracking-tight leading-none text-slate-900">LIMRA</span>
       </a>
+      <button type="button" id="header-location-trigger" class="text-left pl-2 sm:pl-3 border-l border-slate-200 min-w-0 max-w-[165px] sm:max-w-[235px] hover:bg-slate-100/80 rounded-r-xl px-1.5 py-1 transition-colors cursor-pointer">
+        <div class="flex items-center gap-1 text-[11px] sm:text-xs font-extrabold text-slate-900 truncate">
+          <span>📍</span>
+          <span id="header-location-label" class="truncate">Set Delivery Location</span>
+          <span class="text-[10px] text-slate-400 shrink-0">▾</span>
+        </div>
+        <div id="header-location-sub" class="text-[10px] text-emerald-700 font-bold truncate leading-tight">
+          ⚡ 20-30 min · Tap to choose area or GPS
+        </div>
+      </button>
     </div>
 
     <!-- Desktop nav links -->
@@ -469,14 +474,24 @@
     <!-- Unauthenticated View (Phone Number + OTP Login like Blinkit) -->
     <div id="auth-logged-out-view" class="flex flex-col flex-1 gap-4">
       
-      <!-- STEP 1: Enter Mobile Number View -->
+      <!-- STEP 1: Enter Mobile Number (Default) or Email View -->
       <div id="auth-view-phone" class="space-y-4 text-left flex flex-col flex-1">
-        <div class="text-center py-2 space-y-1 select-none">
-          <div class="w-14 h-14 mx-auto rounded-2xl flex items-center justify-center text-3xl shadow-sm border border-emerald-200" style="background:#f0fdf4">
-            💬
+        <div class="text-center py-1 space-y-1 select-none">
+          <div class="w-12 h-12 mx-auto rounded-2xl flex items-center justify-center text-2xl shadow-sm border border-emerald-200" style="background:#f0fdf4">
+            🔐
           </div>
-          <h3 class="font-display text-lg font-bold text-slate-900 mt-2">Login or Sign Up</h3>
-          <p class="text-xs text-slate-500 leading-relaxed">Enter your mobile number to get an instant OTP on WhatsApp (Free).</p>
+          <h3 class="font-display text-lg font-bold text-slate-900 mt-1.5">Login or Sign Up</h3>
+          <p class="text-xs text-slate-500 leading-relaxed">Sign in quickly with Mobile Number (Default) or Email OTP.</p>
+        </div>
+
+        <!-- Default Mobile vs Email Mode Toggle -->
+        <div class="grid grid-cols-2 rounded-xl bg-slate-100 p-1 border border-slate-200/80 gap-1">
+          <button type="button" id="auth-mode-phone-btn" data-auth-mode="phone" class="py-2 px-2.5 rounded-lg text-xs font-extrabold transition-all bg-white text-emerald-800 shadow-sm flex items-center justify-center gap-1.5">
+            <span>📱</span> Mobile OTP
+          </button>
+          <button type="button" id="auth-mode-email-btn" data-auth-mode="email" class="py-2 px-2.5 rounded-lg text-xs font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5">
+            <span>✉️</span> Email OTP
+          </button>
         </div>
 
         <form id="form-phone-step" class="space-y-3.5">
@@ -503,8 +518,20 @@
           </button>
         </form>
 
+        <!-- Email Login Form -->
+        <form id="form-email-step" class="space-y-3.5 hidden">
+          <div class="space-y-1.5">
+            <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider">Email Address</label>
+            <input type="email" id="auth-email-input" placeholder="you@example.com" class="w-full px-3.5 py-3.5 text-sm font-bold text-slate-900 border-2 border-slate-200 rounded-2xl focus:border-emerald-600 focus:ring-2 focus:ring-emerald-500/20 outline-none bg-white" autocomplete="email" required />
+            <p class="text-[11px] text-slate-400">We will send a 6-digit verification OTP to your email.</p>
+          </div>
+          <button type="submit" id="btn-send-email-otp" class="w-full py-3.5 text-white font-bold rounded-2xl text-sm transition-all hover:scale-[1.01] active:scale-[0.98] shadow-md flex items-center justify-center gap-2" style="background:var(--color-accent)">
+            <span>✉️</span> Send OTP to Email ➔
+          </button>
+        </form>
+
         <p class="text-[11px] text-slate-400 text-center leading-relaxed px-2">
-          By continuing, you agree to LIMRA's Terms of Service and Privacy Policy.
+          By continuing, you agree to LIMRA's Terms of Service and <a href="/privacy.html" class="underline text-emerald-700">Privacy Policy</a>.
         </p>
 
         <!-- OAuth Divider & Google Login -->
@@ -526,7 +553,7 @@
         <!-- Top bar with Back button -->
         <div class="flex items-center justify-between pb-1">
           <button type="button" id="btn-back-to-phone" class="text-xs font-bold text-slate-500 hover:text-emerald-700 flex items-center gap-1">
-            <span>←</span> Change Phone
+            <span>←</span> Change Contact
           </button>
           <span id="auth-channel-badge" class="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1">
             <span>💬</span> WhatsApp
@@ -539,7 +566,7 @@
           </div>
           <h3 class="font-display text-lg font-bold text-slate-900 mt-2">Enter Verification Code</h3>
           <p class="text-xs text-slate-500 leading-relaxed">
-            OTP sent to <strong class="text-slate-800 text-sm font-bold">+91 <span id="auth-display-target-phone"></span></strong>
+            OTP sent to <strong class="text-slate-800 text-sm font-bold"><span id="auth-otp-target-prefix">+91 </span><span id="auth-display-target-phone"></span></strong>
           </p>
         </div>
 
@@ -604,10 +631,16 @@
             <input type="text" id="auth-new-name-input" placeholder="e.g. Salim Khan" class="cart-input font-semibold" required />
           </div>
 
-          <div class="space-y-1.5">
+          <div id="auth-new-email-wrap" class="space-y-1.5">
             <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider">Email Address <span class="text-slate-400 font-normal">(Optional)</span></label>
             <input type="email" id="auth-new-email-input" placeholder="name@example.com" class="cart-input" />
             <p class="text-[11px] text-slate-400">For digital invoices and order receipts.</p>
+          </div>
+
+          <div id="auth-new-phone-wrap" class="space-y-1.5 hidden">
+            <label class="block text-xs font-bold text-slate-600 uppercase tracking-wider">Mobile Number <span class="text-slate-400 font-normal">(Optional)</span></label>
+            <input type="tel" id="auth-new-phone-input" maxlength="10" placeholder="10-digit mobile number" class="cart-input" />
+            <p class="text-[11px] text-slate-400">For rider updates and 1-tap order tracking.</p>
           </div>
 
           <button type="submit" id="btn-complete-name-action" class="w-full py-3.5 text-white font-bold rounded-2xl text-sm transition-all hover:scale-[1.01] active:scale-[0.98] shadow-md flex items-center justify-center gap-2 mt-4" style="background:var(--color-accent)">
@@ -620,35 +653,41 @@
       <div id="auth-error-msg" class="text-xs text-red-600 bg-red-50 border border-red-200 p-2.5 rounded-xl font-semibold text-center select-none hidden animate-fade-in"></div>
     </div>
 
-    <!-- Authenticated View (Profile dashboard) -->
-    <div id="auth-logged-in-view" class="flex flex-col flex-1 gap-4 text-left hidden min-h-0">
+    <!-- Authenticated View (4-Tab Editable Customer Account Portal) -->
+    <div id="auth-logged-in-view" class="flex flex-col flex-1 gap-3.5 text-left hidden min-h-0">
       <!-- Profile Card -->
       <div class="rounded-2xl border p-3.5 bg-gradient-to-r from-slate-50 via-white to-amber-50/30 text-left relative overflow-hidden" style="border-color:var(--color-border)">
-        <div class="flex items-center justify-between">
-          <div class="flex items-center gap-2.5">
-            <div class="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 font-extrabold flex items-center justify-center text-sm border border-emerald-200" id="profile-avatar-initials">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <div class="w-10 h-10 rounded-full bg-emerald-100 text-emerald-800 font-extrabold flex items-center justify-center text-sm border border-emerald-200 shrink-0" id="profile-avatar-initials">
               👤
             </div>
-            <div>
-              <h3 id="profile-display-name" class="font-display text-sm font-bold text-slate-900 leading-tight">Customer</h3>
-              <p id="profile-display-email" class="text-[11px] text-slate-500 font-mono">phone / email</p>
+            <div class="min-w-0">
+              <h3 id="profile-display-name" class="font-display text-sm font-bold text-slate-900 leading-tight truncate">Customer</h3>
+              <p id="profile-display-email" class="text-[11px] text-slate-500 font-mono truncate">phone / email</p>
             </div>
           </div>
-          <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full" id="profile-tier-badge">Limra Member</span>
+          <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full shrink-0" id="profile-tier-badge">Limra Member</span>
         </div>
       </div>
 
-      <!-- Blinkit-Style Segmented Tab Switcher -->
-      <div class="flex rounded-xl bg-slate-100 p-1 shrink-0 gap-1 border border-slate-200/80">
-        <button type="button" id="auth-tab-orders" class="flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all bg-white text-slate-900 shadow-sm flex items-center justify-center gap-1.5">
-          <span>📦</span> Your Orders
+      <!-- 4-Tab Segmented Navigation Switcher -->
+      <div class="grid grid-cols-4 rounded-xl bg-slate-100 p-1 shrink-0 gap-1 border border-slate-200/80">
+        <button type="button" id="auth-tab-orders" class="py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all bg-white text-slate-900 shadow-sm flex items-center justify-center gap-1">
+          <span>📦</span> Orders
         </button>
-        <button type="button" id="auth-tab-profile" class="flex-1 py-1.5 px-3 rounded-lg text-xs font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5">
-          <span>📍</span> Address &amp; Info
+        <button type="button" id="auth-tab-profile" class="py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1">
+          <span>👤</span> Profile
+        </button>
+        <button type="button" id="auth-tab-addresses" class="py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1">
+          <span>📍</span> Addresses
+        </button>
+        <button type="button" id="auth-tab-privacy" class="py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1">
+          <span>🔒</span> Privacy
         </button>
       </div>
 
-      <!-- Tab Panel 1: YOUR ORDERS (Blinkit Style) -->
+      <!-- Tab Panel 1: YOUR ORDERS HISTORY -->
       <div id="auth-panel-orders" class="flex-1 flex flex-col min-h-0 space-y-2">
         <div class="flex items-center justify-between shrink-0 px-0.5">
           <h4 class="text-xs font-extrabold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
@@ -661,28 +700,75 @@
         </div>
       </div>
 
-      <!-- Tab Panel 2: SAVED ADDRESS & PROFILE FORM -->
+      <!-- Tab Panel 2: EDITABLE PROFILE (Name, Phone, Email) -->
       <div id="auth-panel-profile" class="flex-1 overflow-y-auto space-y-3.5 hidden pr-0.5">
-        <form id="form-profile-details" class="space-y-3 shrink-0">
+        <form id="form-profile-basic" class="space-y-3 shrink-0">
           <div class="flex items-center justify-between border-b border-slate-100 pb-1.5">
             <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-              <span>📍</span> Saved Profile &amp; Location
+              <span>👤</span> Personal Details
             </h4>
-            <span class="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
-              Auto-Sync
+            <span id="profile-verified-badge" class="text-[10px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+              Server Synced
             </span>
           </div>
 
-          <!-- Name -->
           <div class="space-y-1">
             <label class="block text-xs font-bold text-slate-700">Full Name *</label>
             <input type="text" id="profile-name" placeholder="Enter your full name" class="cart-input font-medium text-xs" required />
           </div>
 
-          <!-- Phone -->
           <div class="space-y-1">
             <label class="block text-xs font-bold text-slate-700">Mobile Phone *</label>
             <input type="tel" id="profile-phone" placeholder="10-digit mobile number" class="cart-input font-medium text-xs" maxlength="10" required />
+          </div>
+
+          <div class="space-y-1">
+            <label class="block text-xs font-bold text-slate-700">Email Address</label>
+            <input type="email" id="profile-email" placeholder="you@example.com" class="cart-input font-medium text-xs" />
+          </div>
+
+          <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-[11px] text-slate-500 flex items-center justify-between">
+            <span>Last Login</span>
+            <span id="profile-last-login" class="font-bold text-slate-700">Just now</span>
+          </div>
+
+          <button type="submit" id="profile-basic-save-btn" class="w-full py-3 text-white font-bold rounded-xl text-xs transition-all hover:scale-[1.01] active:scale-[0.98] shadow-md flex items-center justify-center gap-2" style="background:var(--color-accent)">
+            <span>💾</span> Save Profile Info
+          </button>
+        </form>
+      </div>
+
+      <!-- Tab Panel 3: MULTI-ADDRESS BOOK & DELIVERY LOCATION -->
+      <div id="auth-panel-addresses" class="flex-1 overflow-y-auto space-y-3.5 hidden pr-0.5">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-1.5">
+          <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+            <span>📍</span> Saved Addresses
+          </h4>
+          <button type="button" id="btn-open-new-address-form" class="text-[11px] font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1 rounded-lg transition-colors">
+            + Add New Address
+          </button>
+        </div>
+
+        <div id="profile-addresses-list" class="space-y-2">
+          <p class="text-[11px] text-slate-400 italic text-center py-2">No saved addresses yet. Add your Home or Work address below.</p>
+        </div>
+
+        <form id="form-profile-details" class="space-y-3 shrink-0 border-t border-slate-100 pt-3">
+          <input type="hidden" id="address-edit-id" value="" />
+          <input type="hidden" id="profile-address-tag" value="Home" />
+
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-extrabold text-slate-700" id="address-form-heading">Add / Edit Address</span>
+            <button type="button" id="profile-pin-gps-btn" class="text-[11px] font-bold text-blue-700 bg-blue-50 hover:bg-blue-100 border border-blue-200 px-2.5 py-1 rounded-lg transition-colors">
+              🎯 Use GPS / Map Pin
+            </button>
+          </div>
+
+          <!-- Tag selector -->
+          <div class="grid grid-cols-3 gap-1.5">
+            <button type="button" class="addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-emerald-600 bg-emerald-50 text-emerald-800" data-addr-tag="Home">🏠 Home</button>
+            <button type="button" class="addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-slate-200 bg-white text-slate-600" data-addr-tag="Work">🏢 Work</button>
+            <button type="button" class="addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-slate-200 bg-white text-slate-600" data-addr-tag="Other">📍 Other</button>
           </div>
 
           <!-- Delivery Place / Area with Fee Display -->
@@ -723,7 +809,6 @@
           <div class="space-y-1">
             <label class="block text-xs font-bold text-slate-700">Detailed Address (House / Street / Road) *</label>
             <textarea id="profile-address" placeholder="e.g. Near Shiv Mandir, Ward 4, Jerthan..." class="cart-input resize-none text-xs" rows="2" required></textarea>
-            <p class="text-[10px] text-slate-400">Yeh address checkout me automatic load ho jayega aur delivery charge pehle se calculate ho jayegi.</p>
           </div>
 
           <!-- Landmark -->
@@ -732,11 +817,73 @@
             <input type="text" id="profile-landmark" placeholder="e.g. Opposite Primary School / Near Water Tank" class="cart-input text-xs" />
           </div>
 
+          <label class="flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer">
+            <input type="checkbox" id="profile-address-default" class="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" checked />
+            <span>Set as default delivery address</span>
+          </label>
+
           <!-- Submit Button -->
           <button type="submit" id="profile-save-btn" class="w-full py-3 text-white font-bold rounded-xl text-xs transition-all hover:scale-[1.01] active:scale-[0.98] shadow-md flex items-center justify-center gap-2" style="background:var(--color-accent)">
-            <span>💾</span> Save Profile &amp; Delivery Place
+            <span>💾</span> Save Address &amp; Delivery Location
           </button>
         </form>
+      </div>
+
+      <!-- Tab Panel 4: PRIVACY SETTINGS & POLICY -->
+      <div id="auth-panel-privacy" class="flex-1 overflow-y-auto space-y-3 hidden pr-0.5">
+        <div class="flex items-center justify-between border-b border-slate-100 pb-1.5">
+          <h4 class="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+            <span>🔒</span> Privacy &amp; Preferences
+          </h4>
+          <span class="text-[10px] text-slate-500 font-semibold">GDPR / Consent</span>
+        </div>
+
+        <div class="space-y-2.5">
+          <label class="flex items-start justify-between gap-3 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">Save Delivery Addresses</span>
+              <span class="text-[10px] text-slate-500">Auto-fill addresses for faster 1-tap checkout</span>
+            </div>
+            <input type="checkbox" id="privacy-save-addresses" class="mt-1 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" checked />
+          </label>
+
+          <label class="flex items-start justify-between gap-3 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">Order &amp; Rider Status Updates</span>
+              <span class="text-[10px] text-slate-500">WhatsApp / in-app alerts when food is out for delivery</span>
+            </div>
+            <input type="checkbox" id="privacy-order-updates" class="mt-1 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" checked />
+          </label>
+
+          <label class="flex items-start justify-between gap-3 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">Share Live GPS Pin with Rider</span>
+              <span class="text-[10px] text-slate-500">Helps rider navigate via Google Maps to your doorstep</span>
+            </div>
+            <input type="checkbox" id="privacy-share-location" class="mt-1 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" checked />
+          </label>
+
+          <label class="flex items-start justify-between gap-3 p-2.5 rounded-xl border border-slate-200 bg-slate-50/70 cursor-pointer">
+            <div>
+              <span class="text-xs font-bold text-slate-800 block">Promotional Coupons &amp; Combo Alerts</span>
+              <span class="text-[10px] text-slate-500">Occasional weekend biryani &amp; festive combo offers</span>
+            </div>
+            <input type="checkbox" id="privacy-promo-offers" class="mt-1 rounded border-slate-300 text-emerald-600 focus:ring-emerald-500" />
+          </label>
+        </div>
+
+        <button type="button" id="btn-save-privacy-prefs" class="w-full py-3 text-white font-bold rounded-xl text-xs transition-all hover:scale-[1.01] active:scale-[0.98] shadow-md flex items-center justify-center gap-2" style="background:var(--color-accent)">
+          <span>🔒</span> Save Privacy Settings
+        </button>
+
+        <div class="pt-2 space-y-2 border-t border-slate-100">
+          <a href="/privacy.html" id="profile-privacy-policy-link" class="w-full py-2.5 px-3 rounded-xl border border-slate-200 text-slate-700 bg-white hover:bg-slate-50 font-bold text-xs flex items-center justify-center gap-1.5">
+            <span>📄</span> View Privacy Policy
+          </a>
+          <button type="button" id="btn-clear-local-cache" class="w-full py-2 px-3 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 font-semibold text-[11px] flex items-center justify-center gap-1.5">
+            <span>🧹</span> Clear Cached Data on This Device
+          </button>
+        </div>
       </div>
 
       <!-- Owner / Manager Quick Sales & Bill Report Entry -->
@@ -2349,6 +2496,60 @@
       </div>
     </div>
 
+  </div>
+</div>
+
+<!-- Blinkit-Style Location Gate Modal -->
+<div id="blinkit-location-modal" class="fixed inset-0 z-[110] flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs opacity-0 pointer-events-none transition-all duration-200" aria-modal="true" role="dialog">
+  <div id="blinkit-location-card" class="w-full max-w-md rounded-3xl bg-white border border-slate-200 shadow-2xl overflow-hidden scale-95 transition-transform duration-200 flex flex-col max-h-[90vh]">
+    <div class="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between bg-gradient-to-r from-emerald-50/70 to-amber-50/40">
+      <div>
+        <h3 class="font-display text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-1.5">
+          <span>📍</span> Select Delivery Location
+        </h3>
+        <p class="text-[11px] text-slate-500 font-medium">Instant delivery fee &amp; accurate rider navigation</p>
+      </div>
+      <div class="flex items-center gap-2">
+        <span id="blinkit-maps-provider-badge" class="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+          Smart Zones
+        </span>
+        <button type="button" id="blinkit-location-close-btn" aria-label="Close location picker" class="w-8 h-8 rounded-full bg-white border border-slate-200 flex items-center justify-center text-slate-500 hover:text-slate-900">
+          ✕
+        </button>
+      </div>
+    </div>
+
+    <div class="p-4 sm:p-5 overflow-y-auto space-y-4">
+      <!-- GPS & Map Pin Controls -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+        <button type="button" id="blinkit-use-gps-btn" class="py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-1.5 shadow-sm transition-all">
+          <span>🎯</span> Use Current GPS
+        </button>
+        <button type="button" id="blinkit-open-map-pin-btn" class="py-2.5 px-3 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-bold text-xs flex items-center justify-center gap-1.5 transition-all">
+          <span>🗺️</span> Pin on Map
+        </button>
+      </div>
+      <p id="blinkit-gps-status" class="text-[11px] font-semibold text-slate-500 hidden"></p>
+
+      <!-- Search Location (Google Places Autocomplete + Zones) -->
+      <div class="relative space-y-1.5">
+        <label class="block text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Search Area / Street / Landmark</label>
+        <input type="text" id="blinkit-location-search" placeholder="Search village, road, or landmark..." class="w-full px-3.5 py-2.5 text-xs font-semibold rounded-xl border-2 border-slate-200 focus:border-emerald-600 outline-none bg-white" />
+        <div id="blinkit-location-suggestions" class="rounded-xl border border-slate-200 bg-white shadow-lg max-h-48 overflow-y-auto divide-y divide-slate-100 hidden"></div>
+      </div>
+
+      <!-- Saved Addresses Quick Pick -->
+      <div id="blinkit-saved-addresses-wrap" class="space-y-2 hidden">
+        <h4 class="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Saved Addresses</h4>
+        <div id="blinkit-saved-addresses-list" class="space-y-2"></div>
+      </div>
+
+      <!-- Quick Delivery Zones -->
+      <div class="space-y-2">
+        <h4 class="text-[11px] font-extrabold text-slate-600 uppercase tracking-wider">Quick Delivery Zones</h4>
+        <div id="blinkit-area-chips" class="flex flex-wrap gap-1.5"></div>
+      </div>
+    </div>
   </div>
 </div>
 

@@ -13,15 +13,19 @@ export function sanitizeCustomerAddresses(addresses) {
     const label = VALID_ADDRESS_TAGS.has(rawTag) ? rawTag : "Other";
     const latNum = addr?.latitude !== undefined && addr?.latitude !== null ? Number(addr.latitude) : null;
     const lngNum = addr?.longitude !== undefined && addr?.longitude !== null ? Number(addr.longitude) : null;
+    const line = String(addr?.address_line || addr?.address || "").trim().slice(0, 300);
 
     return {
       id: String(addr?.id || crypto.randomUUID()).slice(0, 64),
       label,
-      address_line: String(addr?.address_line || addr?.address || "").trim().slice(0, 300),
+      address_line: line,
+      address: line,
       landmark: String(addr?.landmark || "").trim().slice(0, 160),
       delivery_area: String(addr?.delivery_area || "").trim().slice(0, 120),
+      delivery_notes: String(addr?.delivery_notes || "").trim().slice(0, 200),
       latitude: latNum !== null && Number.isFinite(latNum) ? Number(latNum.toFixed(7)) : null,
       longitude: lngNum !== null && Number.isFinite(lngNum) ? Number(lngNum.toFixed(7)) : null,
+      location_verified: Boolean(addr?.location_verified),
       is_default: Boolean(addr?.is_default)
     };
   });
@@ -48,6 +52,41 @@ export default async function handler(req, res) {
   }
 
   try {
+    if (req.method === "GET" && String(req.query?.publicConfig || "").toLowerCase() === "maps") {
+      let settingsRow = null;
+      let areas = [];
+      try {
+        const { data } = await supabase
+          .from("store_settings")
+          .select("google_maps_enabled, google_maps_public_key")
+          .limit(1)
+          .maybeSingle();
+        settingsRow = data || null;
+      } catch (e) {}
+
+      try {
+        const { data: areaRows } = await supabase
+          .from("delivery_areas")
+          .select("id, name, delivery_fee, min_order, estimated_time")
+          .order("name", { ascending: true });
+        areas = Array.isArray(areaRows) ? areaRows : [];
+      } catch (e) {}
+
+      const publicKey = String(
+        settingsRow?.google_maps_public_key ||
+        process.env.GOOGLE_MAPS_PUBLIC_KEY ||
+        process.env.VITE_GOOGLE_MAPS_API_KEY ||
+        ""
+      ).trim();
+
+      return sendSuccess(req, res, {
+        googleMapsEnabled: settingsRow?.google_maps_enabled !== false && Boolean(publicKey),
+        googleMapsApiKey: publicKey,
+        restaurantCoords: { lat: 21.8603074, lng: 87.4793798 },
+        deliveryAreas: areas
+      });
+    }
+
     const auth = await authenticateUser(req);
     if (!auth.user) {
       return sendError(req, res, {
@@ -56,6 +95,20 @@ export default async function handler(req, res) {
         message: auth.error || "Authentication required."
       });
     }
+
+    const rawUserEmail = String(auth.user.email || "").trim().toLowerCase();
+    const isSyntheticEmail = rawUserEmail.endsWith("@limraresturent.in");
+    const cleanAuthEmail = (!isSyntheticEmail && rawUserEmail) ? rawUserEmail : "";
+    const metaPhoneRaw = isSyntheticEmail ? rawUserEmail.split("@")[0] : (auth.user.user_metadata?.phone || "");
+    const cleanMetaPhone = String(metaPhoneRaw).replace(/\D/g, "").slice(-10);
+    const validMetaPhone = /^\d{10}$/.test(cleanMetaPhone) ? cleanMetaPhone : "";
+
+    const buildOwnProfileFilter = () => {
+      const filters = [`auth_user_id.eq.${auth.user.id}`, `id.eq.${auth.user.id}`];
+      if (cleanAuthEmail) filters.push(`email.eq.${cleanAuthEmail}`);
+      if (validMetaPhone) filters.push(`phone.eq.${validMetaPhone}`);
+      return filters.join(",");
+    };
 
     if (req.method === "GET") {
       const wantsDirectory = String(req.query?.all || "").toLowerCase() === "true" || Boolean(req.query?.customerId);
@@ -90,15 +143,10 @@ export default async function handler(req, res) {
         return sendSuccess(req, res, { profiles: profiles || [] });
       }
 
-      const cleanEmail = String(auth.user.email || "").trim().toLowerCase();
       const { data: ownRows, error: ownErr } = await supabase
         .from("customer_profiles")
         .select("*")
-        .or(
-          cleanEmail
-            ? `auth_user_id.eq.${auth.user.id},id.eq.${auth.user.id},email.eq.${cleanEmail}`
-            : `auth_user_id.eq.${auth.user.id},id.eq.${auth.user.id}`
-        )
+        .or(buildOwnProfileFilter())
         .limit(1);
 
       if (ownErr) throw ownErr;
@@ -125,7 +173,7 @@ export default async function handler(req, res) {
       let cleanEmail = undefined;
       if (email !== undefined && email !== null && String(email).trim() !== "") {
         const em = String(email).trim().toLowerCase();
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em)) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(em) || em.endsWith("@limraresturent.in")) {
           return sendError(req, res, {
             status: 400,
             code: "INVALID_EMAIL",
@@ -154,18 +202,40 @@ export default async function handler(req, res) {
       }
 
       const nowIso = new Date().toISOString();
-      const userEmail = String(auth.user.email || "").trim().toLowerCase();
       const { data: existingRows } = await supabase
         .from("customer_profiles")
         .select("*")
-        .or(
-          userEmail
-            ? `auth_user_id.eq.${auth.user.id},id.eq.${auth.user.id},email.eq.${userEmail}`
-            : `auth_user_id.eq.${auth.user.id},id.eq.${auth.user.id}`
-        )
+        .or(buildOwnProfileFilter())
         .limit(1);
 
-      const existing = existingRows?.[0] || null;
+      let existing = existingRows?.[0] || null;
+
+      if (cleanPhone) {
+        const { data: phoneMatch } = await supabase
+          .from("customer_profiles")
+          .select("*")
+          .eq("phone", cleanPhone)
+          .maybeSingle();
+
+        if (phoneMatch) {
+          const isOwnedByDifferentUser = Boolean(
+            phoneMatch.auth_user_id && String(phoneMatch.auth_user_id) !== String(auth.user.id)
+          );
+          const isDifferentProfileId = Boolean(existing && String(phoneMatch.id) !== String(existing.id));
+
+          if (isOwnedByDifferentUser || (isDifferentProfileId && phoneMatch.auth_user_id)) {
+            return sendError(req, res, {
+              status: 409,
+              code: "PHONE_ALREADY_IN_USE",
+              message: "This mobile number is already linked to another customer account."
+            });
+          }
+
+          if (!existing && !phoneMatch.auth_user_id) {
+            existing = phoneMatch;
+          }
+        }
+      }
       const payload = {
         auth_user_id: auth.user.id,
         last_login_at: nowIso,
