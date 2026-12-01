@@ -1,5 +1,6 @@
 import { supabase } from "./lib/supabase.js";
 import { authenticateUser, isStaffBackendRole, normalizeBackendRole } from "./lib/auth-middleware.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import crypto from "crypto";
 import {
@@ -111,6 +112,7 @@ async function processOrderInventoryDeduction(order) {
 }
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   try {
     const authState = await authenticateUser(req);
     const currentUser = authState.user;

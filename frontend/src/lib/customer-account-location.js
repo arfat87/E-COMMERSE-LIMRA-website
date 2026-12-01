@@ -10,6 +10,8 @@
  * 5. Server persistence wrappers (/api/auth sync-session & /api/customer-profile)
  */
 
+import { resolveApiUrl } from './api-base.js';
+
 export const LIMRA_COORDS = { lat: 21.8603074, lng: 87.4793798 };
 export const ACTIVE_LOCATION_STORAGE_KEY = 'limra_active_delivery_location';
 export const USER_PROFILE_CACHE_KEY = 'limra_user_profile';
@@ -529,7 +531,7 @@ export async function reverseGeocodeCoordinates(lat, lng, { apiKey = '', deliver
 
 export async function fetchPublicMapsConfig() {
   try {
-    const res = await fetch('/api/customer-profile?publicConfig=maps');
+    const res = await fetch(resolveApiUrl('/api/customer-profile?publicConfig=maps'));
     const json = await res.json();
     if (res.ok && json?.success && json.data) {
       return json.data;
@@ -546,7 +548,7 @@ export async function fetchPublicMapsConfig() {
 export async function syncCustomerSessionOnServer(accessToken, extra = {}) {
   if (!accessToken) return null;
   try {
-    const res = await fetch('/api/auth', {
+    const res = await fetch(resolveApiUrl('/api/auth'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -565,7 +567,7 @@ export async function syncCustomerSessionOnServer(accessToken, extra = {}) {
 export async function fetchCustomerProfileFromServer(accessToken) {
   if (!accessToken) return null;
   try {
-    const res = await fetch('/api/customer-profile', {
+    const res = await fetch(resolveApiUrl('/api/customer-profile'), {
       headers: { Authorization: `Bearer ${accessToken}` }
     });
     const json = await res.json();
@@ -580,7 +582,7 @@ export async function saveCustomerProfileToServer(accessToken, payload) {
   if (!accessToken) {
     throw new Error('Authentication token required.');
   }
-  const res = await fetch('/api/customer-profile', {
+  const res = await fetch(resolveApiUrl('/api/customer-profile'), {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',

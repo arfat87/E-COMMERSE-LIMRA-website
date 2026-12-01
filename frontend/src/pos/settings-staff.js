@@ -23,7 +23,8 @@ export const ROLE_WORKSPACE_PERMISSIONS = {
   cashier: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods'],
   kitchen: ['kitchen'],
   waiter: ['tables', 'orders', 'kitchen'],
-  captain: ['tables', 'orders', 'kitchen']
+  captain: ['tables', 'orders', 'kitchen'],
+  data_user: ['foods', 'stock', 'daily-sales-report']
 };
 
 /**
@@ -37,6 +38,7 @@ export function normalizeStaffRole(role) {
   if (r.includes('chef') || r.includes('kitchen') || r.includes('cook')) return 'kitchen';
   if (r.includes('waiter') || r.includes('captain') || r.includes('service')) return 'waiter';
   if (r.includes('cashier') || r.includes('billing')) return 'cashier';
+  if (r.includes('data') || r.includes('stock') || r.includes('inventory')) return 'data_user';
   if (r.includes('admin')) return 'admin';
   return 'cashier';
 }

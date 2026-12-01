@@ -212,6 +212,61 @@ export default async function handler(req, res) {
         if (!updErr) return res.status(200).json({ data: true, error: null });
       }
 
+      // Fallback for Waiter / Cashier Table Transfer
+      if (rpcName === "transfer_table_session_atomic") {
+        const src = Number(rpcParams.p_source_table);
+        const tgt = Number(rpcParams.p_target_table);
+        if (!Number.isInteger(src) || !Number.isInteger(tgt) || src < 1 || src > 50 || tgt < 1 || tgt > 50 || src === tgt) {
+          return res.status(400).json({ data: null, error: { message: "Valid different source and target tables (1-50) required." } });
+        }
+        const { data: tgtActive, error: tgtErr } = await supabase
+          .from("orders")
+          .select("id, status, payment_status, ticket_status")
+          .eq("table_number", tgt)
+          .in("status", ["pending", "confirmed", "preparing", "ready", "hold"]);
+        if (tgtErr) throw tgtErr;
+        const occupied = (tgtActive || []).some(
+          (o) => o.payment_status !== "paid" && String(o.ticket_status || "").toUpperCase() !== "CLOSED"
+        );
+        if (occupied) {
+          return res.status(400).json({ data: null, error: { message: "TARGET_TABLE_OCCUPIED: Target table already has active orders." } });
+        }
+        const { error: moveErr } = await supabase
+          .from("orders")
+          .update({ table_number: tgt, updated_at: new Date().toISOString() })
+          .eq("table_number", src)
+          .in("status", ["pending", "confirmed", "preparing", "ready", "hold"]);
+        if (moveErr) throw moveErr;
+        return res.status(200).json({ data: { success: true, source_table: src, target_table: tgt }, error: null });
+      }
+
+      // Fallback for Waiter / Cashier Table Swap
+      if (rpcName === "swap_table_sessions_atomic") {
+        const a = Number(rpcParams.p_table_a);
+        const b = Number(rpcParams.p_table_b);
+        if (!Number.isInteger(a) || !Number.isInteger(b) || a < 1 || a > 50 || b < 1 || b > 50 || a === b) {
+          return res.status(400).json({ data: null, error: { message: "Valid different tables (1-50) required." } });
+        }
+        const [resA, resB] = await Promise.all([
+          supabase.from("orders").select("id").eq("table_number", a).in("status", ["pending", "confirmed", "preparing", "ready", "hold"]),
+          supabase.from("orders").select("id").eq("table_number", b).in("status", ["pending", "confirmed", "preparing", "ready", "hold"])
+        ]);
+        if (resA.error) throw resA.error;
+        if (resB.error) throw resB.error;
+        const idsA = (resA.data || []).map((r) => r.id);
+        const idsB = (resB.data || []).map((r) => r.id);
+        const nowIso = new Date().toISOString();
+        if (idsA.length) {
+          const { error: eA } = await supabase.from("orders").update({ table_number: b, updated_at: nowIso }).in("id", idsA);
+          if (eA) throw eA;
+        }
+        if (idsB.length) {
+          const { error: eB } = await supabase.from("orders").update({ table_number: a, updated_at: nowIso }).in("id", idsB);
+          if (eB) throw eB;
+        }
+        return res.status(200).json({ data: { success: true, table_a: a, table_b: b }, error: null });
+      }
+
       return res.status(400).json({ data: null, error: { message: rpcError.message } });
     }
 

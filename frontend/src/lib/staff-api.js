@@ -4,6 +4,7 @@
  * Unwraps the standard `{ success, data, error }` envelope used by /api/rbac & /api/delivery.
  */
 import { supabase } from './supabase.js';
+import { resolveApiUrl } from './api-base.js';
 
 export const PORTAL_ROLES = ['cashier', 'waiter', 'delivery', 'kitchen', 'data_user'];
 
@@ -29,10 +30,9 @@ export async function getAccessToken() {
   }
 }
 
-/** Optional absolute API origin for packaged shells (Android/Capacitor). Empty = same origin. */
+/** Optional absolute API origin (VITE_API_BASE_URL) for packaged shells (Android/Capacitor). Empty = same origin. */
 export function apiUrl(url) {
-  const base = String((typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) || '').replace(/\/+$/, '');
-  return base && url.startsWith('/') ? `${base}${url}` : url;
+  return resolveApiUrl(url);
 }
 
 export async function staffFetch(url, { method = 'GET', body, query } = {}) {

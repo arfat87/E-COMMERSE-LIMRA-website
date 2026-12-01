@@ -22,12 +22,21 @@ body { margin:0; font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans
 .pt-table th,.pt-table td { text-align:left; padding:6px 8px; border-bottom:1px solid #eee; }
 .pt-sel { min-height:40px; border-radius:8px; border:1px solid #ccc; padding:0 8px; }
 .pt-tables { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:10px; }
-.pt-table-tile { border-radius:14px; padding:14px 8px; text-align:center; color:#fff; display:flex; flex-direction:column; gap:4px; min-height:84px; justify-content:center; }
+.pt-table-tile { border:0; font:inherit; cursor:pointer; border-radius:14px; padding:14px 8px; text-align:center; color:#fff; display:flex; flex-direction:column; gap:4px; min-height:84px; justify-content:center; align-items:center; }
+.pt-table-tile.selected { outline:3px solid var(--pt-brand); outline-offset:2px; }
 .pt-table-tile b { font-size:1.3rem; }
 .pt-table-tile small { font-size:.72rem; }
 .pt-table-tile.free { background:#9ca3af; }
 .pt-table-tile.occupied { background:var(--pt-warn); }
 .pt-table-tile.ready { background:var(--pt-ok); }
+.pt-inp { min-height:42px; width:100%; border-radius:10px; border:1px solid #d6cfc7; padding:0 12px; font-size:.95rem; background:#fff; }
+.pt-menu-list { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:8px; max-height:300px; overflow-y:auto; margin-top:10px; }
+.pt-oos-row { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:8px 10px; border:1px solid #eee; border-radius:10px; background:#fff; }
+.pt-badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:.72rem; font-weight:700; background:#fef3c7; color:#92400e; }
+.pt-badge.ok { background:#dcfce7; color:#166534; }
+.pt-badge.bad { background:#fee2e2; color:#991b1b; }
+.pt-btn.sm { min-height:40px; padding:0 12px; font-size:.82rem; }
+.pt-btn.ok { background:var(--pt-ok); }
 .pt-legend { display:flex; gap:14px; align-items:center; font-size:.8rem; margin-bottom:10px; }
 .dot { display:inline-block; width:12px; height:12px; border-radius:50%; margin-right:4px; }
 .dot.free { background:#9ca3af; } .dot.occupied { background:var(--pt-warn); } .dot.ready { background:var(--pt-ok); }

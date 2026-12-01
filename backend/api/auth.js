@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { supabase, SUPABASE_SERVICE_KEY } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { authenticateUser } from "./lib/auth-middleware.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 
 /**
  * Paginated lookup for Supabase Auth user by email (listUsers defaults to 50/page).
@@ -212,6 +213,7 @@ async function sendEmailOtp(email, otp) {
 }
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   if (req.method !== "POST") {
     return res.status(405).json({ success: false, message: "Method Not Allowed. Use POST." });
   }

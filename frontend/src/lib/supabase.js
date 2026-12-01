@@ -1,4 +1,5 @@
 import { createClient } from "@supabase/supabase-js";
+import { resolveApiUrl } from "./api-base.js";
 import { offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError } from "./offline-sync.js";
 import {
   getOrFetchRef,
@@ -307,7 +308,7 @@ export async function saveOrder({
     const headers = { "Content-Type": "application/json" };
     if (cleanKey) headers["x-idempotency-key"] = cleanKey;
 
-    const res = await fetch("/api/orders", {
+    const res = await fetch(resolveApiUrl("/api/orders"), {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -422,7 +423,7 @@ export async function saveTableRound({
 
   // Fallback to /api/db rpc
   try {
-    const res = await fetch("/api/db", {
+    const res = await fetch(resolveApiUrl("/api/db"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -450,7 +451,7 @@ export async function saveTableRound({
     const headers = { "Content-Type": "application/json" };
     if (cleanKey) headers["x-idempotency-key"] = cleanKey;
 
-    const res2 = await fetch("/api/orders", {
+    const res2 = await fetch(resolveApiUrl("/api/orders"), {
       method: "POST",
       headers,
       body: JSON.stringify({
@@ -507,7 +508,7 @@ export async function requestTableService({
 
   // Fallback to /api/db rpc
   try {
-    const res = await fetch("/api/db", {
+    const res = await fetch(resolveApiUrl("/api/db"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
@@ -561,7 +562,7 @@ export async function saveBooking(booking) {
     if (!result.error && result.data) return result.data;
   } catch (e) {}
 
-  const res = await fetch("/api/db", {
+  const res = await fetch(resolveApiUrl("/api/db"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "rpc", rpc: "place_booking", params: payload })
@@ -593,7 +594,7 @@ export async function getCustomerBookings(phone) {
     if (!result.error && result.data) return normalizeRpcList(result.data);
   } catch (e) {}
 
-  const res = await fetch("/api/db", {
+  const res = await fetch(resolveApiUrl("/api/db"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "rpc", rpc: "get_customer_bookings", params: { p_phone: String(phone).trim() } })
@@ -610,7 +611,7 @@ export async function getCustomerOrders(phone) {
     if (!result.error && result.data) return normalizeRpcList(result.data);
   } catch (e) {}
 
-  const res = await fetch("/api/db", {
+  const res = await fetch(resolveApiUrl("/api/db"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ action: "rpc", rpc: "get_customer_orders", params: { p_phone: String(phone).trim() } })
@@ -718,7 +719,7 @@ export async function uploadDishPhotoToStorage(fileOrBlob, filename = 'dish.webp
           headers.Authorization = `Bearer ${sessionData.session.access_token}`;
         }
       } catch (e) {}
-      const res = await fetch('/api/upload-image', {
+      const res = await fetch(resolveApiUrl('/api/upload-image'), {
         method: 'POST',
         headers,
         body: JSON.stringify({ image: base64Payload, filename: safeName })
@@ -749,7 +750,7 @@ export async function getMenuOverrides(force = false) {
     if (!error && data) {
       rawItems = data;
     } else {
-      const res = await fetch("/api/menu");
+      const res = await fetch(resolveApiUrl("/api/menu"));
       const json = await res.json();
       rawItems = json.data || [];
     }

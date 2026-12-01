@@ -6,6 +6,7 @@ import { compressDishImage, formatFileSize, COMPRESSION_LIMITS } from './lib/ima
 import { PaymentService } from './lib/payments.js';
 import { menuItems, categoryImages, categoryLabels, categoryEmojis, categoryTabOrder } from './data/menu.js';
 import { getAdminLoginUrl } from './lib/admin-routes.js';
+import { fetchMyAccess } from './lib/staff-api.js';
 import { sendEmailNotification, generateOrderConfirmedHtml, generateOrderCancelledHtml } from './lib/email-service.js';
 import QRCode from 'qrcode';
 import { LIMRA_LOGO_BASE64 } from './lib/logo-data.js';
@@ -1184,7 +1185,8 @@ const ROLE_WORKSPACE_PERMISSIONS = {
   cashier: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'customers'],
   kitchen: ['kitchen'],
   waiter: ['tables', 'kitchen'],
-  captain: ['tables', 'kitchen']
+  captain: ['tables', 'kitchen'],
+  data_user: ['foods', 'stock', 'daily-sales-report']
 };
 
 export function canStaffPerformOnlineAction(action, userRole = null) {
@@ -1213,12 +1215,27 @@ function normalizeStaffRole(role) {
   if (r.includes('waiter') || r.includes('captain') || r.includes('service')) return 'waiter';
   if (r.includes('rider') || r.includes('delivery')) return 'rider';
   if (r.includes('cashier') || r.includes('billing')) return 'cashier';
+  if (r.includes('data') || r.includes('stock') || r.includes('inventory')) return 'data_user';
   if (r.includes('admin')) return 'admin';
   return 'anonymous';
 }
 
+let liveStaffSectionToggles = null;
+
 function hasStaffPermission(workspaceOrAction, userRole = null) {
   const role = normalizeStaffRole(userRole || currentAdminUser?.role || 'owner');
+  if (userRole === null && liveStaffSectionToggles && typeof liveStaffSectionToggles === 'object') {
+    if (role === 'cashier') {
+      if (workspaceOrAction === 'daily-sales-report') return Boolean(liveStaffSectionToggles['cashier.full_sales']);
+      if (workspaceOrAction === 'stock') return Boolean(liveStaffSectionToggles['cashier.stock_view']);
+      if (workspaceOrAction === 'online-orders' && liveStaffSectionToggles['cashier.online_orders'] === false) return false;
+      if (workspaceOrAction === 'tables' && liveStaffSectionToggles['cashier.tables'] === false) return false;
+    } else if (role === 'data_user') {
+      if (workspaceOrAction === 'stock') return liveStaffSectionToggles['data_user.inventory'] !== false;
+      if (workspaceOrAction === 'foods') return liveStaffSectionToggles['data_user.menu_edit'] !== false;
+      if (workspaceOrAction === 'daily-sales-report') return Boolean(liveStaffSectionToggles['data_user.finance']);
+    }
+  }
   const allowed = ROLE_WORKSPACE_PERMISSIONS[role] || ROLE_WORKSPACE_PERMISSIONS.cashier;
   return allowed.includes(workspaceOrAction);
 }
@@ -1230,7 +1247,7 @@ function applyStaffRoleUIRestrictions() {
   // 1. Hide/show workspace buttons in sidebar
   document.querySelectorAll('#sidebar .adm-nav .adm-nav-item[data-panel]').forEach(btn => {
     const panel = btn.dataset.panel;
-    const isAllowed = allowedWorkspaces.includes(panel);
+    const isAllowed = hasStaffPermission(panel);
     btn.classList.toggle('adm-role-restricted', !isAllowed);
     btn.style.display = isAllowed ? '' : 'none';
   });
@@ -16013,7 +16030,13 @@ function initDashboardUI() {
       }
     });
 
-    if (mod === 'reports') {
+    if (mod === 'pos') {
+      switchPanel('order-detail', false);
+    } else if (mod === 'orders') {
+      switchPanel(sub === 'all' ? 'orders' : 'online-orders', false);
+    } else if (mod === 'tables') {
+      switchPanel('tables', false);
+    } else if (mod === 'reports') {
       if (sub === 'shifts') {
         switchPanel('enterprise-shifts', false);
         await enterpriseShiftsReports.renderEnterpriseShiftsPanel();
@@ -16079,6 +16102,12 @@ function initDashboardUI() {
     await enterpriseShiftsReports.loadActiveShiftForStore();
     await enterpriseRbac.hydrateTimeclockState?.();
     posDomainSettingsStaff.loadRolesFromDB?.();
+    fetchMyAccess().then(res => {
+      if (res?.sectionToggles) {
+        liveStaffSectionToggles = res.sectionToggles;
+        applyStaffRoleUIRestrictions();
+      }
+    }).catch(() => {});
     await enterpriseCatalog.loadEnterpriseCatalog?.();
     renderPosPaymentTypes?.();
     renderPosSavedDiscountsDropdown?.();

@@ -6,12 +6,13 @@ import {
   hasSectionAccess,
   normalizeBackendRole
 } from "./lib/auth-middleware.js";
-import { sendSuccess, sendError } from "./lib/api-response.js";
+import { sendSuccess, sendError, applyCorsAndHandleOptions } from "./lib/api-response.js";
 
 const ALLOWED_MILESTONES = new Set(["picked_up", "out_for_delivery", "delivered"]);
 const FORBIDDEN_ACCEPT_REJECT = new Set(["accept", "accepted", "reject", "rejected"]);
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   const rateCheck = checkRateLimit(req, { windowMs: 60000, maxRequests: 120, keyPrefix: "delivery-api" });
   if (!rateCheck.allowed) {
     return sendError(req, res, {

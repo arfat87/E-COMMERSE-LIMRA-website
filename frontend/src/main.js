@@ -5,6 +5,7 @@ import { menuItems, categoryImages, categoryLabels, categoryEmojis, categoryTabO
 import { sendEmailNotification, generateOrderPlacedHtml } from './lib/email-service.js';
 import { NotificationService } from './lib/notifications.js';
 import { initLanguageSystem, applyTranslations, t, getLanguage, setLanguage } from './lib/i18n.js';
+import { resolveApiUrl } from './lib/api-base.js';
 import { initSalesReportHub } from './sales-report/sales-report.js';
 import {
   LIMRA_COORDS,
@@ -4001,7 +4002,7 @@ document.addEventListener('DOMContentLoaded', () => {
         // 1. Create order on Razorpay backend (with safe JSON & simulator fallback)
         let rzpOrder = null;
         try {
-          const orderRes = await fetch('/api/create-order', {
+          const orderRes = await fetch(resolveApiUrl('/api/create-order'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
@@ -4053,7 +4054,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 const simPayId = 'pay_sim_' + Date.now();
                 let isVerified = false;
                 try {
-                  const verifyRes = await fetch('/api/verify-payment', {
+                  const verifyRes = await fetch(resolveApiUrl('/api/verify-payment'), {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -4147,7 +4148,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </svg> Verifying payment...
               `;
 
-              const verifyRes = await fetch('/api/verify-payment', {
+              const verifyRes = await fetch(resolveApiUrl('/api/verify-payment'), {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -5079,7 +5080,7 @@ async function initAuthPanel() {
     submitBtn.textContent = channel === 'whatsapp' ? 'Sending WhatsApp OTP...' : 'Sending SMS OTP...';
 
     try {
-      const res = await fetch('/api/auth', {
+      const res = await fetch(resolveApiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5134,7 +5135,7 @@ async function initAuthPanel() {
     }
 
     try {
-      const res = await fetch('/api/auth', {
+      const res = await fetch(resolveApiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -5201,7 +5202,7 @@ async function initAuthPanel() {
         ? { action: 'resend-email-otp', email: currentAuthEmail }
         : { action: 'resend-otp', phone: currentAuthPhone, channel: currentAuthChannel };
 
-      const res = await fetch('/api/auth', {
+      const res = await fetch(resolveApiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)
@@ -5282,7 +5283,7 @@ async function initAuthPanel() {
         ? { action: 'verify-email-otp', email: currentAuthEmail, otp: otpVal }
         : { action: 'verify-otp', phone: currentAuthPhone, otp: otpVal, channel: currentAuthChannel };
 
-      const res = await fetch('/api/auth', {
+      const res = await fetch(resolveApiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(bodyPayload)
@@ -5346,7 +5347,7 @@ async function initAuthPanel() {
             channel: currentAuthChannel
           };
 
-      const res = await fetch('/api/auth', {
+      const res = await fetch(resolveApiUrl('/api/auth'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

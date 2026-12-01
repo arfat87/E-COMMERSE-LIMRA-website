@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { supabase } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { authenticateUser, hasRequiredRole } from "./lib/auth-middleware.js";
-import { sendSuccess, sendError } from "./lib/api-response.js";
+import { sendSuccess, sendError, applyCorsAndHandleOptions } from "./lib/api-response.js";
 
 const VALID_ADDRESS_TAGS = new Set(["Home", "Work", "Other"]);
 
@@ -42,6 +42,7 @@ export function sanitizePrivacyPrefs(prefs) {
 }
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   const rateCheck = checkRateLimit(req, { windowMs: 60000, maxRequests: 100, keyPrefix: "customer-profile-api" });
   if (!rateCheck.allowed) {
     return sendError(req, res, {

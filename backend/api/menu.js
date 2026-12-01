@@ -1,7 +1,10 @@
 import { supabase } from "./lib/supabase.js";
 import { authenticateUser, hasRequiredRole, hasSectionAccess } from "./lib/auth-middleware.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
+import { menuItems } from "../../frontend/src/data/menu.js";
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   try {
     // 1. GET: Public Menu Retrieval (Accessible to all guests and customers)
     if (req.method === "GET") {
@@ -124,6 +127,35 @@ export default async function handler(req, res) {
         .update(updatePayload)
         .eq("id", Number(id))
         .select();
+
+      if (!error && (!data || data.length === 0) && available !== undefined) {
+        const baseItem = menuItems.find((m) => Number(m.id) === Number(id));
+        const resolvedPrice = updatePayload.price !== undefined
+          ? updatePayload.price
+          : (baseItem ? Number(baseItem.price) : undefined);
+
+        if (resolvedPrice !== undefined && Number.isFinite(resolvedPrice)) {
+          const upsertPayload = {
+            id: Number(id),
+            price: resolvedPrice,
+            available: available === true,
+            ...(updatePayload.mrp !== undefined ? { mrp: updatePayload.mrp } : {}),
+            ...(updatePayload.featured !== undefined ? { featured: updatePayload.featured } : {}),
+            ...(updatePayload.description !== undefined ? { description: updatePayload.description } : {}),
+            updated_at: updatePayload.updated_at
+          };
+          const { data: upData, error: upErr } = await supabase
+            .from("menu_overrides")
+            .upsert(upsertPayload)
+            .select();
+          if (upErr) throw upErr;
+          return res.status(200).json({
+            success: true,
+            message: "Menu item updated successfully",
+            data: (upData && upData[0]) || upsertPayload
+          });
+        }
+      }
 
       if (error || !data || data.length === 0) {
         return res.status(404).json({ success: false, error: "Menu item override not found." });

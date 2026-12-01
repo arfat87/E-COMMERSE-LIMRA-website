@@ -95,7 +95,8 @@ const TEST_STEPS = [
   { name: "51. Phase 2 Offline Billing Reload Persistence & Service Worker Bundle Precaching", cmd: "node --test backend/tests/phase2-offline-reload-and-sw.test.mjs" },
   { name: "52. Phase 3 Website Phone/Email Login Fix, Editable Account & Blinkit Google Maps Gate", cmd: "node --test backend/tests/phase3-website-login-account-maps.test.mjs" },
   { name: "53. Phase 4 Master Admin Controls & Dedicated Role Portals (Cashier/Waiter/Delivery/Kitchen/Stock)", cmd: "node --test backend/tests/phase4-master-access-role-portals.test.mjs" },
-  { name: "54. Phase 5 Multi-Platform Packaging (PWA / Electron / Android) & Printer Sync", cmd: "node --test backend/tests/phase5-multiplatform-packaging.test.mjs" }
+  { name: "54. Phase 5 Multi-Platform Packaging (PWA / Electron / Android) & Printer Sync", cmd: "node --test backend/tests/phase5-multiplatform-packaging.test.mjs" },
+  { name: "55. Phase 6 Full E2E QA, Waiter/Kitchen Actions, Packaged API Base & Regression Suite", cmd: "node --test backend/tests/phase6-e2e-qa-regression.test.mjs" }
 ];
 
 let allPassed = true;

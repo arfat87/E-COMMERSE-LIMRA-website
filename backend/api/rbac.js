@@ -9,7 +9,7 @@ import {
   DEFAULT_ROLE_SECTION_TOGGLES,
   resolveEffectiveSectionToggles
 } from "./lib/auth-middleware.js";
-import { sendSuccess, sendError } from "./lib/api-response.js";
+import { sendSuccess, sendError, applyCorsAndHandleOptions } from "./lib/api-response.js";
 
 const STAFF_ASSIGNABLE_ROLES = new Set([
   "owner",
@@ -42,6 +42,7 @@ function sanitizeToggleMap(raw) {
 }
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   const rateCheck = checkRateLimit(req, { windowMs: 60000, maxRequests: 90, keyPrefix: "rbac-api" });
   if (!rateCheck.allowed) {
     return sendError(req, res, {

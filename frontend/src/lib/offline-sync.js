@@ -12,6 +12,8 @@
  * - Real-time #sync-indicator status management (Online, Offline, Pending, Syncing, Failed)
  */
 
+import { resolveApiUrl } from './api-base.js';
+
 export const CACHE_SCHEMA_VERSION = 'v2.2';
 
 export const QUEUE_KEYS = {
@@ -1134,7 +1136,7 @@ class OfflineSyncEngine {
       this.saveQueue(QUEUE_KEYS.CUSTOMER_ORDERS, queue);
 
       try {
-        const res = await fetch('/api/orders', {
+        const res = await fetch(resolveApiUrl('/api/orders'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1208,7 +1210,7 @@ class OfflineSyncEngine {
       this.saveQueue(QUEUE_KEYS.TABLE_ROUNDS, queue);
 
       try {
-        const res = await fetch('/api/db', {
+        const res = await fetch(resolveApiUrl('/api/db'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -1381,7 +1383,7 @@ class OfflineSyncEngine {
               }
             }
           } else {
-            const res = await fetch('/api/orders', {
+            const res = await fetch(resolveApiUrl('/api/orders'), {
               method: 'POST',
               headers: {
                 'Content-Type': 'application/json',
@@ -1455,7 +1457,7 @@ class OfflineSyncEngine {
               resOk = true;
             }
           } else {
-            const res = await fetch('/api/orders', {
+            const res = await fetch(resolveApiUrl('/api/orders'), {
               method: 'PATCH',
               headers: {
                 'Content-Type': 'application/json',
@@ -1542,7 +1544,7 @@ class OfflineSyncEngine {
               resOk = true;
             }
           } else {
-            const res = await fetch('/api/orders', {
+            const res = await fetch(resolveApiUrl('/api/orders'), {
               method: 'PATCH',
               headers: {
                 'Content-Type': 'application/json',
@@ -1621,7 +1623,7 @@ class OfflineSyncEngine {
               }
             }
           } else {
-            const res = await fetch('/api/orders', {
+            const res = await fetch(resolveApiUrl('/api/orders'), {
               method: 'PATCH',
               headers: {
                 'Content-Type': 'application/json',
@@ -1666,7 +1668,7 @@ class OfflineSyncEngine {
             });
           }
         } else if (job.type === 'ORDER_STATUS') {
-          const res = await fetch('/api/orders', {
+          const res = await fetch(resolveApiUrl('/api/orders'), {
             method: 'PATCH',
             headers: {
               'Content-Type': 'application/json',
@@ -1770,7 +1772,7 @@ class OfflineSyncEngine {
             resOk = true;
           }
         } else {
-          const res = await fetch('/api/db', {
+          const res = await fetch(resolveApiUrl('/api/db'), {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
