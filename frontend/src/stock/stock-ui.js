@@ -33,6 +33,31 @@ let movementOnlyFilter = false;
 let showArchivedItems = false;
 let weeklyMovementFilter = 'all'; // 'all' | 'in' | 'out'
 let moreMenuOpen = false;
+const STK_PAGE_SIZE = 25;
+let weeklyPage = 1;
+let dailyPage = 1;
+let itemsPage = 1;
+
+function paginateRows(rows, page, pageSize = STK_PAGE_SIZE) {
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const safePage = Math.min(Math.max(1, page || 1), totalPages);
+  const start = (safePage - 1) * pageSize;
+  return { slice: rows.slice(start, start + pageSize), page: safePage, totalPages, total, start };
+}
+
+function renderStkPagination(target, page, totalPages, total, label = 'items') {
+  if (totalPages <= 1) return '';
+  return `
+    <div style="display:flex;align-items:center;justify-content:space-between;padding:0.65rem 1rem;border-top:1px solid #e2e8f0;background:#f8fafc;font-size:0.78rem;color:#475569;flex-wrap:wrap;gap:0.5rem;">
+      <span>Page <strong>${page}</strong> of <strong>${totalPages}</strong> (${total} ${escapeHtml(label)})</span>
+      <div style="display:flex;gap:0.4rem;">
+        <button type="button" class="stk-btn-icon" data-stk-page-target="${escapeHtml(target)}" data-stk-page="${page - 1}" ${page <= 1 ? 'disabled style="opacity:0.45;cursor:not-allowed;"' : ''}>◀ Prev</button>
+        <button type="button" class="stk-btn-icon" data-stk-page-target="${escapeHtml(target)}" data-stk-page="${page + 1}" ${page >= totalPages ? 'disabled style="opacity:0.45;cursor:not-allowed;"' : ''}>Next ▶</button>
+      </div>
+    </div>
+  `;
+}
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -380,6 +405,9 @@ function renderWeeklyTab(period, data) {
     return true;
   });
 
+  const pagedWeekly = paginateRows(filtered, weeklyPage);
+  weeklyPage = pagedWeekly.page;
+
   // Collect all movements in this week chronologically
   const allWeeklyMovements = [
     ...period.ins.map(e => ({
@@ -423,6 +451,8 @@ function renderWeeklyTab(period, data) {
     }
     return true;
   });
+
+  const pagedMovements = paginateRows(filteredMovements, weeklyPage);
 
   return `
     <!-- Category Filter Chips -->
@@ -487,7 +517,7 @@ function renderWeeklyTab(period, data) {
           <tbody>
             ${filtered.length === 0
               ? `<tr><td colspan="14" style="text-align:center;padding:2.8rem;color:#94a3b8;font-weight:700;">No items found matching the selected filters.</td></tr>`
-              : filtered.map(r => `
+              : pagedWeekly.slice.map(r => `
                 <tr class="stk-row">
                   <!-- Item Details -->
                   <td>
@@ -561,6 +591,7 @@ function renderWeeklyTab(period, data) {
           </tfoot>
         </table>
       </div>
+      ${renderStkPagination('weekly', pagedWeekly.page, pagedWeekly.totalPages, pagedWeekly.total, 'items')}
     </div>
 
     <!-- 7. Weekly Movement Ledger ("Kab Kitna IN / OUT Hua") -->
@@ -602,7 +633,7 @@ function renderWeeklyTab(period, data) {
             <tbody>
               ${filteredMovements.length === 0
                 ? `<tr><td colspan="9" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:700;">No movements recorded for ${escapeHtml(currentWeek.rangeLabel)}. Click "+ Stock IN" or "− Stock OUT" above to add.</td></tr>`
-                : filteredMovements.map(m => `
+                : pagedMovements.slice.map(m => `
                   <tr>
                     <td>${formatMovementDateTime(m.date, m.createdAt)}</td>
                     <td style="text-align:center;">
@@ -649,6 +680,7 @@ function renderWeeklyTab(period, data) {
             </tfoot>
           </table>
         </div>
+        ${renderStkPagination('weekly', pagedMovements.page, pagedMovements.totalPages, pagedMovements.total, 'movements')}
       </div>
     </div>
   `;
@@ -663,6 +695,9 @@ function renderDailyTab(period, data) {
   const dayOuts = dayPeriod.outs.filter(e => dayKey(e.entryDate) === selectedDailyDate && matchesQ(e));
   const totalIn = dayIns.reduce((s, e) => s + e.amount, 0);
   const totalOut = dayOuts.reduce((s, e) => s + e.amount, 0);
+  const pagedIn = paginateRows(dayIns, dailyPage);
+  const pagedOut = paginateRows(dayOuts, dailyPage);
+  dailyPage = Math.min(Math.max(1, dailyPage), Math.max(pagedIn.totalPages, pagedOut.totalPages));
 
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.75rem;margin-bottom:1rem;">
@@ -701,7 +736,7 @@ function renderDailyTab(period, data) {
             <tbody>
               ${dayIns.length === 0
                 ? `<tr><td colspan="5" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:600;">No purchase entries on ${escapeHtml(selectedDailyDate)}.</td></tr>`
-                : dayIns.map(e => `
+                : pagedIn.slice.map(e => `
                   <tr>
                     <td>
                       <div style="font-weight:800;color:#0f172a;">${escapeHtml(e.name || e.description)}</div>
@@ -742,7 +777,7 @@ function renderDailyTab(period, data) {
             <tbody>
               ${dayOuts.length === 0
                 ? `<tr><td colspan="5" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:600;">No usage entries on ${escapeHtml(selectedDailyDate)}.</td></tr>`
-                : dayOuts.map(e => `
+                : pagedOut.slice.map(e => `
                   <tr>
                     <td>
                       <div style="font-weight:800;color:#0f172a;">${escapeHtml(e.name || e.description)}</div>
@@ -763,6 +798,7 @@ function renderDailyTab(period, data) {
         </div>
       </div>
     </div>
+    ${renderStkPagination('daily', dailyPage, Math.max(pagedIn.totalPages, pagedOut.totalPages), dayIns.length + dayOuts.length, 'entries')}
   `;
 }
 
@@ -781,6 +817,8 @@ function renderItemsTab(data) {
 
   const totalCatalogValue = items.reduce((s, i) => s + (safeNum(i.storedQty, 0) * safeNum(i.cost, 0)), 0);
   const lowOrOutCount = items.filter(i => i.storedQty <= 0 || (i.min > 0 && i.storedQty <= i.min)).length;
+  const pagedItems = paginateRows(items, itemsPage);
+  itemsPage = pagedItems.page;
 
   return `
     <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.65rem;margin-bottom:0.75rem;">
@@ -827,7 +865,7 @@ function renderItemsTab(data) {
           <tbody>
             ${items.length === 0
               ? `<tr><td colspan="10" style="text-align:center;padding:2.5rem;color:#94a3b8;font-weight:700;">No catalog items match your filters.</td></tr>`
-              : items.map(i => {
+              : pagedItems.slice.map(i => {
                 const val = safeNum(i.storedQty, 0) * safeNum(i.cost, 0);
                 const isLow = i.min > 0 && i.storedQty <= i.min;
                 const isOut = i.storedQty <= 0;
@@ -860,6 +898,7 @@ function renderItemsTab(data) {
           </tbody>
         </table>
       </div>
+      ${renderStkPagination('items', pagedItems.page, pagedItems.totalPages, pagedItems.total, 'items')}
     </div>
   `;
 }
@@ -1026,6 +1065,20 @@ function bindTabEvents(scopeEl) {
   scope.querySelectorAll('[data-cat]').forEach(btn => {
     btn.addEventListener('click', () => {
       categoryFilter = btn.dataset.cat;
+      weeklyPage = 1;
+      itemsPage = 1;
+      renderActiveTabOnly();
+    });
+  });
+
+  // Pagination controls
+  scope.querySelectorAll('[data-stk-page-target]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.stkPageTarget;
+      const nextP = Math.max(1, Number(btn.dataset.stkPage) || 1);
+      if (target === 'weekly') weeklyPage = nextP;
+      else if (target === 'daily') dailyPage = nextP;
+      else if (target === 'items') itemsPage = nextP;
       renderActiveTabOnly();
     });
   });
@@ -1033,12 +1086,14 @@ function bindTabEvents(scopeEl) {
   // Movement filter checkbox
   scope.querySelector('#stk-chk-movement')?.addEventListener('change', (e) => {
     movementOnlyFilter = e.target.checked;
+    weeklyPage = 1;
     renderActiveTabOnly();
   });
 
   // Archived items checkbox
   scope.querySelector('#stk-chk-archived')?.addEventListener('change', (e) => {
     showArchivedItems = e.target.checked;
+    itemsPage = 1;
     renderActiveTabOnly();
   });
 
@@ -1047,11 +1102,13 @@ function bindTabEvents(scopeEl) {
   dp?.addEventListener('change', (e) => {
     if (e.target.value) {
       selectedDailyDate = e.target.value;
+      dailyPage = 1;
       renderActiveTabOnly();
     }
   });
   scope.querySelector('#stk-btn-daily-today')?.addEventListener('click', () => {
     selectedDailyDate = todayKey();
+    dailyPage = 1;
     renderActiveTabOnly();
   });
   scope.querySelector('#stk-btn-daily-in')?.addEventListener('click', () => openEntryModal('IN', null, selectedDailyDate));
@@ -1193,6 +1250,9 @@ function bindEvents() {
   const searchInput = panel.querySelector('#stk-search-input');
   searchInput?.addEventListener('input', (e) => {
     itemSearchQuery = e.target.value;
+    weeklyPage = 1;
+    dailyPage = 1;
+    itemsPage = 1;
     renderActiveTabOnly();
   });
 

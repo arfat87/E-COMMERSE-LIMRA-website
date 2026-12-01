@@ -216,7 +216,10 @@ export function calculateOrderBilling({
   let nonTaxableSubtotal = 0;
 
   const normalizedItems = (items || []).map(item => {
-    const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
+    const rawQty = parseFloat(item.quantity ?? item.qty);
+    const qty = (Number.isFinite(rawQty) && rawQty > 0)
+      ? Math.max(0.001, Math.round(rawQty * 1000) / 1000)
+      : 1;
     const price = Math.max(0, safeNum(item.price ?? item.unit_price, 0));
     const lineTotal = round2(qty * price);
     
@@ -314,7 +317,7 @@ export function calculateOrderBilling({
 
   return {
     items: normalizedItems,
-    itemCount: normalizedItems.reduce((acc, i) => acc + i.quantity, 0),
+    itemCount: Math.round(normalizedItems.reduce((acc, i) => acc + i.quantity, 0) * 1000) / 1000,
     subtotal,
     taxableSubtotal,
     nonTaxableSubtotal,
@@ -517,14 +520,31 @@ export function calculateEnterpriseOrderBilling(params = {}) {
   let includedTaxTotal = 0;
 
   const taxableBase = Math.max(0, base.taxableValue);
+  const discountRatio = base.subtotal > 0 ? Math.min(1, Math.max(0, taxableBase / base.subtotal)) : 1;
+
   for (const tax of activeTaxes) {
     const rate = safeNum(tax.rate, 0);
     const type = tax.tax_type === 'included' ? 'included' : 'added';
+
+    // Support item-level tax_ids overrides while preserving non-taxable items & store-wide taxes
+    let taxEligibleRaw = 0;
+    for (const item of items) {
+      if (!item || item.gst_applicable === false || (typeof item.notes === 'string' && item.notes.includes('[NO_GST]'))) continue;
+      const itemPrice = Math.max(0, safeNum(item.unit_price ?? item.price, 0));
+      const rawQty = parseFloat(item.quantity ?? item.qty);
+      const itemQty = Number.isFinite(rawQty) && rawQty > 0 ? Math.max(0.001, Math.round(rawQty * 1000) / 1000) : 1;
+      const lineTotal = safeNum(item.line_total, itemPrice * itemQty);
+      const itemTaxIds = Array.isArray(item.tax_ids) ? item.tax_ids.filter(Boolean) : [];
+      if (itemTaxIds.length > 0 && tax.id && !itemTaxIds.includes(tax.id)) continue;
+      taxEligibleRaw += lineTotal;
+    }
+    const taxBase = round2(taxEligibleRaw * discountRatio);
+
     let amt = 0;
-    if (taxableBase > 0 && rate > 0) {
+    if (taxBase > 0 && rate > 0) {
       amt = type === 'included'
-        ? round2(taxableBase - (taxableBase / (1 + rate / 100)))
-        : round2(taxableBase * (rate / 100));
+        ? round2(taxBase - (taxBase / (1 + rate / 100)))
+        : round2(taxBase * (rate / 100));
     }
     if (type === 'included') includedTaxTotal = round2(includedTaxTotal + amt);
     else addedTaxTotal = round2(addedTaxTotal + amt);

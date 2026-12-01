@@ -16,13 +16,22 @@
  *   9. #/reports/taxes
  */
 
-import { insforge } from '../lib/insforge.js';
+import { insforge, isMissingColumnError } from '../lib/insforge.js';
 import { posState } from './state.js';
-import { escapeHtml, fmtMoney, consolidateOrderItems } from './pos-utils.js';
+import { escapeHtml, fmtMoney, consolidateOrderItems, parseItemNameAndNotes } from './pos-utils.js';
 import { showAdminToast } from './audio-alerts.js';
 import { createPagination } from './pagination.js';
-import { openCashDrawerNoSale, generateEnterpriseReceiptHtml } from './thermal-printer.js';
+import { openCashDrawerNoSale, generateEnterpriseReceiptHtml, getPrinterSettings } from './thermal-printer.js';
 import { canPermission, openPinLockModal } from './rbac-pin-timecards.js';
+import { sendEmailNotification } from '../lib/email-service.js';
+import { getEnterpriseCatalogState, findEnterpriseItemMatch } from './enterprise-catalog.js';
+import { stockStore } from '../stock/stock-data.js';
+
+const isUuid = (v) => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(v || ''));
+const normalizeStoreId = (sid) => {
+  const s = sid || posState.getActiveStoreId();
+  return (s && s !== 'all' && isUuid(s)) ? s : null;
+};
 
 const repPager = createPagination({ pageSize: 25 });
 
@@ -58,7 +67,7 @@ function downloadCsv(filename, headers, rows) {
 
 // ── SHIFT MANAGEMENT ──────────────────────────────────────────────────
 export async function loadActiveShiftForStore(storeId = null) {
-  const sid = storeId || posState.getActiveStoreId();
+  const sid = normalizeStoreId(storeId);
   try {
     let q = insforge.from('cash_shifts').select('*').eq('status', 'open').order('opened_at', { ascending: false }).limit(1);
     if (sid) q = q.eq('store_id', sid);
@@ -92,7 +101,7 @@ export async function renderEnterpriseShiftsPanel() {
   const host = document.getElementById('panel-enterprise-shifts') || document.getElementById('panel-enterprise-reports');
   if (!host) return;
 
-  const storeId = posState.getActiveStoreId();
+  const storeId = normalizeStoreId();
   const activeShift = await loadActiveShiftForStore(storeId);
   let pastShifts = [];
   let movements = [];
@@ -109,6 +118,14 @@ export async function renderEnterpriseShiftsPanel() {
     }
   } catch (e) {}
 
+  const getShiftStaffName = (sh) => {
+    if (!sh) return 'Staff';
+    if (sh.opened_by_name) return sh.opened_by_name;
+    const m = String(sh.notes || '').match(/\[OPENED_BY:\s*([^\]]+)\]/i);
+    if (m) return m[1].trim();
+    return 'Staff';
+  };
+
   let cashSalesTotal = 0;
   let cardUpiTotal = 0;
   let refundsCash = 0;
@@ -116,7 +133,11 @@ export async function renderEnterpriseShiftsPanel() {
     try {
       let oq = insforge.from('orders').select('id,total_amount,payment_method,payment_status,payment_breakdown,created_at').gte('created_at', activeShift.opened_at);
       if (storeId) oq = oq.eq('store_id', storeId);
-      const { data: ordRows } = await oq;
+      let { data: ordRows, error: ordErr } = await oq;
+      if (ordErr && isMissingColumnError(ordErr)) {
+        const fbRes = await insforge.from('orders').select('id,total_amount,payment_method,payment_status,created_at').gte('created_at', activeShift.opened_at);
+        ordRows = fbRes.data;
+      }
       for (const o of ordRows || []) {
         if (o.payment_status === 'refunded') {
           refundsCash += Number(o.total_amount || 0);
@@ -157,7 +178,7 @@ export async function renderEnterpriseShiftsPanel() {
     ${activeShift ? `
       <div class="ent-card">
         <div class="ent-card-header">
-          <h3 class="ent-card-title">Current Open Shift (${escapeHtml(activeShift.opened_by_name || 'Staff')})</h3>
+          <h3 class="ent-card-title">Current Open Shift (${escapeHtml(getShiftStaffName(activeShift))})</h3>
           <span class="adm-badge adm-badge-success">Opened ${new Date(activeShift.opened_at).toLocaleString()}</span>
         </div>
         <div class="ent-card-body">
@@ -171,14 +192,14 @@ export async function renderEnterpriseShiftsPanel() {
           ${movements.length > 0 ? `
             <h4 style="margin:8px 0;font-size:0.88rem;">Cash Drawer Movements</h4>
             <table class="adm-table" style="width:100%;">
-              <thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Comment</th></tr></thead>
+              <thead><tr><th>Time</th><th>Type</th><th>Amount</th><th>Reason</th></tr></thead>
               <tbody>
                 ${movements.map(m => `
                   <tr>
                     <td>${new Date(m.created_at).toLocaleTimeString()}</td>
                     <td><span class="adm-badge ${m.type === 'pay_in' ? 'adm-badge-success' : 'adm-badge-danger'}">${m.type.toUpperCase()}</span></td>
                     <td style="font-weight:700;">${fmtMoney(m.amount)}</td>
-                    <td>${escapeHtml(m.comment || '—')}</td>
+                    <td>${escapeHtml(m.reason || m.comment || '—')}</td>
                   </tr>
                 `).join('')}
               </tbody>
@@ -196,7 +217,7 @@ export async function renderEnterpriseShiftsPanel() {
           <tbody>
             ${pastShifts.length === 0 ? `<tr><td colspan="8" style="text-align:center;padding:20px;color:var(--adm-muted);">No shift records yet.</td></tr>` : pastShifts.map(sh => `
               <tr>
-                <td style="font-weight:700;">${escapeHtml(sh.opened_by_name || 'Staff')}</td>
+                <td style="font-weight:700;">${escapeHtml(getShiftStaffName(sh))}</td>
                 <td style="font-size:0.8rem;">${new Date(sh.opened_at).toLocaleString()}</td>
                 <td style="font-size:0.8rem;">${sh.closed_at ? new Date(sh.closed_at).toLocaleString() : '—'}</td>
                 <td>${fmtMoney(sh.opening_cash)}</td>
@@ -215,8 +236,10 @@ export async function renderEnterpriseShiftsPanel() {
   document.getElementById('shift-drawer-nosale-btn')?.addEventListener('click', async () => {
     const runKick = async () => {
       await openCashDrawerNoSale();
+      const u = posState.getCurrentUser();
+      const staffUuid = isUuid(u?.staff_id) ? u.staff_id : (isUuid(u?.id) ? u.id : null);
       if (activeShift) {
-        await insforge.from('cash_drawer_movements').insert({ shift_id: activeShift.id, type: 'no_sale_open', amount: 0, comment: 'Drawer opened without sale' });
+        await insforge.from('cash_drawer_movements').insert({ shift_id: activeShift.id, type: 'no_sale_open', amount: 0, reason: 'Drawer opened without sale', staff_id: staffUuid });
       }
       notify('Cash drawer kick signal triggered.', 'success');
     };
@@ -231,12 +254,13 @@ export async function renderEnterpriseShiftsPanel() {
     if (val === null) return;
     const cash = Math.max(0, Number(val) || 0);
     const u = posState.getCurrentUser();
+    const staffUuid = isUuid(u?.staff_id) ? u.staff_id : (isUuid(u?.id) ? u.id : null);
     const { data, error } = await insforge.from('cash_shifts').insert({
       store_id: storeId || null,
-      opened_by: u?.staff_id || u?.id || null,
-      opened_by_name: u?.name || 'Admin',
+      opened_by: staffUuid,
       opening_cash: cash,
-      status: 'open'
+      status: 'open',
+      notes: `[OPENED_BY: ${u?.name || 'Admin'}]`
     }).select().single();
     if (error) return notify(error.message, 'error');
     posState.setActiveShift(data);
@@ -248,14 +272,15 @@ export async function renderEnterpriseShiftsPanel() {
   const recordMovement = async (type) => {
     const amt = Number(prompt(`Enter ${type === 'pay_in' ? 'Pay In' : 'Pay Out'} amount (₹):`, '0'));
     if (!amt || amt <= 0) return;
-    const comment = prompt('Reason / Comment (optional):', '') || '';
+    const reason = prompt('Reason / Comment (optional):', '') || '';
     const u = posState.getCurrentUser();
+    const staffUuid = isUuid(u?.staff_id) ? u.staff_id : (isUuid(u?.id) ? u.id : null);
     const { error } = await insforge.from('cash_drawer_movements').insert({
       shift_id: activeShift.id,
       type,
       amount: amt,
-      comment,
-      created_by: u?.staff_id || u?.id || null
+      reason,
+      staff_id: staffUuid
     });
     if (error) return notify(error.message, 'error');
     notify(`${type === 'pay_in' ? 'Pay In' : 'Pay Out'} recorded.`, 'success');
@@ -271,16 +296,19 @@ export async function renderEnterpriseShiftsPanel() {
     const actualCash = Math.max(0, Number(countedStr) || 0);
     const diff = Number((actualCash - expectedCash).toFixed(2));
     const u = posState.getCurrentUser();
+    const staffUuid = isUuid(u?.staff_id) ? u.staff_id : (isUuid(u?.id) ? u.id : null);
     const { error } = await insforge.from('cash_shifts').update({
       closed_at: new Date().toISOString(),
-      closed_by_name: u?.name || 'Admin',
-      expected_cash: expectedCash,
+      closed_by: staffUuid,
+      cash_payments: Number(cashSalesTotal.toFixed(2)),
+      cash_refunds: Number(refundsCash.toFixed(2)),
+      paid_in: Number(payIns.toFixed(2)),
+      paid_out: Number(payOuts.toFixed(2)),
+      expected_cash: Number(expectedCash.toFixed(2)),
       actual_cash: actualCash,
       difference: diff,
-      gross_sales: Number((cashSalesTotal + cardUpiTotal).toFixed(2)),
-      refunds_total: refundsCash,
-      net_sales: Number((cashSalesTotal + cardUpiTotal - refundsCash).toFixed(2)),
-      status: 'closed'
+      status: 'closed',
+      notes: `${activeShift.notes ? activeShift.notes + ' ' : ''}[CLOSED_BY: ${u?.name || 'Admin'}]`.trim()
     }).eq('id', activeShift.id);
     if (error) return notify(error.message, 'error');
     posState.setActiveShift(null);
@@ -293,7 +321,7 @@ export async function renderEnterpriseShiftsPanel() {
         <html><body style="font-family:monospace;padding:16px;">
           <h3 style="text-align:center;margin:0;">Z-REPORT / SHIFT CLOSE</h3>
           <hr/>
-          <div>Opened By: ${escapeHtml(activeShift.opened_by_name || 'Staff')}</div>
+          <div>Opened By: ${escapeHtml(getShiftStaffName(activeShift))}</div>
           <div>Opened: ${new Date(activeShift.opened_at).toLocaleString()}</div>
           <div>Closed: ${new Date().toLocaleString()}</div>
           <hr/>
@@ -339,7 +367,7 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
     ['shifts', 'Shifts']
   ];
 
-  const storeId = posState.getActiveStoreId();
+  const storeId = normalizeStoreId();
   const fromIso = new Date(`${repFilter.from}T00:00:00`).toISOString();
   const toIso = new Date(`${repFilter.to}T23:59:59`).toISOString();
 
@@ -348,23 +376,58 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
   try {
     let oq = insforge
       .from('orders')
-      .select('id,order_number,customer_name,customer_phone,total_amount,subtotal,gst_amount,discount_amount,payment_method,payment_status,payment_breakdown,tax_breakdown,order_type,table_number,notes,cashier_name,created_at,store_id,loyalty_points_earned')
+      .select('id,order_number,customer_name,customer_phone,total_amount,subtotal_amount,discount_pct,discount_amount,taxable_amount,cgst_amount,sgst_amount,delivery_fee,payment_method,payment_status,payment_breakdown,tax_breakdown,order_type,table_number,notes,created_at,store_id')
       .gte('created_at', fromIso)
       .lte('created_at', toIso)
       .order('created_at', { ascending: false })
       .limit(1000);
     if (storeId) oq = oq.eq('store_id', storeId);
-    const { data: ordData } = await oq;
+    let { data: ordData, error: ordErr } = await oq;
+    if (ordErr && isMissingColumnError(ordErr)) {
+      const fbOrd = await insforge
+        .from('orders')
+        .select('id,order_number,customer_name,customer_phone,total_amount,subtotal_amount,discount_pct,discount_amount,taxable_amount,cgst_amount,sgst_amount,delivery_fee,payment_method,payment_status,order_type,table_number,notes,created_at')
+        .gte('created_at', fromIso)
+        .lte('created_at', toIso)
+        .order('created_at', { ascending: false })
+        .limit(1000);
+      ordData = fbOrd.data;
+    }
     orders = Array.isArray(ordData) ? ordData : [];
 
     if (orders.length > 0) {
       const ids = orders.slice(0, 300).map(o => o.id);
-      const { data: oiData } = await insforge.from('order_items').select('*').in('order_id', ids);
+      let { data: oiData, error: oiErr } = await insforge.from('order_items').select('id,order_id,menu_item_id,item_name,quantity,unit_price,line_total,item_uuid,variant_id,modifier_selections,created_at').in('order_id', ids);
+      if (oiErr && isMissingColumnError(oiErr)) {
+        const fbOi = await insforge.from('order_items').select('id,order_id,menu_item_id,item_name,quantity,unit_price,line_total,created_at').in('order_id', ids);
+        oiData = fbOi.data;
+      }
       orderItems = Array.isArray(oiData) ? oiData : [];
     }
   } catch (err) {
     console.warn('[Reports Fetch Notice]:', err?.message || err);
   }
+
+  const entCatState = getEnterpriseCatalogState();
+  const catById = new Map((entCatState.categories || []).map(c => [String(c.id), c.name]));
+  const itemById = new Map((entCatState.items || []).map(it => [String(it.id), it]));
+  const getOrderSub = (o) => Number(o.subtotal_amount ?? o.subtotal ?? o.total_amount ?? 0);
+  const getOrderGst = (o) => {
+    const cgstSgst = Number(o.cgst_amount || 0) + Number(o.sgst_amount || 0);
+    if (cgstSgst > 0) return cgstSgst;
+    if (Array.isArray(o.tax_breakdown) && o.tax_breakdown.length > 0) {
+      return o.tax_breakdown.reduce((s, t) => s + Number(t.amount || 0), 0);
+    }
+    return 0;
+  };
+  const getOrderEmployee = (o) => {
+    const n = String(o.notes || '');
+    const c = n.match(/\[CASHIER:\s*([^\]]+)\]/i)?.[1]?.trim();
+    if (c) return c;
+    const w = n.match(/\[WAITER:\s*([^\]]+)\]/i)?.[1]?.trim();
+    if (w) return w;
+    return o.cashier_name || 'Store Operator';
+  };
 
   const headerHtml = `
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;margin-bottom:14px;">
@@ -394,10 +457,10 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
   let summaryKpis = [];
 
   if (subRoute === 'sales-summary') {
-    const gross = orders.reduce((s, o) => s + Number(o.subtotal ?? o.total_amount ?? 0), 0);
+    const gross = orders.reduce((s, o) => s + getOrderSub(o), 0);
     const refunds = orders.filter(o => o.payment_status === 'refunded').reduce((s, o) => s + Number(o.total_amount || 0), 0);
     const discounts = orders.reduce((s, o) => s + Number(o.discount_amount || 0), 0);
-    const taxes = orders.reduce((s, o) => s + Number(o.gst_amount || 0), 0);
+    const taxes = orders.reduce((s, o) => s + getOrderGst(o), 0);
     const net = gross - refunds - discounts;
     summaryKpis = [
       ['Gross Sales', fmtMoney(gross)],
@@ -413,10 +476,10 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
       if (!byDay.has(d)) byDay.set(d, { date: d, count: 0, gross: 0, discounts: 0, taxes: 0, net: 0 });
       const row = byDay.get(d);
       row.count += 1;
-      const g = Number(o.subtotal ?? o.total_amount ?? 0);
+      const g = getOrderSub(o);
       row.gross += g;
       row.discounts += Number(o.discount_amount || 0);
-      row.taxes += Number(o.gst_amount || 0);
+      row.taxes += getOrderGst(o);
       row.net += o.payment_status === 'refunded' ? 0 : (g - Number(o.discount_amount || 0));
     }
     tableHeaders = ['Date', 'Receipts', 'Gross Sales', 'Discounts', 'Taxes', 'Net Sales'];
@@ -424,30 +487,32 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
   } else if (subRoute === 'by-item') {
     const map = new Map();
     for (const oi of orderItems) {
-      const k = oi.item_name || 'Item';
+      const k = parseItemNameAndNotes(oi.item_name).name || oi.item_name || 'Item';
       if (!map.has(k)) map.set(k, { name: k, qty: 0, net: 0 });
       const cur = map.get(k);
       cur.qty += Number(oi.quantity || 1);
-      cur.net += Number(oi.total_price ?? (oi.unit_price || 0) * (oi.quantity || 1));
+      cur.net += Number(oi.line_total ?? ((Number(oi.unit_price || 0)) * (Number(oi.quantity || 1))));
     }
     tableHeaders = ['Item Name', 'Quantity Sold', 'Net Sales'];
     tableRows = Array.from(map.values()).sort((a, b) => b.net - a.net).map(r => [r.name, r.qty, fmtMoney(r.net)]);
   } else if (subRoute === 'by-category') {
     const map = new Map();
     for (const oi of orderItems) {
-      const k = oi.category || 'Menu Items';
+      const cleanName = parseItemNameAndNotes(oi.item_name).name || oi.item_name || '';
+      const ent = (oi.item_uuid && itemById.get(String(oi.item_uuid))) || findEnterpriseItemMatch({ id: oi.menu_item_id, name: cleanName });
+      const k = (ent?.category_id && catById.get(String(ent.category_id))) || 'Menu Items';
       if (!map.has(k)) map.set(k, { cat: k, qty: 0, net: 0 });
       const cur = map.get(k);
       cur.qty += Number(oi.quantity || 1);
-      cur.net += Number(oi.total_price || 0);
+      cur.net += Number(oi.line_total ?? ((Number(oi.unit_price || 0)) * (Number(oi.quantity || 1))));
     }
     tableHeaders = ['Category', 'Items Sold', 'Net Sales'];
     tableRows = Array.from(map.values()).sort((a, b) => b.net - a.net).map(r => [r.cat, r.qty, fmtMoney(r.net)]);
   } else if (subRoute === 'by-employee') {
     const map = new Map();
     for (const o of orders) {
-      const k = o.cashier_name || 'Store Operator';
-      if (!map.has(k)) map.set(k, { name: k, receipts: 0, gross: 0, refunds: 0 });
+      const k = getOrderEmployee(o);
+      if (!map.has(k)) map.set(k, { name: k, receipts: 0, refunds: 0, gross: 0 });
       const cur = map.get(k);
       cur.receipts += 1;
       if (o.payment_status === 'refunded') cur.refunds += Number(o.total_amount || 0);
@@ -477,11 +542,14 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
     for (const oi of orderItems) {
       const mods = Array.isArray(oi.modifier_selections) ? oi.modifier_selections : [];
       for (const m of mods) {
-        const k = `${m.groupName || 'Option'}: ${m.optionName || m.name || 'Mod'}`;
+        const grpName = m.groupName || m.group_name || 'Option';
+        const optName = m.optionName || m.name || 'Mod';
+        const delta = Number(m.price_delta ?? m.price ?? 0);
+        const k = `${grpName}: ${optName}`;
         if (!map.has(k)) map.set(k, { name: k, count: 0, rev: 0 });
         const cur = map.get(k);
         cur.count += Number(oi.quantity || 1);
-        cur.rev += Number(m.price_delta || m.price || 0) * Number(oi.quantity || 1);
+        cur.rev += delta * Number(oi.quantity || 1);
       }
     }
     tableHeaders = ['Modifier Option', 'Qty Selected', 'Extra Revenue'];
@@ -492,7 +560,7 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
       o.order_number || o.id,
       new Date(o.created_at).toLocaleString(),
       o.customer_name || 'Walk-in',
-      fmtMoney(o.subtotal || o.total_amount),
+      fmtMoney(getOrderSub(o)),
       fmtMoney(o.discount_amount),
       fmtMoney(o.total_amount)
     ]);
@@ -501,7 +569,7 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
     for (const o of orders) {
       const tb = Array.isArray(o.tax_breakdown) && o.tax_breakdown.length > 0
         ? o.tax_breakdown
-        : [{ name: 'GST 5%', rate: 5, tax_type: 'added', amount: Number(o.gst_amount || 0) }];
+        : [{ name: 'GST 5%', rate: 5, tax_type: 'added', amount: getOrderGst(o) }];
       for (const t of tb) {
         const k = `${t.name} (${t.rate}%)`;
         if (!map.has(k)) map.set(k, { name: k, type: t.tax_type || 'added', tax: 0 });
@@ -594,10 +662,37 @@ export async function renderEnterpriseReportsPanel(subRoute = 'sales-summary') {
     }));
 
     host.querySelectorAll('.rep-resend-btn').forEach(b => b.addEventListener('click', async () => {
-      const email = prompt('Customer email address for receipt:');
-      if (!email) return;
       const ord = orders.find(x => x.id === b.dataset.id);
-      notify(`Receipt #${ord?.order_number || ''} queued to ${email}`, 'success');
+      if (!ord) return;
+      const runEmail = async () => {
+        const knownEmail = String(ord.notes || '').match(/\[EMAIL:\s*([^\]]+)\]/i)?.[1]?.trim() || '';
+        const email = prompt('Customer email address for receipt:', knownEmail);
+        if (!email) return;
+        const pSettings = getPrinterSettings();
+        const storeSettings = posState.getStoreSettings() || {};
+        const activeStore = (posState.getStores() || []).find(s => s.id === (ord.store_id || posState.getActiveStoreId()));
+        const html = generateEnterpriseReceiptHtml(ord, itemsByOrder.get(ord.id) || [], {
+          ...pSettings,
+          printed_logo_url: storeSettings.emailed_logo_url || pSettings.emailed_logo_url || pSettings.printed_logo_url || '',
+          restaurantName: activeStore?.name || pSettings.restaurantName || 'LIMRA RESTAURANT',
+          headerText: storeSettings.receipt_header || pSettings.headerText || ''
+        });
+        const res = await sendEmailNotification(
+          email.trim(),
+          `${activeStore?.name || 'LIMRA Restaurant'} — Receipt #${ord.order_number || String(ord.id).slice(0, 8)}`,
+          html,
+          { order_number: ord.order_number || ord.id, customer_name: ord.customer_name || 'Guest', total_amount: ord.total_amount }
+        );
+        if (res?.success) {
+          notify(`Receipt #${ord.order_number || ''} sent to ${email} (${res.provider || 'ok'})`, 'success');
+        } else {
+          notify(`Email failed: ${res?.reason || 'Invalid email'}`, 'error');
+        }
+      };
+      if (!canPermission('pos', 'reprint_resend_receipts')) {
+        return openPinLockModal({ mode: 'override', requiredPermission: 'reprint_resend_receipts', onVerified: runEmail });
+      }
+      await runEmail();
     }));
 
     host.querySelectorAll('.rep-refund-btn').forEach(b => b.addEventListener('click', () => {
@@ -650,14 +745,18 @@ function openPartialRefundModal(order, orderItems, onDone) {
   document.getElementById('ent-generic-modal-close').onclick = () => { modal.style.display = 'none'; };
   document.getElementById('ref-confirm').onclick = async () => {
     let refundTotal = 0;
+    const refundedLineItems = [];
     if (orderItems.length === 0) {
       refundTotal = Number(order.total_amount || 0);
     } else {
       bodyEl.querySelectorAll('.ref-item-qty').forEach(inp => {
-        const q = Math.min(Number(orderItems[inp.dataset.idx].quantity), Math.max(0, Number(inp.value) || 0));
-        refundTotal += q * Number(orderItems[inp.dataset.idx].unit_price || 0);
+        const it = orderItems[inp.dataset.idx];
+        const q = Math.min(Number(it.quantity), Math.max(0, Number(inp.value) || 0));
+        refundTotal += q * Number(it.unit_price || 0);
+        if (q > 0) refundedLineItems.push({ item: it, qty: q });
       });
     }
+    const restoreStock = Boolean(document.getElementById('ref-restore-stock')?.checked);
     const reason = document.getElementById('ref-reason').value.trim() || 'POS Refund';
     const isFull = refundTotal >= Number(order.total_amount || 0) - 0.5;
     const { error } = await insforge.from('orders').update({
@@ -665,8 +764,64 @@ function openPartialRefundModal(order, orderItems, onDone) {
       notes: `${order.notes ? order.notes + ' | ' : ''}REFUND(${fmtMoney(refundTotal)}): ${reason}`
     }).eq('id', order.id);
     if (error) return notify(error.message, 'error');
+
+    let restoredCount = 0;
+    if (restoreStock && refundedLineItems.length > 0) {
+      const catState = getEnterpriseCatalogState();
+      const today = new Date().toISOString().slice(0, 10);
+      for (const { item: oi, qty: refQty } of refundedLineItems) {
+        const cleanName = parseItemNameAndNotes(oi.item_name).name || oi.item_name || '';
+        const entItem = (oi.item_uuid && (catState.items || []).find(x => String(x.id) === String(oi.item_uuid)))
+          || findEnterpriseItemMatch({ id: oi.menu_item_id, name: cleanName });
+        const recipes = entItem ? (catState.recipes || []).filter(r => String(r.item_id) === String(entItem.id) && (!r.variant_id || String(r.variant_id) === String(oi.variant_id || ''))) : [];
+        if (recipes.length > 0) {
+          for (const r of recipes) {
+            const stk = (stockStore.items || []).find(s => String(s.id) === String(r.stock_item_id));
+            if (!stk) continue;
+            const restoreQty = Number((Number(r.qty_required || 0) * refQty).toFixed(4));
+            if (restoreQty <= 0) continue;
+            try {
+              await stockStore.recordIn({
+                sku: stk.sku,
+                date: today,
+                qty: restoreQty,
+                costPrice: stk.cost > 0 ? stk.cost : 1,
+                supplier: 'Refund Stock Return',
+                notes: `Refund #${order.order_number || String(order.id).slice(0, 6)} (${cleanName} x${refQty})`,
+                updateMasterCost: false
+              });
+              restoredCount++;
+            } catch (err) {
+              console.warn('[Refund Stock Restore Notice]:', err?.message || err);
+            }
+          }
+        } else {
+          const directStk = (stockStore.items || []).find(s =>
+            (entItem?.sku && s.sku === entItem.sku) ||
+            String(s.name || '').trim().toLowerCase() === cleanName.trim().toLowerCase()
+          );
+          if (directStk) {
+            try {
+              await stockStore.recordIn({
+                sku: directStk.sku,
+                date: today,
+                qty: refQty,
+                costPrice: directStk.cost > 0 ? directStk.cost : 1,
+                supplier: 'Refund Stock Return',
+                notes: `Refund #${order.order_number || String(order.id).slice(0, 6)} (${cleanName})`,
+                updateMasterCost: false
+              });
+              restoredCount++;
+            } catch (err) {
+              console.warn('[Refund Direct Stock Restore Notice]:', err?.message || err);
+            }
+          }
+        }
+      }
+    }
+
     modal.style.display = 'none';
-    notify(`Refunded ${fmtMoney(refundTotal)}.`, 'success');
+    notify(`Refunded ${fmtMoney(refundTotal)}${restoredCount > 0 ? ` & restored ${restoredCount} stock line(s)` : ''}.`, 'success');
     if (onDone) onDone();
   };
 }

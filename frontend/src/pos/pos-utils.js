@@ -38,7 +38,11 @@ export function consolidateOrderItems(items) {
     const price = Number(i.unit_price || i.price || 0);
     const qty = Number(i.quantity || i.qty || 1);
     const lineTotal = Number(i.line_total || (price * qty) || 0);
-    const key = `${name.toLowerCase()}__${price}__${notes.toLowerCase()}`;
+    const varKey = i.variant_id || '';
+    const modKey = Array.isArray(i.modifier_selections) && i.modifier_selections.length
+      ? JSON.stringify(i.modifier_selections.map(m => m.optionId || m.option_id || m.optionName || m.name))
+      : '';
+    const key = `${name.toLowerCase()}__${price}__${notes.toLowerCase()}__${varKey}__${modKey}`;
     if (map.has(key)) {
       const existing = map.get(key);
       existing.quantity += qty;

@@ -216,7 +216,10 @@ export function calculateOrderBilling({
   let nonTaxableSubtotal = 0;
 
   const normalizedItems = (items || []).map(item => {
-    const qty = Math.max(1, parseInt(item.quantity || item.qty, 10) || 1);
+    const rawQty = parseFloat(item.quantity ?? item.qty);
+    const qty = (Number.isFinite(rawQty) && rawQty > 0)
+      ? Math.max(0.001, Math.round(rawQty * 1000) / 1000)
+      : 1;
     const price = Math.max(0, safeNum(item.price ?? item.unit_price, 0));
     const lineTotal = round2(qty * price);
     
@@ -314,7 +317,7 @@ export function calculateOrderBilling({
 
   return {
     items: normalizedItems,
-    itemCount: normalizedItems.reduce((acc, i) => acc + i.quantity, 0),
+    itemCount: Math.round(normalizedItems.reduce((acc, i) => acc + i.quantity, 0) * 1000) / 1000,
     subtotal,
     taxableSubtotal,
     nonTaxableSubtotal,

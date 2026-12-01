@@ -116,7 +116,11 @@ export async function loadStaffMembersFromDB() {
         phone: s.phone || '',
         email: s.email || '',
         shift: s.shift || '10:00 AM - 08:00 PM',
-        notes: s.notes || ''
+        notes: s.notes || '',
+        role_id: s.role_id || null,
+        store_id: s.store_id || null,
+        allowed_store_ids: Array.isArray(s.allowed_store_ids) ? s.allowed_store_ids : [],
+        has_pin: Boolean(s.pin_hash || s.has_pin)
       }));
       try {
         localStorage.setItem('limra_staff_members_cache', JSON.stringify(dbStaffMembers));
@@ -276,14 +280,14 @@ export function renderStaffList(staffMembers = null, tbodyId = 'staff-table-body
 // ── Loyverse Dual-Scope RBAC Permissions Definitions ─────────────────
 export const POS_PERMISSIONS_DEF = [
   { key: 'accept_payments', label: 'Accept payments', hint: 'Allow completing sales & settling bills at POS' },
-  { key: 'apply_discounts_restricted', label: 'Apply discounts with restricted access', hint: 'Apply discounts on tickets & items' },
+  { key: 'apply_restricted_discounts', label: 'Apply discounts with restricted access', hint: 'Apply discounts on tickets & items' },
   { key: 'change_taxes', label: 'Change taxes in a sale', hint: 'Override or toggle tax rates during billing' },
   { key: 'open_cash_drawer_no_sale', label: 'Open cash drawer without making a sale', hint: 'Trigger cash drawer kick outside transactions' },
   { key: 'view_all_receipts', label: 'View all receipts', hint: 'Browse completed receipts beyond own shift' },
   { key: 'perform_refunds', label: 'Perform refunds', hint: 'Issue full or partial item refunds' },
   { key: 'reprint_resend_receipts', label: 'Reprint and resend receipts', hint: 'Thermal reprint or email resend' },
   { key: 'manage_items', label: 'Manage items', hint: 'Edit item prices, availability & variants on POS' },
-  { key: 'view_cost_of_items', label: 'View cost of items', hint: 'Display item cost price & gross margin' },
+  { key: 'view_item_cost', label: 'View cost of items', hint: 'Display item cost price & gross margin' },
   { key: 'change_settings', label: 'Change settings', hint: 'Modify printer or terminal settings on POS' },
   { key: 'access_live_chat', label: 'Access live chat support', hint: 'Open live support channel' }
 ];
@@ -292,7 +296,7 @@ export const BACKOFFICE_PERMISSIONS_DEF = [
   { key: 'view_sales_reports', label: 'View sales reports', hint: 'Access sales analytics, Z-reports & exports' },
   { key: 'cancel_receipts', label: 'Cancel receipts', hint: 'Void receipts & reverse stock/loyalty' },
   { key: 'manage_items', label: 'Manage items', hint: 'CRUD catalog, categories, modifiers & discounts' },
-  { key: 'view_cost_of_items', label: 'View cost of items', hint: 'See unit cost & inventory valuation reports' },
+  { key: 'view_item_cost', label: 'View cost of items', hint: 'See unit cost & inventory valuation reports' },
   { key: 'manage_employees', label: 'Manage employees', hint: 'Create staff, assign PINs & manage roles' },
   { key: 'manage_customers', label: 'Manage customers', hint: 'Edit customer profiles, CRM & loyalty balances' },
   { key: 'manage_feature_settings', label: 'Manage feature settings', hint: 'Toggle Shifts, Timeclock, KOT & Open Tickets' },
@@ -319,9 +323,11 @@ export function getDefaultPermissionsForRole(roleName) {
   if (norm === 'cashier') {
     const pos = allFalse(POS_PERMISSIONS_DEF);
     pos.accept_payments = true;
-    pos.apply_discounts_restricted = true;
+    pos.view_all_receipts = true;
     pos.reprint_resend_receipts = true;
-    return { pos, backoffice: allFalse(BACKOFFICE_PERMISSIONS_DEF) };
+    const bo = allFalse(BACKOFFICE_PERMISSIONS_DEF);
+    bo.manage_customers = true;
+    return { pos, backoffice: bo };
   }
   return { pos: allFalse(POS_PERMISSIONS_DEF), backoffice: allFalse(BACKOFFICE_PERMISSIONS_DEF) };
 }
@@ -346,11 +352,20 @@ export async function loadRolesFromDB() {
  * @param {object|null} userOverride
  */
 export function canPermission(scope, key, userOverride = null) {
-  const activePerms = posState.getActiveStaffPermissions?.();
-  if (activePerms && activePerms[scope] && typeof activePerms[scope][key] === 'boolean') {
-    return activePerms[scope][key];
+  const aliasMap = {
+    apply_restricted_discounts: 'apply_discounts_restricted',
+    apply_discounts_restricted: 'apply_restricted_discounts',
+    view_item_cost: 'view_cost_of_items',
+    view_cost_of_items: 'view_item_cost'
+  };
+  const altKey = aliasMap[key];
+
+  const activePerms = !userOverride ? posState.getActiveStaffPermissions?.() : null;
+  if (activePerms && activePerms[scope]) {
+    if (typeof activePerms[scope][key] === 'boolean') return activePerms[scope][key];
+    if (altKey && typeof activePerms[scope][altKey] === 'boolean') return activePerms[scope][altKey];
   }
-  const user = userOverride || posState.getCurrentUser();
+  const user = (typeof userOverride === 'string' ? { role: userOverride } : userOverride) || posState.getCurrentUser();
   const role = normalizeStaffRole(user?.role || 'owner');
   if (role === 'owner') return true;
 
@@ -361,8 +376,11 @@ export function canPermission(scope, key, userOverride = null) {
   );
   if (matched) {
     const map = scope === 'pos' ? matched.pos_permissions : matched.backoffice_permissions;
-    if (map && typeof map[key] === 'boolean') return map[key];
+    if (map) {
+      if (typeof map[key] === 'boolean') return map[key];
+      if (altKey && typeof map[altKey] === 'boolean') return map[altKey];
+    }
   }
   const fallback = getDefaultPermissionsForRole(role);
-  return Boolean(fallback[scope]?.[key]);
+  return Boolean(fallback[scope]?.[key] ?? (altKey ? fallback[scope]?.[altKey] : false));
 }

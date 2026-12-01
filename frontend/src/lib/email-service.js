@@ -81,7 +81,9 @@ export async function sendEmailNotification(toEmail, subject, htmlContent, templ
 /**
  * Generate placed order HTML body
  */
-export function generateOrderPlacedHtml(order, items) {
+export function generateOrderPlacedHtml(order, items, options = {}) {
+  const storeName = options.storeName || 'LIMRA Restaurant';
+  const logoHtml = options.logoUrl ? `<img src="${options.logoUrl}" alt="${storeName}" style="max-height:48px;max-width:160px;margin:0 auto 10px;display:block;" />` : '';
   const itemsList = items.map(i => `
     <tr style="border-bottom:1px solid #eee">
       <td style="padding:10px 0;font-size:14px;color:#333">${i.item_name}</td>
@@ -94,7 +96,8 @@ export function generateOrderPlacedHtml(order, items) {
   return `
     <div style="font-family:'Inter',sans-serif;max-width:600px;margin:0 auto;border:1px solid #eef0f4;border-radius:18px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,0.05)">
       <div style="background:linear-gradient(135deg,#00b074,#009663);padding:30px;text-align:center;color:#fff">
-        <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.5px">LIMRA Restaurant</h1>
+        ${logoHtml}
+        <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.5px">${storeName}</h1>
         <p style="margin:5px 0 0;font-size:14px;opacity:0.9">Order Received & Confirmed!</p>
       </div>
       <div style="padding:30px;background:#fff">
@@ -144,11 +147,14 @@ export function generateOrderPlacedHtml(order, items) {
 /**
  * Generate order confirmed HTML body
  */
-export function generateOrderConfirmedHtml(order) {
+export function generateOrderConfirmedHtml(order, options = {}) {
+  const storeName = options.storeName || 'LIMRA Restaurant';
+  const logoHtml = options.logoUrl ? `<img src="${options.logoUrl}" alt="${storeName}" style="max-height:48px;max-width:160px;margin:0 auto 10px;display:block;" />` : '';
   return `
     <div style="font-family:'Inter',sans-serif;max-width:600px;margin:0 auto;border:1px solid #eef0f4;border-radius:18px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,0.05)">
       <div style="background:linear-gradient(135deg,#2d9cdb,#1a82c4);padding:30px;text-align:center;color:#fff">
-        <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.5px">LIMRA Restaurant</h1>
+        ${logoHtml}
+        <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.5px">${storeName}</h1>
         <p style="margin:5px 0 0;font-size:14px;opacity:0.9">Order Confirmed & Preparing!</p>
       </div>
       <div style="padding:30px;background:#fff">
@@ -176,11 +182,14 @@ export function generateOrderConfirmedHtml(order) {
 /**
  * Generate order cancelled HTML body
  */
-export function generateOrderCancelledHtml(order) {
+export function generateOrderCancelledHtml(order, options = {}) {
+  const storeName = options.storeName || 'LIMRA Restaurant';
+  const logoHtml = options.logoUrl ? `<img src="${options.logoUrl}" alt="${storeName}" style="max-height:48px;max-width:160px;margin:0 auto 10px;display:block;" />` : '';
   return `
     <div style="font-family:'Inter',sans-serif;max-width:600px;margin:0 auto;border:1px solid #eef0f4;border-radius:18px;overflow:hidden;box-shadow:0 10px 30px rgba(0,0,0,0.05)">
       <div style="background:linear-gradient(135deg,#ff5b5b,#e04444);padding:30px;text-align:center;color:#fff">
-        <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.5px">LIMRA Restaurant</h1>
+        ${logoHtml}
+        <h1 style="margin:0;font-size:24px;font-weight:800;letter-spacing:-0.5px">${storeName}</h1>
         <p style="margin:5px 0 0;font-size:14px;opacity:0.9">Order Update - Cancelled</p>
       </div>
       <div style="padding:30px;background:#fff">

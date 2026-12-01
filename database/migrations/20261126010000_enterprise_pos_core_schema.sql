@@ -277,11 +277,14 @@ CREATE TABLE IF NOT EXISTS public.item_modifier_groups (
   PRIMARY KEY (item_id, group_id)
 );
 
--- Extend order_items with variant & modifier selections
+-- Extend order_items with variant, modifier selections, and decimal weight quantities
 ALTER TABLE public.order_items
   ADD COLUMN IF NOT EXISTS modifier_selections JSONB NOT NULL DEFAULT '[]'::jsonb,
   ADD COLUMN IF NOT EXISTS variant_id UUID REFERENCES public.item_variants(id) ON DELETE SET NULL,
   ADD COLUMN IF NOT EXISTS item_uuid UUID REFERENCES public.items(id) ON DELETE SET NULL;
+
+ALTER TABLE public.order_items
+  ALTER COLUMN quantity TYPE NUMERIC(10, 3) USING quantity::NUMERIC(10, 3);
 
 -- Bill of Materials / Recipes (note: stock_items.id is TEXT in LIMRA schema)
 CREATE TABLE IF NOT EXISTS public.item_recipes (

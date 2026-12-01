@@ -14,6 +14,7 @@
 import { posState, posEvents } from './state.js';
 import { escapeHtml } from './pos-utils.js';
 import { showAdminToast } from './audio-alerts.js';
+import { insforge } from '../lib/insforge.js';
 
 // ── Combos & Meal Deals Engine ────────────────────────────────────────
 
@@ -268,12 +269,14 @@ export function computeCouponsHubData(coupons = null, orders = null, filter = 'a
 /**
  * Builds aggregated customer loyalty and spending profiles from orders history.
  */
-export function buildCustomerStats(orders = null) {
+export function buildCustomerStats(orders = null, options = {}) {
   const orderList = orders || posState.getOrders() || [];
+  const activeStoreId = options.storeId !== undefined ? options.storeId : posState.getActiveStoreId?.();
   const map = new Map();
 
   for (const o of orderList) {
     if (!o) continue;
+    if (activeStoreId && activeStoreId !== 'all' && o.store_id && o.store_id !== activeStoreId) continue;
     const phone = String(o.customer_phone || '').trim();
     if (!phone || phone === '9999999999' || phone === '0000000000') continue;
 
@@ -387,4 +390,170 @@ export function exportCustomersCSV(customersList = null) {
   ]);
 
   return [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+}
+
+// ── Enterprise Loyalty & Customer Profiles Engine ─────────────────────
+
+export function calculateLoyaltyEarnPoints(orderTotal, loyaltyConfig = null) {
+  const cfg = loyaltyConfig || posState.getLoyaltyConfig?.() || { earn_percentage: 1, point_value_inr: 1, active: true };
+  if (cfg.active === false) return 0;
+  const total = Math.max(0, Number(orderTotal) || 0);
+  const earnPct = Math.max(0, Number(cfg.earn_percentage ?? 1));
+  if (total <= 0 || earnPct <= 0) return 0;
+  return Math.round((total * (earnPct / 100)) * 100) / 100;
+}
+
+export function calculateLoyaltyRedeemDiscount(requestedPoints, availableBalance, maxOrderAmount, loyaltyConfig = null) {
+  const cfg = loyaltyConfig || posState.getLoyaltyConfig?.() || { earn_percentage: 1, point_value_inr: 1, active: true };
+  if (cfg.active === false) return { pointsUsed: 0, discountInr: 0 };
+  const req = Math.max(0, Number(requestedPoints) || 0);
+  const bal = Math.max(0, Number(availableBalance) || 0);
+  const pointValue = Math.max(0.01, Number(cfg.point_value_inr ?? 1));
+  const maxOrder = Math.max(0, Number(maxOrderAmount) || 0);
+  const cappedByBalance = Math.min(req, bal);
+  const maxPointsByOrder = Math.floor((maxOrder / pointValue) * 100) / 100;
+  const pointsUsed = Math.round(Math.min(cappedByBalance, maxPointsByOrder) * 100) / 100;
+  const discountInr = Math.round((pointsUsed * pointValue) * 100) / 100;
+  return { pointsUsed, discountInr };
+}
+
+export function parseCustomerCsv(csvText) {
+  const lines = String(csvText || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  if (lines.length === 0) return [];
+  const parseCsvLine = (line) => {
+    const out = [];
+    let cur = '';
+    let inQ = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (ch === '"') {
+        if (inQ && line[i + 1] === '"') { cur += '"'; i++; }
+        else inQ = !inQ;
+      } else if (ch === ',' && !inQ) {
+        out.push(cur.trim());
+        cur = '';
+      } else {
+        cur += ch;
+      }
+    }
+    out.push(cur.trim());
+    return out;
+  };
+  const firstCols = parseCsvLine(lines[0]).map(c => c.toLowerCase());
+  const hasHeader = firstCols.some(c => c.includes('phone') || c.includes('name') || c.includes('mobile'));
+  const startIdx = hasHeader ? 1 : 0;
+  const idxName = hasHeader ? Math.max(0, firstCols.findIndex(c => c.includes('name'))) : 0;
+  const idxPhone = hasHeader ? firstCols.findIndex(c => c.includes('phone') || c.includes('mobile')) : 1;
+  const idxEmail = hasHeader ? firstCols.findIndex(c => c.includes('email')) : 2;
+  const idxAddr = hasHeader ? firstCols.findIndex(c => c.includes('address')) : 3;
+
+  const parsed = [];
+  for (let i = startIdx; i < lines.length; i++) {
+    const cols = parseCsvLine(lines[i]);
+    const phone = String(cols[idxPhone >= 0 ? idxPhone : 1] || '').trim();
+    if (!phone) continue;
+    parsed.push({
+      name: String(cols[idxName >= 0 ? idxName : 0] || 'Customer').trim() || 'Customer',
+      phone,
+      email: idxEmail >= 0 ? String(cols[idxEmail] || '').trim() : '',
+      address: idxAddr >= 0 ? String(cols[idxAddr] || '').trim() : ''
+    });
+  }
+  return parsed;
+}
+
+export async function fetchCustomerProfileByPhone(phone) {
+  const clean = String(phone || '').trim();
+  if (!clean || clean === '9999999999' || clean === '0000000000') return null;
+  try {
+    const { data, error } = await insforge.from('customer_profiles').select('*').eq('phone', clean).maybeSingle();
+    if (error) return null;
+    return data || null;
+  } catch {
+    return null;
+  }
+}
+
+export async function upsertCustomerProfileDB({ phone, name, email, address, pointsDelta = 0, orderSpentDelta = 0, orderCountDelta = 0 }) {
+  const clean = String(phone || '').trim();
+  if (!clean || clean === '9999999999' || clean === '0000000000') return null;
+  try {
+    const existing = await fetchCustomerProfileByPhone(clean);
+    const nextBalance = Math.max(0, Math.round(((Number(existing?.points_balance || 0)) + Number(pointsDelta || 0)) * 100) / 100);
+    const addresses = Array.isArray(existing?.addresses) ? existing.addresses.slice() : [];
+    if (address && !addresses.includes(address)) addresses.unshift(address);
+
+    if (existing?.id) {
+      const { data, error } = await insforge.from('customer_profiles').update({
+        name: name || existing.name || 'Customer',
+        email: email || existing.email || null,
+        addresses,
+        total_orders: Math.max(0, Number(existing.total_orders || 0) + Number(orderCountDelta || 0)),
+        total_spent: Math.max(0, Math.round(((Number(existing.total_spent || 0)) + Number(orderSpentDelta || 0)) * 100) / 100),
+        points_balance: nextBalance,
+        updated_at: new Date().toISOString()
+      }).eq('id', existing.id).select().single();
+      return error ? existing : data;
+    }
+
+    const { data, error } = await insforge.from('customer_profiles').insert({
+      phone: clean,
+      name: name || 'Customer',
+      email: email || null,
+      addresses,
+      total_orders: Math.max(0, Number(orderCountDelta || 0)),
+      total_spent: Math.max(0, Number(orderSpentDelta || 0)),
+      points_balance: Math.max(0, Number(pointsDelta || 0))
+    }).select().single();
+    return error ? null : data;
+  } catch {
+    return null;
+  }
+}
+
+export async function recordOrderLoyalty({ phone, name, email, address, orderId, orderTotal, redeemPoints = 0 }) {
+  const clean = String(phone || '').trim();
+  if (!clean || clean === '9999999999' || clean === '0000000000') {
+    return { earned: 0, redeemed: 0, balance: 0 };
+  }
+  const cfg = posState.getLoyaltyConfig?.() || { earn_percentage: 1, point_value_inr: 1, active: true };
+  if (cfg.active === false) return { earned: 0, redeemed: 0, balance: 0 };
+
+  const redeem = Math.max(0, Number(redeemPoints) || 0);
+  const earned = calculateLoyaltyEarnPoints(orderTotal, cfg);
+  const profile = await upsertCustomerProfileDB({
+    phone: clean,
+    name,
+    email,
+    address,
+    pointsDelta: earned - redeem,
+    orderSpentDelta: Number(orderTotal || 0),
+    orderCountDelta: 1
+  });
+
+  if (profile?.id) {
+    const txRows = [];
+    if (redeem > 0) {
+      txRows.push({
+        customer_id: profile.id,
+        order_id: orderId || null,
+        type: 'redeem',
+        points: -redeem,
+        notes: `Redeemed ${redeem} pts at POS checkout`
+      });
+    }
+    if (earned > 0) {
+      txRows.push({
+        customer_id: profile.id,
+        order_id: orderId || null,
+        type: 'earn',
+        points: earned,
+        notes: `Earned ${cfg.earn_percentage ?? 1}% on ₹${Number(orderTotal || 0).toFixed(2)}`
+      });
+    }
+    if (txRows.length > 0) {
+      try { await insforge.from('loyalty_transactions').insert(txRows); } catch {}
+    }
+  }
+  return { earned, redeemed: redeem, balance: Number(profile?.points_balance || 0) };
 }

@@ -5,6 +5,7 @@
 import { insforge } from '../lib/insforge.js';
 import { INITIAL_STOCK_ITEMS } from './initial-stock-data.js';
 import { safeNum, roundQty } from './stock-engine.js';
+import { posState } from '../pos/state.js';
 
 const STORAGE_KEY_ITEMS = 'limra_stock_items_v3';
 const STORAGE_KEY_IN = 'limra_stock_in_entries_v3';
@@ -107,12 +108,29 @@ class StockStore {
     this.notify();
 
     try {
-      const [itemsRes, inRes, outRes, logsRes] = await Promise.all([
-        insforge.database.from('stock_items').select('id, sku, name, category, unit, min_qty, cost_price, sale_price, supplier, is_available, qty, updated_at').order('sku', { ascending: true }),
-        insforge.database.from('stock_in').select('id, date, item_sku, item_name, unit, qty, cost_price, supplier, notes, created_at').order('created_at', { ascending: false }),
-        insforge.database.from('stock_out').select('id, date, item_sku, item_name, unit, qty, used_by, notes, created_at').order('created_at', { ascending: false }),
+      const activeStoreId = posState.getActiveStoreId?.();
+      const applyStoreScope = (query) => {
+        if (activeStoreId && activeStoreId !== 'all') {
+          return query.or(`store_id.eq.${activeStoreId},store_id.is.null`);
+        }
+        return query;
+      };
+
+      let [itemsRes, inRes, outRes, logsRes] = await Promise.all([
+        applyStoreScope(insforge.database.from('stock_items').select('id, sku, name, category, unit, min_qty, cost_price, sale_price, supplier, is_available, qty, updated_at')).order('sku', { ascending: true }),
+        applyStoreScope(insforge.database.from('stock_in').select('id, date, item_sku, item_name, unit, qty, cost_price, supplier, notes, created_at')).order('created_at', { ascending: false }),
+        applyStoreScope(insforge.database.from('stock_out').select('id, date, item_sku, item_name, unit, qty, used_by, notes, created_at')).order('created_at', { ascending: false }),
         insforge.database.from('stock_logs').select('id, action, details, created_at').order('created_at', { ascending: false }).limit(100)
       ]);
+
+      // Fallback if store_id column is not yet present in older schemas
+      if (itemsRes.error && String(itemsRes.error.code || itemsRes.error.message || '').includes('store_id')) {
+        [itemsRes, inRes, outRes] = await Promise.all([
+          insforge.database.from('stock_items').select('id, sku, name, category, unit, min_qty, cost_price, sale_price, supplier, is_available, qty, updated_at').order('sku', { ascending: true }),
+          insforge.database.from('stock_in').select('id, date, item_sku, item_name, unit, qty, cost_price, supplier, notes, created_at').order('created_at', { ascending: false }),
+          insforge.database.from('stock_out').select('id, date, item_sku, item_name, unit, qty, used_by, notes, created_at').order('created_at', { ascending: false })
+        ]);
+      }
 
       if (!itemsRes.error && Array.isArray(itemsRes.data)) {
         this.items = itemsRes.data.map(item => ({
