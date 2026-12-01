@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { resolveApiUrl } from "./api-base.js";
-import { offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError } from "./offline-sync.js";
+import { offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError, isMissingColumnError, stripExtendedOrderColumns, stripExtendedOrderItemRows } from "./offline-sync.js";
 import {
   getOrFetchRef,
   invalidateRefCache,
@@ -15,6 +15,9 @@ export {
   POS_MUTATION_TYPES,
   ERROR_TYPES,
   classifyError,
+  isMissingColumnError,
+  stripExtendedOrderColumns,
+  stripExtendedOrderItemRows,
   getOrFetchRef,
   invalidateRefCache,
   invalidateAllRefCaches,
@@ -49,6 +52,11 @@ export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
 
 // Provide backward-compatible interface (.database and auth aliases)
 supabase.database = supabase;
+
+if (typeof window !== "undefined") {
+  window.supabase = window.supabase || supabase;
+  window.insforge = window.insforge || supabase;
+}
 
 if (supabase.auth) {
   supabase.auth.getCurrentUser = async function () {

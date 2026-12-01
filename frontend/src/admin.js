@@ -1,7 +1,7 @@
 import './style.css';
 import './admin.css';
 import { Chart, registerables } from 'chart.js';
-import { insforge, getMenuOverrides, saveMenuOverride, uploadDishPhotoToStorage, getCoupons, saveCoupon, deleteCoupon, redeemCoupon, getCombos, saveCombo, deleteCombo, getCustomDishes, saveCustomDish, deleteCustomDish, getDeliveryAreas, getCustomerOrders, invalidateRefCache, offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError } from './lib/insforge.js';
+import { insforge, getMenuOverrides, saveMenuOverride, uploadDishPhotoToStorage, getCoupons, saveCoupon, deleteCoupon, redeemCoupon, getCombos, saveCombo, deleteCombo, getCustomDishes, saveCustomDish, deleteCustomDish, getDeliveryAreas, getCustomerOrders, invalidateRefCache, offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError, isMissingColumnError, stripExtendedOrderColumns, stripExtendedOrderItemRows } from './lib/insforge.js';
 import { compressDishImage, formatFileSize, COMPRESSION_LIMITS } from './lib/image-optimizer.js';
 import { PaymentService } from './lib/payments.js';
 import { menuItems, categoryImages, categoryLabels, categoryEmojis, categoryTabOrder } from './data/menu.js';
@@ -1997,7 +1997,16 @@ async function loadData(isManual = false) {
     }
   }
 
-  const recentCreatedItems = (deltaItemsSignalRes && Array.isArray(deltaItemsSignalRes.data)) ? deltaItemsSignalRes.data : [];
+  let recentCreatedItems = (deltaItemsSignalRes && Array.isArray(deltaItemsSignalRes.data)) ? deltaItemsSignalRes.data : [];
+  if (deltaItemsSignalRes && deltaItemsSignalRes.error && isMissingColumnError(deltaItemsSignalRes.error)) {
+    const fbItems = await insforge.database
+      .from('order_items')
+      .select(ORDER_ITEM_BASE_COLUMNS)
+      .gte('created_at', syncSince)
+      .order('created_at', { ascending: false })
+      .limit(200);
+    if (fbItems && Array.isArray(fbItems.data)) recentCreatedItems = fbItems.data;
+  }
   const deltaBookings = (deltaBookingsRes && deltaBookingsRes.data) || [];
   const fetchedNotifs = (notifsRes && notifsRes.data) || [];
 
@@ -8111,6 +8120,10 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
       updated_at: nowIso
     };
 
+    if (primaryOrder._isOfflineQueued || String(primaryOrder.id || '').startsWith('offline-')) {
+      await ensureOrderPersistedInCloud(primaryOrder).catch(() => null);
+    }
+
     if (siblingOrderIds.length > 0) {
       const { error: moveErr } = await insforge.database
         .from('order_items')
@@ -8123,13 +8136,13 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
       .from('orders')
       .update(primaryFinancials)
       .eq('id', primaryOrder.id);
-    if (totalErr && (totalErr.code === '42703' || (totalErr.message || '').includes('does not exist'))) {
-      console.warn('[Table Settle] Extended financial columns missing in orders table (42703). Retrying with baseline total.');
-      const baselineFinancials = {
-        total_amount: grandTotal,
-        updated_at: nowIso
-      };
-      const fallbackTotalRes = await insforge.database.from('orders').update(baselineFinancials).eq('id', primaryOrder.id);
+    if (totalErr && isMissingColumnError(totalErr)) {
+      console.warn('[Table Settle] Extended financial columns missing in orders table. Retrying without extended columns.');
+      const fallbackFinancials = stripExtendedOrderColumns(primaryFinancials);
+      let fallbackTotalRes = await insforge.database.from('orders').update(fallbackFinancials).eq('id', primaryOrder.id);
+      if (fallbackTotalRes.error && isMissingColumnError(fallbackTotalRes.error)) {
+        fallbackTotalRes = await insforge.database.from('orders').update({ total_amount: grandTotal, updated_at: nowIso }).eq('id', primaryOrder.id);
+      }
       totalErr = fallbackTotalRes.error;
     }
     if (totalErr) throw totalErr;
@@ -8143,12 +8156,28 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
       }).catch(() => {});
     }
 
-    const { data: rpcResult, error: rpcError } = await insforge.database.rpc('settle_order_atomic', {
+    let { data: rpcResult, error: rpcError } = await insforge.database.rpc('settle_order_atomic', {
       p_order_id: primaryOrder.id,
       p_payment_method: validMethod,
       p_notes: finalBillOrder.notes,
       p_idempotency_key: settleIdempotencyKey
     });
+
+    if (rpcError && String(rpcError.message || '').includes('ORDER_NOT_FOUND') && (typeof navigator === 'undefined' || navigator.onLine)) {
+      primaryOrder.total_amount = grandTotal;
+      primaryOrder.notes = finalBillOrder.notes;
+      const persisted = await ensureOrderPersistedInCloud(primaryOrder).catch(() => null);
+      if (persisted?.id) {
+        const retry = await insforge.database.rpc('settle_order_atomic', {
+          p_order_id: primaryOrder.id,
+          p_payment_method: validMethod,
+          p_notes: finalBillOrder.notes,
+          p_idempotency_key: settleIdempotencyKey
+        });
+        rpcResult = retry.data;
+        rpcError = retry.error;
+      }
+    }
 
     if (rpcError) {
       const msg = String(rpcError.message || '');
@@ -8325,12 +8354,26 @@ async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '
   // 1. ATOMIC SETTLEMENT IN DATABASE FIRST VIA settle_order_atomic RPC
   let rpcResult = null;
   try {
-    const { data: settleData, error: rpcError } = await insforge.database.rpc('settle_order_atomic', {
+    if (order._isOfflineQueued || String(order.id || '').startsWith('offline-')) {
+      await ensureOrderPersistedInCloud(order).catch(() => null);
+    }
+
+    const invokeHeldSettle = async () => insforge.database.rpc('settle_order_atomic', {
       p_order_id: order.id,
       p_payment_method: validMethod,
       p_notes: updatedNotes,
       p_idempotency_key: settleIdempotencyKey
     });
+
+    let { data: settleData, error: rpcError } = await invokeHeldSettle();
+    if (rpcError && String(rpcError.message || '').includes('ORDER_NOT_FOUND') && (typeof navigator === 'undefined' || navigator.onLine)) {
+      const persisted = await ensureOrderPersistedInCloud(order).catch(() => null);
+      if (persisted?.id) {
+        const retryHeld = await invokeHeldSettle();
+        settleData = retryHeld.data;
+        rpcError = retryHeld.error;
+      }
+    }
     rpcResult = settleData;
 
     if (rpcError) {
@@ -9604,6 +9647,131 @@ async function confirmHeldTableOrder(tableNum) {
   }
 }
 
+async function ensureOrderPersistedInCloud(billObj) {
+  if (!billObj) return null;
+  if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+
+  // 1. Flush offline queue first in case ORDER_CREATE is pending for this order
+  try {
+    if (typeof offlineSync !== 'undefined' && offlineSync.triggerSync && offlineSync.isOnline()) {
+      await offlineSync.triggerSync();
+      const mappedId = offlineSync.resolveServerOrderId?.(billObj.id);
+      if (mappedId && String(mappedId) !== String(billObj.id)) {
+        const oldTempId = billObj.id;
+        billObj.id = mappedId;
+        getItemsForOrder(oldTempId).forEach(it => { it.order_id = mappedId; });
+      }
+    }
+  } catch (e) {}
+
+  const resolvedUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(String(billObj.id || ''));
+
+  // 2. Check if order already exists in Supabase
+  if (resolvedUuid) {
+    try {
+      const { data: existing } = await insforge.database
+        .from('orders')
+        .select('id, order_number, status, payment_status, ticket_status')
+        .eq('id', billObj.id)
+        .maybeSingle();
+      if (existing && existing.id) {
+        billObj._isOfflineQueued = false;
+        return existing;
+      }
+    } catch (e) {}
+  }
+
+  // 3. Insert order header directly into Supabase (with PGRST204/42703 & ticket_status fallbacks)
+  const payload = {
+    ...(resolvedUuid ? { id: billObj.id } : {}),
+    order_number: billObj.order_number || getTodayDailyOrderNumber(),
+    customer_name: billObj.customer_name || 'Walk-in Guest',
+    customer_phone: billObj.customer_phone || '9999999999',
+    order_type: billObj.order_type || 'table',
+    table_number: billObj.table_number ?? null,
+    total_amount: Number(billObj.total_amount || 0),
+    subtotal_amount: Number(billObj.subtotal_amount || billObj.total_amount || 0),
+    discount_pct: Number(billObj.discount_pct || 0),
+    discount_amount: Number(billObj.discount_amount || 0),
+    taxable_amount: Number(billObj.taxable_amount || 0),
+    cgst_amount: Number(billObj.cgst_amount || 0),
+    sgst_amount: Number(billObj.sgst_amount || 0),
+    delivery_fee: Number(billObj.delivery_fee || 0),
+    packaging_fee: Number(billObj.packaging_fee || 0),
+    round_off_amount: Number(billObj.round_off_amount || 0),
+    payment_method: billObj.payment_method || 'cash',
+    status: billObj.status || 'confirmed',
+    payment_status: 'unpaid',
+    ticket_status: billObj.ticket_status || 'BILLED',
+    notes: billObj.notes || null,
+    idempotency_key: billObj.idempotency_key || `pos_sync_${billObj.id}`,
+    created_at: billObj.created_at || new Date().toISOString(),
+    updated_at: new Date().toISOString()
+  };
+
+  let insRes = await insforge.database.from('orders').insert([payload]).select().single();
+  if (insRes.error && (insRes.error.message || '').includes('ticket_status')) {
+    const noTicket = { ...payload };
+    delete noTicket.ticket_status;
+    insRes = await insforge.database.from('orders').insert([noTicket]).select().single();
+  }
+  if (insRes.error && isMissingColumnError(insRes.error)) {
+    const basePayload = {
+      ...(resolvedUuid ? { id: billObj.id } : {}),
+      order_number: payload.order_number,
+      customer_name: payload.customer_name,
+      customer_phone: payload.customer_phone,
+      order_type: payload.order_type,
+      table_number: payload.table_number,
+      total_amount: payload.total_amount,
+      payment_method: payload.payment_method,
+      status: payload.status,
+      payment_status: payload.payment_status,
+      notes: payload.notes,
+      idempotency_key: payload.idempotency_key,
+      created_at: payload.created_at,
+      updated_at: payload.updated_at
+    };
+    insRes = await insforge.database.from('orders').insert([basePayload]).select().single();
+  }
+  if (insRes.error || !insRes.data) {
+    return null;
+  }
+
+  const serverOrder = insRes.data;
+  const oldId = billObj.id;
+  billObj.id = serverOrder.id;
+  billObj._isOfflineQueued = false;
+
+  // 4. Sync order_items if missing in Supabase
+  try {
+    const localItems = getItemsForOrder(oldId);
+    if (localItems.length > 0) {
+      const { data: existingItems } = await insforge.database.from('order_items').select('id').eq('order_id', serverOrder.id);
+      if (!existingItems || existingItems.length === 0) {
+        const rows = localItems.map(it => ({
+          order_id: serverOrder.id,
+          menu_item_id: it.menu_item_id || null,
+          item_name: it.item_name || it.name || 'Item',
+          quantity: Number(it.quantity || it.qty || 1),
+          unit_price: Number(it.unit_price || it.price || 0),
+          line_total: Number(it.line_total ?? (Number(it.unit_price || it.price || 0) * Number(it.quantity || it.qty || 1)))
+        }));
+        await insforge.database.from('order_items').insert(rows);
+      }
+      localItems.forEach(it => { it.order_id = serverOrder.id; });
+    }
+  } catch (e) {}
+
+  try {
+    if (typeof offlineSync !== 'undefined' && offlineSync.removeJobByOrderId) {
+      offlineSync.removeJobByOrderId(oldId);
+    }
+  } catch (e) {}
+  persistOrdersCache();
+  return serverOrder;
+}
+
 async function settleBill(billId, paymentMethod = 'cash', txnRef = '', idempotencyKey = null, autoPrintBill = false) {
   if (isSettlingTableBill) return { success: false, error: 'SETTLEMENT_IN_PROGRESS' };
   isSettlingTableBill = true;
@@ -9645,21 +9813,43 @@ async function settleBill(billId, paymentMethod = 'cash', txnRef = '', idempoten
       .trim();
     const updatedNotes = `${baseNotes} [PAYMENT: ${validMethod}]${upiRefNote} [SETTLED_AT: ${updatedAt}]`.trim();
 
-    // 1. Atomic database settlement via settle_order_atomic RPC
+    // 1. If bill exists only locally/offline queue, persist it to Supabase before atomic settlement
+    if (bill._isOfflineQueued || String(bill.id || '').startsWith('offline-')) {
+      const synced = await ensureOrderPersistedInCloud(bill).catch(() => null);
+      if (synced?.id) {
+        bill.id = synced.id;
+        bill._isOfflineQueued = false;
+      }
+    }
+
+    // 2. Atomic database settlement via settle_order_atomic RPC
     let rpcResult = null;
     let rpcError = null;
     let rpcResponse = null;
 
+    const invokeSettleRpc = async () => insforge.database.rpc('settle_order_atomic', {
+      p_order_id: bill.id,
+      p_payment_method: validMethod,
+      p_notes: updatedNotes,
+      p_idempotency_key: settleIdempotencyKey
+    });
+
     try {
-      const res = await insforge.database.rpc('settle_order_atomic', {
-        p_order_id: bill.id,
-        p_payment_method: validMethod,
-        p_notes: updatedNotes,
-        p_idempotency_key: settleIdempotencyKey
-      });
+      const res = await invokeSettleRpc();
       rpcResponse = res;
       rpcResult = res.data;
       rpcError = res.error;
+
+      // Auto-recover when order row wasn't yet committed in Supabase (e.g. earlier schema/offline fallback)
+      if (rpcError && String(rpcError.message || '').includes('ORDER_NOT_FOUND') && (typeof navigator === 'undefined' || navigator.onLine)) {
+        const persisted = await ensureOrderPersistedInCloud(bill).catch(() => null);
+        if (persisted?.id) {
+          const retryRes = await invokeSettleRpc();
+          rpcResponse = retryRes;
+          rpcResult = retryRes.data;
+          rpcError = retryRes.error;
+        }
+      }
     } catch (ex) {
       rpcError = ex;
     }
@@ -14229,7 +14419,7 @@ async function ensureOrderItemsLoaded(orderIds, options = {}) {
           .from('order_items')
           .select(ORDER_ITEM_SELECT_COLUMNS)
           .in('order_id', batch);
-        if (itemErr && (itemErr.code === '42703' || (itemErr.message || '').includes('does not exist'))) {
+        if (itemErr && isMissingColumnError(itemErr)) {
           const baseRes = await insforge.database
             .from('order_items')
             .select(ORDER_ITEM_BASE_COLUMNS)
@@ -22255,10 +22445,8 @@ async function buildOrderFromPos(action) {
             .select()
             .single();
         }
-        if (updateRes.error && (updateRes.error.code === '42703' || (updateRes.error.message || '').includes('does not exist'))) {
-          const baseUpd = { ...updateData };
-          delete baseUpd.payment_breakdown;
-          delete baseUpd.tax_breakdown;
+        if (updateRes.error && isMissingColumnError(updateRes.error)) {
+          const baseUpd = stripExtendedOrderColumns(updateData);
           updateRes = await insforge.database.from('orders').update(baseUpd).eq('id', posEditingOrderId).select().single();
         }
         if (updateRes.error) {
@@ -22290,8 +22478,8 @@ async function buildOrderFromPos(action) {
           const { error: delItemsErr } = await insforge.database.from('order_items').delete().eq('order_id', posEditingOrderId);
           if (delItemsErr) throw delItemsErr;
           let { data: insItems, error: insErr } = await insforge.database.from('order_items').insert(itemRows).select();
-          if (insErr && (insErr.code === '42703' || (insErr.message || '').includes('does not exist'))) {
-            const stripped = itemRows.map(({ item_uuid, variant_id, modifier_selections, ...rest }) => rest);
+          if (insErr && isMissingColumnError(insErr)) {
+            const stripped = stripExtendedOrderItemRows(itemRows);
             const retryRes = await insforge.database.from('order_items').insert(stripped).select();
             insItems = retryRes.data;
             insErr = retryRes.error;
@@ -22403,8 +22591,8 @@ async function buildOrderFromPos(action) {
       delete fallbackData.ticket_status;
       insertRes = await insforge.database.from('orders').insert([fallbackData]).select().single();
     }
-    if (insertRes.error && (insertRes.error.code === '42703' || (insertRes.error.message || '').includes('does not exist'))) {
-      console.warn('[POS Insert] Extended columns missing in DB (42703). Retrying with baseline schema payload.');
+    if (insertRes.error && isMissingColumnError(insertRes.error)) {
+      console.warn('[POS Insert] Extended columns missing in DB. Retrying with baseline schema payload.');
       const baselineData = {
         order_number: orderData.order_number,
         customer_name: orderData.customer_name,
@@ -22412,6 +22600,14 @@ async function buildOrderFromPos(action) {
         order_type: orderData.order_type,
         table_number: orderData.table_number,
         total_amount: orderData.total_amount,
+        subtotal_amount: orderData.subtotal_amount || 0,
+        discount_pct: orderData.discount_pct || 0,
+        discount_amount: orderData.discount_amount || 0,
+        taxable_amount: orderData.taxable_amount || 0,
+        cgst_amount: orderData.cgst_amount || 0,
+        sgst_amount: orderData.sgst_amount || 0,
+        delivery_fee: orderData.delivery_fee || 0,
+        round_off_amount: orderData.round_off_amount || 0,
         payment_method: orderData.payment_method,
         status: orderData.status,
         payment_status: orderData.payment_status,
@@ -22475,8 +22671,8 @@ async function buildOrderFromPos(action) {
   if (!cloudInsertFailed) {
     try {
       let res = await insforge.database.from('order_items').insert(itemRows).select();
-      if (res.error && (res.error.code === '42703' || (res.error.message || '').includes('does not exist'))) {
-        const strippedRows = itemRows.map(({ item_uuid, variant_id, modifier_selections, ...rest }) => rest);
+      if (res.error && isMissingColumnError(res.error)) {
+        const strippedRows = stripExtendedOrderItemRows(itemRows);
         res = await insforge.database.from('order_items').insert(strippedRows).select();
       }
       if (res.error) throw res.error;

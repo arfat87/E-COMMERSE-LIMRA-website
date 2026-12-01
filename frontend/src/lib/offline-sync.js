@@ -146,6 +146,42 @@ export function classifyError(err, response = null) {
   return ERROR_TYPES.NETWORK;
 }
 
+/**
+ * Detects Postgres (42703) or PostgREST schema-cache (PGRST204) missing-column errors
+ * when frontend payloads include columns from unapplied migrations.
+ */
+export function isMissingColumnError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || err.details || err || '').toLowerCase();
+  return (
+    code === '42703' ||
+    code === 'PGRST204' ||
+    (msg.includes('column') && msg.includes('does not exist')) ||
+    msg.includes('schema cache') ||
+    msg.includes('could not find the')
+  );
+}
+
+export function stripExtendedOrderColumns(payload = {}) {
+  const clean = { ...payload };
+  delete clean.payment_breakdown;
+  delete clean.tax_breakdown;
+  delete clean.store_id;
+  delete clean.cashier_name;
+  return clean;
+}
+
+export function stripExtendedOrderItemRows(rows = []) {
+  return (Array.isArray(rows) ? rows : []).map((row) => {
+    const clean = { ...row };
+    delete clean.item_uuid;
+    delete clean.variant_id;
+    delete clean.modifier_selections;
+    return clean;
+  });
+}
+
 // ═════════════════════════════════════════════════════════════════
 // INDEXEDDB STORAGE ADAPTER (WITH LOCALSTORAGE DUAL-WRITE)
 // ═════════════════════════════════════════════════════════════════
@@ -443,12 +479,32 @@ class OfflineSyncEngine {
       const localQueue = this.loadQueue(qKey);
       const idbQueue = await this.loadQueueFromIDB(qKey).catch(() => null);
 
+      const isSchemaRecoverableErr = (job) => {
+        if (!job || job.status !== 'failed') return false;
+        const msg = String(job.error || '').toLowerCase();
+        return (
+          msg.includes('pgrst204') ||
+          msg.includes('schema cache') ||
+          msg.includes('42703') ||
+          msg.includes('does not exist') ||
+          msg.includes('payment_breakdown') ||
+          msg.includes('tax_breakdown') ||
+          msg.includes('store_id')
+        );
+      };
+
       const mergedMap = new Map();
       for (const job of localQueue) {
         if (!job || !job.id) continue;
         const copy = { ...job };
         if (copy.status === 'syncing' && !this.isSyncing) {
           copy.status = 'pending';
+          resetOrphansCount++;
+        } else if (isSchemaRecoverableErr(copy)) {
+          copy.status = 'pending';
+          copy.attempts = 0;
+          copy.error = null;
+          copy.errorType = null;
           resetOrphansCount++;
         }
         mergedMap.set(String(copy.id), copy);
@@ -461,6 +517,11 @@ class OfflineSyncEngine {
           delete copy.queueName;
           if (copy.status === 'syncing' && !this.isSyncing) {
             copy.status = 'pending';
+          } else if (isSchemaRecoverableErr(copy)) {
+            copy.status = 'pending';
+            copy.attempts = 0;
+            copy.error = null;
+            copy.errorType = null;
           }
           if (!mergedMap.has(String(copy.id))) {
             mergedMap.set(String(copy.id), copy);
@@ -952,7 +1013,10 @@ class OfflineSyncEngine {
             }
             return copy;
           });
-          const insRes = await db.from('order_items').insert(itemsToInsert);
+          let insRes = await db.from('order_items').insert(itemsToInsert);
+          if (insRes?.error && isMissingColumnError(insRes.error)) {
+            insRes = await db.from('order_items').insert(stripExtendedOrderItemRows(itemsToInsert));
+          }
           if (!insRes?.error) {
             insertedItems = Array.isArray(insRes?.data) ? insRes.data : itemsToInsert;
           }
@@ -1334,14 +1398,23 @@ class OfflineSyncEngine {
                 delete fallback.ticket_status;
                 insRes = await db.from('orders').insert([fallback]).select().single();
               }
-              if (insRes.error && (insRes.error.code === '42703' || (insRes.error.message || '').includes('does not exist'))) {
+              if (insRes.error && isMissingColumnError(insRes.error)) {
                 const baseline = {
+                  ...(originalLocalId && !String(originalLocalId).startsWith('offline-') ? { id: originalLocalId } : {}),
                   order_number: orderPayload.order_number,
                   customer_name: orderPayload.customer_name,
                   customer_phone: orderPayload.customer_phone,
                   order_type: orderPayload.order_type,
                   table_number: orderPayload.table_number,
                   total_amount: orderPayload.total_amount,
+                  subtotal_amount: orderPayload.subtotal_amount || 0,
+                  discount_pct: orderPayload.discount_pct || 0,
+                  discount_amount: orderPayload.discount_amount || 0,
+                  taxable_amount: orderPayload.taxable_amount || 0,
+                  cgst_amount: orderPayload.cgst_amount || 0,
+                  sgst_amount: orderPayload.sgst_amount || 0,
+                  delivery_fee: orderPayload.delivery_fee || 0,
+                  round_off_amount: orderPayload.round_off_amount || 0,
                   payment_method: orderPayload.payment_method,
                   status: orderPayload.status,
                   payment_status: orderPayload.payment_status,
@@ -1377,7 +1450,10 @@ class OfflineSyncEngine {
                     }
                     return copy;
                   });
-                  await db.from('order_items').insert(itemsToInsert);
+                  let itemsRes = await db.from('order_items').insert(itemsToInsert);
+                  if (itemsRes?.error && isMissingColumnError(itemsRes.error)) {
+                    await db.from('order_items').insert(stripExtendedOrderItemRows(itemsToInsert));
+                  }
                 }
                 resOk = true;
               }
@@ -1443,15 +1519,22 @@ class OfflineSyncEngine {
               result = cloudOrder;
               resOk = true;
             } else {
-              const updRes = await db.from('orders').update(job.payload.updateData).eq('id', targetOrderId).select().single();
+              let updRes = await db.from('orders').update(job.payload.updateData).eq('id', targetOrderId).select().single();
+              if (updRes.error && isMissingColumnError(updRes.error)) {
+                updRes = await db.from('orders').update(stripExtendedOrderColumns(job.payload.updateData)).eq('id', targetOrderId).select().single();
+              }
               if (updRes.error) throw updRes.error;
               result = updRes.data;
               if (Array.isArray(job.payload.items)) {
                 const { error: delItemsErr } = await db.from('order_items').delete().eq('order_id', targetOrderId);
                 if (delItemsErr) throw delItemsErr;
                 if (job.payload.items.length > 0) {
-                  const { error: insItemsErr } = await db.from('order_items').insert(job.payload.items.map(i => ({ ...i, order_id: targetOrderId })));
-                  if (insItemsErr) throw insItemsErr;
+                  const mappedItems = job.payload.items.map(i => ({ ...i, order_id: targetOrderId }));
+                  let insItemsRes = await db.from('order_items').insert(mappedItems);
+                  if (insItemsRes.error && isMissingColumnError(insItemsRes.error)) {
+                    insItemsRes = await db.from('order_items').insert(stripExtendedOrderItemRows(mappedItems));
+                  }
+                  if (insItemsRes.error) throw insItemsRes.error;
                 }
               }
               resOk = true;
@@ -1511,7 +1594,10 @@ class OfflineSyncEngine {
                     }
                     return copy;
                   });
-                  await db.from('order_items').insert(itemsToInsert);
+                  let recItemsRes = await db.from('order_items').insert(itemsToInsert);
+                  if (recItemsRes?.error && isMissingColumnError(recItemsRes.error)) {
+                    await db.from('order_items').insert(stripExtendedOrderItemRows(itemsToInsert));
+                  }
                 }
               }
               result = cloudOrder;
@@ -1523,7 +1609,10 @@ class OfflineSyncEngine {
                   await db.from('orders').update({ status: 'delivered', payment_status: 'paid', ticket_status: 'CLOSED' }).eq('id', sId);
                 }
               }
-              const cRes = await db.from('orders').update(job.payload.updatePayload).eq('id', targetOrderId).select().single();
+              let cRes = await db.from('orders').update(job.payload.updatePayload).eq('id', targetOrderId).select().single();
+              if (cRes.error && isMissingColumnError(cRes.error)) {
+                cRes = await db.from('orders').update(stripExtendedOrderColumns(job.payload.updatePayload)).eq('id', targetOrderId).select().single();
+              }
               if (cRes.error) throw cRes.error;
               result = cRes.data;
 
@@ -1538,7 +1627,10 @@ class OfflineSyncEngine {
                     }
                     return copy;
                   });
-                  await db.from('order_items').insert(itemsToInsert);
+                  let insRes2 = await db.from('order_items').insert(itemsToInsert);
+                  if (insRes2?.error && isMissingColumnError(insRes2.error)) {
+                    await db.from('order_items').insert(stripExtendedOrderItemRows(itemsToInsert));
+                  }
                 }
               }
               resOk = true;
