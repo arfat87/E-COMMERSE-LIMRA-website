@@ -32,6 +32,7 @@ const {
   QUEUE_KEYS,
   POS_MUTATION_TYPES,
   isMissingColumnError,
+  isOrderStatusConstraintError,
   stripExtendedOrderColumns,
   stripExtendedOrderItemRows
 } = await import('../../frontend/src/lib/offline-sync.js');
@@ -220,5 +221,81 @@ describe('PGRST204 Fallback, Sync-Before-Settle & Offline Queue Recovery', () =>
     assert.match(adminSrc, /if \(order\._isOfflineQueued \|\| String\(order\.id \|\| ''\)\.startsWith\('offline-'\)\)/);
     assert.match(adminSrc, /rpcError && String\(rpcError\.message \|\| ''\)\.includes\('ORDER_NOT_FOUND'\)/);
     assert.match(adminSrc, /isMissingColumnError\(insertRes\.error\)/);
+    assert.match(adminSrc, /isOrderStatusConstraintError\(insertRes\.error\)/);
+  });
+
+  it('7. syncAdminMutations falls back to status=confirmed + ticket_status=HOLD when orders_status_check (23514) rejects status=hold', async () => {
+    memStorage.clear();
+    assert.equal(isOrderStatusConstraintError({ code: '23514', message: 'new row violates check constraint "orders_status_check"' }), true);
+    assert.equal(isOrderStatusConstraintError({ code: '42501', message: 'forbidden' }), false);
+
+    const holdUuid = '22222222-3333-4444-8555-666666666666';
+    const seenStatuses = [];
+
+    const mockDb = {
+      from(table) {
+        if (table === 'orders') {
+          return {
+            select() {
+              return { eq() { return { maybeSingle: async () => ({ data: null, error: null }) }; } };
+            },
+            insert(rows) {
+              const row = rows[0];
+              seenStatuses.push(`${row.status}|${row.ticket_status}`);
+              return {
+                select() {
+                  return {
+                    single: async () => {
+                      if ('payment_breakdown' in row) {
+                        return { data: null, error: { code: 'PGRST204', message: "Could not find the 'payment_breakdown' column of 'orders' in the schema cache" } };
+                      }
+                      if (row.status === 'hold') {
+                        return { data: null, error: { code: '23514', message: 'new row for relation "orders" violates check constraint "orders_status_check"' } };
+                      }
+                      return { data: { ...row, id: row.id || holdUuid }, error: null };
+                    }
+                  };
+                }
+              };
+            }
+          };
+        }
+        if (table === 'order_items') {
+          return { insert: async (rows) => ({ data: rows, error: null }) };
+        }
+        return {};
+      }
+    };
+
+    const prevInsforge = globalThis.window.insforge;
+    globalThis.window.insforge = { database: mockDb };
+    try {
+      offlineSync.enqueuePosOrderCreate({
+        orderData: {
+          id: holdUuid,
+          order_number: 91,
+          customer_name: 'Table 5',
+          customer_phone: '9999999999',
+          order_type: 'table',
+          table_number: 5,
+          total_amount: 180,
+          payment_method: 'cash',
+          payment_breakdown: [{ method: 'cash', amount: 180 }],
+          status: 'hold',
+          payment_status: 'unpaid',
+          ticket_status: 'HOLD',
+          created_at: new Date().toISOString(),
+          updated_at: new Date().toISOString()
+        },
+        items: [{ order_id: holdUuid, item_name: 'Roti', quantity: 2, unit_price: 20, line_total: 40 }],
+        idempotencyKey: 'pos_create_' + holdUuid
+      });
+
+      const res = await offlineSync.syncAdminMutations();
+      assert.equal(res.synced, 1);
+      assert.deepEqual(seenStatuses, ['hold|HOLD', 'hold|HOLD', 'confirmed|HOLD']);
+    } finally {
+      globalThis.window.insforge = prevInsforge;
+    }
   });
 });

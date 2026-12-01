@@ -1,6 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
 import { resolveApiUrl } from "./api-base.js";
-import { offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError, isMissingColumnError, stripExtendedOrderColumns, stripExtendedOrderItemRows } from "./offline-sync.js";
+import { offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError, isMissingColumnError, isOrderStatusConstraintError, stripExtendedOrderColumns, stripExtendedOrderItemRows, ensureHoldTagInNotes, stripHoldTagFromNotes } from "./offline-sync.js";
 import {
   getOrFetchRef,
   invalidateRefCache,
@@ -16,8 +16,11 @@ export {
   ERROR_TYPES,
   classifyError,
   isMissingColumnError,
+  isOrderStatusConstraintError,
   stripExtendedOrderColumns,
   stripExtendedOrderItemRows,
+  ensureHoldTagInNotes,
+  stripHoldTagFromNotes,
   getOrFetchRef,
   invalidateRefCache,
   invalidateAllRefCaches,

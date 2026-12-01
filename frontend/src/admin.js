@@ -1,7 +1,7 @@
 import './style.css';
 import './admin.css';
 import { Chart, registerables } from 'chart.js';
-import { insforge, getMenuOverrides, saveMenuOverride, uploadDishPhotoToStorage, getCoupons, saveCoupon, deleteCoupon, redeemCoupon, getCombos, saveCombo, deleteCombo, getCustomDishes, saveCustomDish, deleteCustomDish, getDeliveryAreas, getCustomerOrders, invalidateRefCache, offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError, isMissingColumnError, stripExtendedOrderColumns, stripExtendedOrderItemRows } from './lib/insforge.js';
+import { insforge, getMenuOverrides, saveMenuOverride, uploadDishPhotoToStorage, getCoupons, saveCoupon, deleteCoupon, redeemCoupon, getCombos, saveCombo, deleteCombo, getCustomDishes, saveCustomDish, deleteCustomDish, getDeliveryAreas, getCustomerOrders, invalidateRefCache, offlineSync, POS_MUTATION_TYPES, ERROR_TYPES, classifyError, isMissingColumnError, isOrderStatusConstraintError, stripExtendedOrderColumns, stripExtendedOrderItemRows, ensureHoldTagInNotes, stripHoldTagFromNotes } from './lib/insforge.js';
 import { compressDishImage, formatFileSize, COMPRESSION_LIMITS } from './lib/image-optimizer.js';
 import { PaymentService } from './lib/payments.js';
 import { menuItems, categoryImages, categoryLabels, categoryEmojis, categoryTabOrder } from './data/menu.js';
@@ -210,6 +210,7 @@ const knownNotificationIds = new Set();
 const knownOrderIds = new Set();
 let activeNotifications = [];
 let quickAdjusterInitialized = false;
+let posBillingMounted = false;
 
 // ═══════════════════════════════════════
 // REAL-TIME NOTIFICATION STATE & CHIME
@@ -289,7 +290,7 @@ function renderNotifications() {
           statusChip = '<span style="font-size:0.75rem;padding:1px 6px;border-radius:999px;background:#ecfdf5;color:#059669;font-weight:700;">✓ Settled</span>';
         } else if (ord.status === 'cancelled') {
           statusChip = '<span style="font-size:0.75rem;padding:1px 6px;border-radius:999px;background:#fef2f2;color:#dc2626;font-weight:700;">✕ Cancelled</span>';
-        } else if (ord.status === 'hold') {
+        } else if (ord.status === 'hold' || ord.ticket_status === 'HOLD') {
           statusChip = '<span style="font-size:0.75rem;padding:1px 6px;border-radius:999px;background:#fffbeb;color:#d97706;font-weight:700;">⏸️ Hold</span>';
         } else {
           statusChip = '<span style="font-size:0.75rem;padding:1px 6px;border-radius:999px;background:#eef2ff;color:#4f46e5;font-weight:700;">● Active</span>';
@@ -2374,7 +2375,7 @@ function renderStats() {
     // All-time stats
     if (o.status === 'pending') allPending++;
     if (o.status === 'delivered') allDelivered++;
-    if (o.status === 'hold') {
+    if (!isCancelled && !isClosed && !isPaid && o.ticket_status !== 'BILLED' && (o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]'))) {
       heldOrdersCount++;
       heldTotalAmount += orderTotal;
     }
@@ -4627,7 +4628,7 @@ function getFilteredOrders() {
 
   if (statusFilter !== 'all') {
     if (statusFilter === 'hold') {
-      filtered = filtered.filter(o => o.status === 'hold' || o.status === 'merged');
+      filtered = filtered.filter(o => (!['delivered', 'cancelled'].includes(o.status) && o.ticket_status !== 'CLOSED' && o.ticket_status !== 'CANCELLED' && o.ticket_status !== 'BILLED' && o.payment_status !== 'paid' && (o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]'))) || o.status === 'merged');
     } else {
       filtered = filtered.filter(o => o.status === statusFilter);
     }
@@ -4805,13 +4806,13 @@ function renderOrdersTable() {
           <td>
             <strong style="font-size:1rem;color:#1e293b;">${fmtMoney(order.total_amount)}</strong>
           </td>
-          <td>${statusPill(order.status, isTable)}</td>
+          <td>${statusPill((!['delivered', 'cancelled'].includes(order.status) && order.ticket_status !== 'CLOSED' && order.ticket_status !== 'CANCELLED' && order.ticket_status !== 'BILLED' && order.payment_status !== 'paid' && (order.status === 'hold' || order.ticket_status === 'HOLD' || String(order.notes || '').includes('[HOLD]'))) ? 'hold' : order.status, isTable)}</td>
           <td>${paymentStatusPill(order.payment_status || 'unpaid')}</td>
           <td style="font-size:0.8rem;color:var(--adm-muted);">${fmtDateShort(order.created_at)}</td>
           <td style="text-align:right;padding-right:1.25rem;">
             <div style="display:inline-flex;gap:0.35rem;align-items:center;justify-content:flex-end;flex-wrap:wrap;">
               <!-- ⏸️ / ▶️ MANUAL HOLD / RELEASE ACTION BUTTON -->
-              ${order.status === 'hold' ? `
+              ${(!['delivered', 'cancelled'].includes(order.status) && order.ticket_status !== 'CLOSED' && order.ticket_status !== 'CANCELLED' && order.ticket_status !== 'BILLED' && order.payment_status !== 'paid' && (order.status === 'hold' || order.ticket_status === 'HOLD' || String(order.notes || '').includes('[HOLD]'))) ? `
                 <button type="button" class="adm-btn adm-btn-outline adm-btn-sm toggle-hold-order-btn" data-order-id="${order.id}" data-action="release" style="color:#d97706;border-color:#fde68a;background:#fffbeb;padding:.3rem .55rem;font-size:0.75rem;font-weight:700;" title="Release Hold and send to Kitchen">
                   ▶️ Release
                 </button>
@@ -5015,18 +5016,36 @@ async function toggleOrderHoldStatus(orderId, targetActionOrStatus) {
     order.ticket_status = 'HOLD';
     order.updated_at = new Date().toISOString();
 
-    // 2. Attempt cloud DB update safely
+    // 2. Attempt cloud DB update safely with full schema fallback
     try {
-      let { error } = await insforge.database
-        .from('orders')
-        .update({ status: 'hold', ticket_status: 'HOLD', updated_at: order.updated_at })
-        .eq('id', order.id);
-      if (error && (error.message || '').includes('ticket_status')) {
-        const retry = await insforge.database
+      let holdPayload = { status: 'hold', ticket_status: 'HOLD', updated_at: order.updated_at };
+      let missingTicketStatus = false;
+      let error = null;
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const res = await insforge.database
           .from('orders')
-          .update({ status: 'hold', updated_at: order.updated_at })
+          .update(holdPayload)
           .eq('id', order.id);
-        error = retry.error;
+        error = res.error;
+        if (!error) break;
+        if (isOrderStatusConstraintError(error) && holdPayload.status === 'hold') {
+          holdPayload = {
+            status: 'confirmed',
+            notes: ensureHoldTagInNotes(holdPayload.notes ?? order.notes),
+            updated_at: order.updated_at
+          };
+          if (!missingTicketStatus) holdPayload.ticket_status = 'HOLD';
+          order.notes = holdPayload.notes;
+          continue;
+        }
+        if ((error.message || '').toLowerCase().includes('ticket_status') && !missingTicketStatus) {
+          missingTicketStatus = true;
+          delete holdPayload.ticket_status;
+          holdPayload.notes = ensureHoldTagInNotes(holdPayload.notes ?? order.notes);
+          order.notes = holdPayload.notes;
+          continue;
+        }
+        break;
       }
       if (error) console.warn('[Hold Order] Cloud update warning (saved locally):', error);
     } catch (err) {
@@ -5041,17 +5060,29 @@ async function toggleOrderHoldStatus(orderId, targetActionOrStatus) {
     order.status = 'confirmed';
     order.ticket_status = 'OPEN';
     order.updated_at = new Date().toISOString();
+    const hasHoldTag = String(order.notes || '').includes('[HOLD]');
+    if (hasHoldTag) {
+      order.notes = stripHoldTagFromNotes(order.notes);
+    }
 
     // 2. Attempt cloud DB update safely
     try {
+      const releasePayload = {
+        status: 'confirmed',
+        ticket_status: 'OPEN',
+        updated_at: order.updated_at,
+        ...(hasHoldTag ? { notes: order.notes } : {})
+      };
       let { error } = await insforge.database
         .from('orders')
-        .update({ status: 'confirmed', ticket_status: 'OPEN', updated_at: order.updated_at })
+        .update(releasePayload)
         .eq('id', order.id);
-      if (error && (error.message || '').includes('ticket_status')) {
+      if (error && (error.message || '').toLowerCase().includes('ticket_status')) {
+        const retryPayload = { ...releasePayload };
+        delete retryPayload.ticket_status;
         const retry = await insforge.database
           .from('orders')
-          .update({ status: 'confirmed', updated_at: order.updated_at })
+          .update(retryPayload)
           .eq('id', order.id);
         error = retry.error;
       }
@@ -5394,23 +5425,59 @@ async function updateOrderStatus(orderId, newStatus) {
   const updates = { status: newStatus };
   if (newStatus === 'cancelled') {
     updates.ticket_status = 'CANCELLED';
+    if (existingOrder && String(existingOrder.notes || '').includes('[HOLD]')) {
+      updates.notes = stripHoldTagFromNotes(existingOrder.notes);
+    }
   } else if (newStatus === 'hold') {
     updates.ticket_status = 'HOLD';
+    if (existingOrder) {
+      updates.notes = ensureHoldTagInNotes(existingOrder.notes);
+    }
   } else if (newStatus === 'delivered' || newStatus === 'completed' || newStatus === 'closed') {
     if (existingOrder && existingOrder.payment_status === 'paid') {
       updates.ticket_status = 'CLOSED';
     } else {
       updates.ticket_status = 'BILLED';
     }
+    if (existingOrder && String(existingOrder.notes || '').includes('[HOLD]')) {
+      updates.notes = stripHoldTagFromNotes(existingOrder.notes);
+    }
+  } else if (existingOrder && String(existingOrder.notes || '').includes('[HOLD]')) {
+    updates.notes = stripHoldTagFromNotes(existingOrder.notes);
   }
 
+  let appliedUpdates = { ...updates };
   try {
-    let query = insforge.database.from('orders').update(updates).eq('id', orderId);
-    if (newStatus === 'cancelled') {
-      query = query.neq('ticket_status', 'CLOSED').neq('payment_status', 'paid');
+    let res = null;
+    let missingTicketStatus = false;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let query = insforge.database.from('orders').update(appliedUpdates).eq('id', orderId);
+      if (newStatus === 'cancelled') {
+        query = missingTicketStatus ? query.neq('payment_status', 'paid') : query.neq('ticket_status', 'CLOSED').neq('payment_status', 'paid');
+      }
+      res = await query;
+      if (!res.error) break;
+      if (isOrderStatusConstraintError(res.error) && appliedUpdates.status === 'hold') {
+        appliedUpdates = {
+          ...appliedUpdates,
+          status: 'confirmed',
+          notes: ensureHoldTagInNotes(appliedUpdates.notes ?? existingOrder?.notes)
+        };
+        if (!missingTicketStatus) appliedUpdates.ticket_status = 'HOLD';
+        else delete appliedUpdates.ticket_status;
+        continue;
+      }
+      if ((res.error.message || '').toLowerCase().includes('ticket_status') && !missingTicketStatus) {
+        missingTicketStatus = true;
+        delete appliedUpdates.ticket_status;
+        if (newStatus === 'hold') {
+          appliedUpdates.notes = ensureHoldTagInNotes(appliedUpdates.notes ?? existingOrder?.notes);
+        }
+        continue;
+      }
+      break;
     }
-    const res = await query;
-    if (res.error) {
+    if (res?.error) {
       console.error('[Update Order Status] Database update failed:', res.error);
       showAdminToast('Failed to update order status: ' + (res.error.message || 'Database error'), 'error');
       return false;
@@ -5423,7 +5490,8 @@ async function updateOrderStatus(orderId, newStatus) {
 
   const order = orders.find(o => o.id === orderId);
   if (order) {
-    Object.assign(order, updates);
+    Object.assign(order, updates, appliedUpdates);
+    if (newStatus === 'hold') order.ticket_status = 'HOLD';
     
     // Auto-sync closed/delivered order to Google Sheets
     if ((newStatus === 'delivered' || newStatus === 'completed' || newStatus === 'closed') && isGoogleSheetAutoSyncEnabled()) {
@@ -7936,7 +8004,12 @@ function closeCustomerEditModal() {
 
 function getHeldOrders() {
   return orders
-    .filter(o => o.status === 'hold' || o.status === 'preparing')
+    .filter(o => {
+      if (o.status === 'cancelled' || o.status === 'delivered' || o.ticket_status === 'CANCELLED' || o.ticket_status === 'CLOSED' || o.ticket_status === 'BILLED' || o.payment_status === 'paid') {
+        return false;
+      }
+      return o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]') || o.status === 'preparing';
+    })
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at)); // oldest first
 }
 
@@ -8315,6 +8388,7 @@ async function createFinalBillForTableSession(tableNum, paymentMethod = 'cash', 
   renderBillingTotalBills();
   renderTablesPanel();
   renderKitchenPanel();
+  updateSidebarBadges?.();
 }
 
 async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '', idempotencyKey = null, autoPrintBill = false, paymentBreakdown = null) {
@@ -8336,7 +8410,7 @@ async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '
   order._settleIdempotencyKey = settleIdempotencyKey;
 
   const upiRefNote = (validMethod === 'upi' && txnRef) ? ` [UPI_REF: ${txnRef}]` : '';
-  const currentNotes = (order.notes || '');
+  const currentNotes = stripHoldTagFromNotes(order.notes || '');
   let updatedNotes = currentNotes;
   if (/\[PAYMENT:[^\]]*\]/i.test(updatedNotes)) {
     updatedNotes = updatedNotes.replace(/\[PAYMENT:[^\]]*\]/i, `[PAYMENT: ${validMethod}]`);
@@ -8465,6 +8539,7 @@ async function settleSingleHeldOrder(orderId, paymentMethod = 'cash', txnRef = '
   renderBillingTotalBills();
   renderTablesPanel();
   renderKitchenPanel();
+  updateSidebarBadges?.();
 }
 
 function openHoldSettleModal(target) {
@@ -8734,10 +8809,11 @@ async function executeHoldSettlement() {
 
   try {
     const target = currentHoldSettleTarget;
+    const isOrderHeldMatch = (o) => Boolean(o && (o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]')));
     const isHoldWorkflow = Boolean(
       target.isHoldSettlement ||
-      (target.order && target.order.status === 'hold') ||
-      (target.session && target.session.orders?.some(o => o.status === 'hold'))
+      (target.order && isOrderHeldMatch(target.order)) ||
+      (target.session && target.session.orders?.some(isOrderHeldMatch))
     );
 
     if (target.type === 'table') {
@@ -8873,11 +8949,12 @@ async function reassignHoldTableInline(oldTableNum, newTableNum) {
 }
 
 function renderHoldOrdersPanel() {
+  updateSidebarBadges?.();
   const search = ($('hold-orders-search')?.value || '').toLowerCase().trim();
   const tableSessions = getActiveTableSessions();
   const nonTableHoldOrders = orders.filter(o => {
-    if (o.status !== 'hold' && o.status !== 'preparing') return false;
-    if (o.ticket_status === 'BILLED' || o.ticket_status === 'CLOSED' || o.payment_status === 'paid' || o.status === 'cancelled') return false;
+    if (o.ticket_status === 'BILLED' || o.ticket_status === 'CLOSED' || o.ticket_status === 'CANCELLED' || o.payment_status === 'paid' || o.status === 'cancelled' || o.status === 'delivered') return false;
+    if (o.status !== 'hold' && o.ticket_status !== 'HOLD' && !String(o.notes || '').includes('[HOLD]') && o.status !== 'preparing') return false;
     const meta = parseNotesMetadata(o.notes, o);
     const isTable = meta.type === 'table' || o.order_type === 'table' || meta.tableNumber || o.table_number;
     return !isTable;
@@ -8926,7 +9003,7 @@ function renderHoldOrdersPanel() {
     const kotBadges = sess.orders.map((o, i) => {
       const rInfo = getOrderRoundInfo(o, orders);
       const rLabel = rInfo.roundNumber ? `Round ${rInfo.roundNumber}` : `Round ${i+1}`;
-      const isHold = o.status === 'hold';
+      const isHold = o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]');
       return `
         <span style="background:${isHold ? '#fffbeb' : '#f0fdf4'};color:${isHold ? '#b45309' : '#15803d'};border:1px solid ${isHold ? '#fed7aa' : '#bbf7d0'};border-radius:6px;padding:.15rem .45rem;font-size:0.75rem;font-weight:700;display:inline-flex;align-items:center;gap:3px;">
           <span>🗒️ #${formatDailyOrderNumber(o)} · ${rLabel} (₹${Number(o.total_amount || 0).toFixed(0)}) ${isHold ? '⏸️ Hold' : '✓ Active'}</span>
@@ -9379,7 +9456,7 @@ async function confirmHeldOrder(orderId) {
   const taxTag = billing.isInterstate
     ? `[IGST: ${billing.totalGstRate}%]`
     : `[CGST: ${billing.cgstRate}%] [SGST: ${billing.sgstRate}%]`;
-  const billNotes = ((order.notes || '') + ` ${typeTag} [FINAL_BILL] [BILLED_UNPAID] ${taxTag}`).trim();
+  const billNotes = (stripHoldTagFromNotes(order.notes || '') + ` ${typeTag} [FINAL_BILL] [BILLED_UNPAID] ${taxTag}`).trim();
   const updatedAt = new Date().toISOString();
 
   // 1. Cloud Database update
@@ -9709,30 +9786,63 @@ async function ensureOrderPersistedInCloud(billObj) {
     updated_at: new Date().toISOString()
   };
 
-  let insRes = await insforge.database.from('orders').insert([payload]).select().single();
-  if (insRes.error && (insRes.error.message || '').includes('ticket_status')) {
-    const noTicket = { ...payload };
-    delete noTicket.ticket_status;
-    insRes = await insforge.database.from('orders').insert([noTicket]).select().single();
-  }
-  if (insRes.error && isMissingColumnError(insRes.error)) {
-    const basePayload = {
-      ...(resolvedUuid ? { id: billObj.id } : {}),
-      order_number: payload.order_number,
-      customer_name: payload.customer_name,
-      customer_phone: payload.customer_phone,
-      order_type: payload.order_type,
-      table_number: payload.table_number,
-      total_amount: payload.total_amount,
-      payment_method: payload.payment_method,
-      status: payload.status,
-      payment_status: payload.payment_status,
-      notes: payload.notes,
-      idempotency_key: payload.idempotency_key,
-      created_at: payload.created_at,
-      updated_at: payload.updated_at
-    };
-    insRes = await insforge.database.from('orders').insert([basePayload]).select().single();
+  let insRes;
+  let recMissingTicketStatus = false;
+  let recStrippedBaseline = false;
+  let recPayload = { ...payload };
+  const recWasHold = payload.status === 'hold' || payload.ticket_status === 'HOLD';
+
+  for (let attempt = 0; attempt < 5; attempt++) {
+    insRes = await insforge.database.from('orders').insert([recPayload]).select().single();
+    if (!insRes.error) break;
+
+    if (isOrderStatusConstraintError(insRes.error) && recPayload.status === 'hold') {
+      recPayload = {
+        ...recPayload,
+        status: 'confirmed',
+        notes: ensureHoldTagInNotes(recPayload.notes)
+      };
+      if (!recMissingTicketStatus) recPayload.ticket_status = 'HOLD';
+      else delete recPayload.ticket_status;
+      if (recStrippedBaseline) recPayload = stripExtendedOrderColumns(recPayload);
+      continue;
+    }
+
+    if ((insRes.error.message || '').toLowerCase().includes('ticket_status') && !recMissingTicketStatus) {
+      recMissingTicketStatus = true;
+      delete recPayload.ticket_status;
+      if (recWasHold) {
+        recPayload.notes = ensureHoldTagInNotes(recPayload.notes);
+      }
+      continue;
+    }
+
+    if (isMissingColumnError(insRes.error) && !recStrippedBaseline) {
+      recStrippedBaseline = true;
+      const basePayload = {
+        ...(resolvedUuid ? { id: billObj.id } : {}),
+        order_number: recPayload.order_number,
+        customer_name: recPayload.customer_name,
+        customer_phone: recPayload.customer_phone,
+        order_type: recPayload.order_type,
+        table_number: recPayload.table_number,
+        total_amount: recPayload.total_amount,
+        payment_method: recPayload.payment_method,
+        status: recPayload.status,
+        payment_status: recPayload.payment_status,
+        notes: recPayload.notes,
+        idempotency_key: recPayload.idempotency_key,
+        created_at: recPayload.created_at,
+        updated_at: recPayload.updated_at
+      };
+      if (!recMissingTicketStatus && 'ticket_status' in recPayload) {
+        basePayload.ticket_status = recPayload.ticket_status;
+      }
+      recPayload = basePayload;
+      continue;
+    }
+
+    break;
   }
   if (insRes.error || !insRes.data) {
     return null;
@@ -10550,7 +10660,7 @@ function renderTablesHoldSection(search = '') {
   if (!container) return;
 
   const tableSessions = getActiveTableSessions().filter(sess => {
-    const isHold = sess.orders.some(o => o.status === 'hold' || o.ticket_status === 'HOLD');
+    const isHold = sess.orders.some(o => o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]'));
     if (!isHold) return false;
     if (!search) return true;
     const tStr = String(sess.tableNumber);
@@ -10769,7 +10879,7 @@ export function renderTablesPanel() {
     let state = 'free';
 
     if (sess && sess.orders.length > 0) {
-      const isExplicitHold = sess.orders.every(o => o.status === 'hold');
+      const isExplicitHold = sess.orders.every(o => o.status === 'hold') || sess.orders.every(o => o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]'));
       if (isExplicitHold) {
         state = 'hold';
         holdCount++;
@@ -17009,10 +17119,7 @@ function initPrintQueueUI() {
   });
 }
 
-try { initDashboardAuth(); } catch(e) { console.warn('initDashboardAuth error:', e); }
-try { initDashboardUI(); } catch(e) { console.warn('initDashboardUI error:', e); }
-try { initAuth(); } catch(e) { console.warn('initAuth error:', e); }
-try { loadPrinterSettingsFromDB(); } catch(e) { console.warn('loadPrinterSettingsFromDB error:', e); }
+// Startup bootstrap moved to end of file (after all top-level let/const declarations) to prevent TDZ ReferenceErrors on direct hash routes.
 
 // ═══════════════════════════════════════
 // QZ TRAY PRINTING INTEGRATION
@@ -20799,7 +20906,6 @@ async function initProfilePanel() {
 let posCart = []; // [{ id, name, price, qty }]
 let posEditingOrderId = null;
 let posOrderType = 'table';
-let posBillingMounted = false;
 let allFoodsCache = [];
 let posActiveCat = "all";
 let posSelectedPlace = null; // { id, name, charge }
@@ -21955,9 +22061,9 @@ function updatePosCartUI(shouldUpdateGrid = false) {
 
       return `
         <div class="pos-cart-row ${isCombo ? 'is-combo-cart-row' : ''}" data-cart-idx="${idx}" data-is-combo="${isCombo}">
-          <div style="display:flex;align-items:center;gap:.38rem;flex:1;min-width:0;">
+          <div style="display:flex;align-items:center;gap:.38rem;flex:1;min-width:0;overflow:hidden;">
             <span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${dotColor};flex-shrink:0;" title="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}"></span>
-            <div style="flex:1;min-width:0;">
+            <div style="flex:1;min-width:0;overflow:hidden;">
               <div style="display:flex;align-items:baseline;gap:4px;min-width:0;">
                 ${isCombo ? '<span class="pos-cart-combo-tag">🍱 Combo</span>' : ''}
                 <span class="pos-cart-item-name" style="font-size:.8rem;font-weight:700;color:#1e293b;line-height:1.18;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${escapeHtml(item.name)}">${escapeHtml(item.name)}</span>
@@ -21967,15 +22073,15 @@ function updatePosCartUI(shouldUpdateGrid = false) {
               ${item.notes ? `<div style="font-size:0.75rem;color:#b45309;font-weight:600;font-style:italic;margin-top:1px;background:#fef3c7;display:inline-block;padding:0 4px;border-radius:3px;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">↳ ${escapeHtml(item.notes)}</div>` : ''}
             </div>
           </div>
-          <div style="display:flex;align-items:center;gap:.28rem;flex-shrink:0;">
-            <button type="button" class="pos-cart-edit-btn" onclick="posEditItem(${idx})" style="padding:1px 4px;border:1px solid #e2e8f0;border-radius:5px;background:#fff;cursor:pointer;color:#64748b;font-size:0.75rem;line-height:1.2;" title="Edit dish or kitchen note">✏️</button>
-            <div class="pos-cart-qty-stepper" style="display:inline-flex;align-items:center;border:1px solid #e2e8f0;border-radius:7px;background:#f8fafc;padding:1px;">
-              <button type="button" class="pos-cart-qty-minus" onclick="posChangeQty(${idx},-1)" aria-label="Decrease quantity" style="width:22px;height:22px;border:none;background:transparent;cursor:pointer;font-size:.84rem;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#475569;">−</button>
+          <div style="display:flex;align-items:center;gap:.24rem;flex-shrink:0;">
+            <button type="button" class="pos-cart-edit-btn" data-cart-idx="${idx}" style="flex-shrink:0;padding:1px 4px;border:1px solid #e2e8f0;border-radius:5px;background:#fff;cursor:pointer;color:#64748b;font-size:0.75rem;line-height:1.2;" title="Edit dish or kitchen note">✏️</button>
+            <div class="pos-cart-qty-stepper" style="display:inline-flex;align-items:center;flex-shrink:0;border:1px solid #e2e8f0;border-radius:7px;background:#f8fafc;padding:1px;">
+              <button type="button" class="pos-cart-qty-minus" data-cart-idx="${idx}" aria-label="Decrease quantity" style="flex-shrink:0;width:22px;height:22px;border:none;background:transparent;cursor:pointer;font-size:.84rem;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#475569;">−</button>
               <span class="pos-cart-item-qty" style="min-width:18px;text-align:center;font-weight:800;font-size:.78rem;color:#1e293b;">${item.qty}</span>
-              <button type="button" class="pos-cart-qty-plus" onclick="posChangeQty(${idx},1)" aria-label="Increase quantity" style="width:22px;height:22px;border:none;background:transparent;cursor:pointer;font-size:.84rem;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#475569;">+</button>
+              <button type="button" class="pos-cart-qty-plus" data-cart-idx="${idx}" aria-label="Increase quantity" style="flex-shrink:0;width:22px;height:22px;border:none;background:transparent;cursor:pointer;font-size:.84rem;display:flex;align-items:center;justify-content:center;font-weight:bold;color:#475569;">+</button>
             </div>
-            <span class="pos-cart-item-total" style="min-width:48px;text-align:right;font-weight:800;font-size:.82rem;color:#1e293b;">₹${lTotalStr}</span>
-            <button type="button" class="pos-cart-item-remove" onclick="posRemoveItem(${idx})" aria-label="Remove item" style="width:22px;height:22px;border:none;background:transparent;cursor:pointer;color:#94a3b8;font-size:.82rem;display:flex;align-items:center;justify-content:center;transition:color .15s;" onmouseover="this.style.color='#ef4444'" onmouseout="this.style.color='#94a3b8'" title="Remove">✕</button>
+            <span class="pos-cart-item-total" style="min-width:44px;text-align:right;font-weight:800;font-size:.82rem;color:#1e293b;flex-shrink:0;">₹${lTotalStr}</span>
+            <button type="button" class="pos-cart-item-remove" data-cart-idx="${idx}" aria-label="Remove item" style="flex-shrink:0;width:22px;height:22px;border:none;background:transparent;cursor:pointer;color:#94a3b8;font-size:.82rem;display:flex;align-items:center;justify-content:center;transition:color .15s;" title="Remove">✕</button>
           </div>
         </div>
       `;
@@ -22077,12 +22183,23 @@ function updatePosCartUI(shouldUpdateGrid = false) {
 window.posChangeQty = function(idx, delta) {
   if (typeof idx !== 'number' || !posCart[idx]) return;
   const isWeight = posCart[idx].sold_by === 'weight';
-  const step = isWeight ? Number(delta) : Math.trunc(Number(delta));
-  const newQty = Number(posCart[idx].qty || 1) + step;
+  const currentQty = Number(posCart[idx].qty || 1);
+  let step;
+  if (isWeight) {
+    if (Math.abs(Number(delta)) === 1) {
+      const unitStep = (currentQty < 0.25 || (Number(delta) < 0 && currentQty === 0.25)) ? 0.1 : 0.25;
+      step = Number(delta) * unitStep;
+    } else {
+      step = Number(delta);
+    }
+  } else {
+    step = Math.trunc(Number(delta));
+  }
+  const newQty = Number((currentQty + step).toFixed(3));
   if (newQty <= 0) {
     posCart.splice(idx, 1);
   } else {
-    posCart[idx].qty = isWeight ? Math.max(0.01, Number(newQty.toFixed(3))) : Math.max(1, Math.floor(newQty));
+    posCart[idx].qty = isWeight ? Math.max(0.01, newQty) : Math.max(1, Math.floor(newQty));
   }
   updatePosCartUI(true);
 };
@@ -22428,26 +22545,88 @@ async function buildOrderFromPos(action) {
 
       let updatedOrder = null;
       let cloudUpdateFailed = false;
+      let updatePayload = { ...updateData };
+      if (action !== 'hold' && String(updatePayload.notes || '').includes('[HOLD]')) {
+        updatePayload.notes = stripHoldTagFromNotes(updatePayload.notes);
+      }
       try {
-        let updateRes = await insforge.database
-          .from('orders')
-          .update(updateData)
-          .eq('id', posEditingOrderId)
-          .select()
-          .single();
-        if (updateRes.error && (updateRes.error.message || '').includes('ticket_status')) {
-          const fallbackData = { ...updateData };
-          delete fallbackData.ticket_status;
+        let updateRes = null;
+        let updMissingTicketStatus = false;
+        let updStrippedExtended = false;
+        let updStrippedBaseline = false;
+
+        for (let attempt = 0; attempt < 5; attempt++) {
           updateRes = await insforge.database
             .from('orders')
-            .update(fallbackData)
+            .update(updatePayload)
             .eq('id', posEditingOrderId)
             .select()
             .single();
-        }
-        if (updateRes.error && isMissingColumnError(updateRes.error)) {
-          const baseUpd = stripExtendedOrderColumns(updateData);
-          updateRes = await insforge.database.from('orders').update(baseUpd).eq('id', posEditingOrderId).select().single();
+          if (!updateRes.error) break;
+
+          if (isOrderStatusConstraintError(updateRes.error) && updatePayload.status === 'hold') {
+            updatePayload = {
+              ...updatePayload,
+              status: 'confirmed',
+              notes: ensureHoldTagInNotes(updatePayload.notes)
+            };
+            if (!updMissingTicketStatus) {
+              updatePayload.ticket_status = 'HOLD';
+            } else {
+              delete updatePayload.ticket_status;
+            }
+            if (updStrippedExtended) {
+              updatePayload = stripExtendedOrderColumns(updatePayload);
+            }
+            continue;
+          }
+
+          if ((updateRes.error.message || '').toLowerCase().includes('ticket_status') && !updMissingTicketStatus) {
+            updMissingTicketStatus = true;
+            delete updatePayload.ticket_status;
+            if (action === 'hold') {
+              updatePayload.notes = ensureHoldTagInNotes(updatePayload.notes);
+            }
+            continue;
+          }
+
+          if (isMissingColumnError(updateRes.error)) {
+            if (!updStrippedExtended) {
+              updStrippedExtended = true;
+              updatePayload = stripExtendedOrderColumns(updatePayload);
+              if (updMissingTicketStatus) delete updatePayload.ticket_status;
+              continue;
+            }
+            if (!updStrippedBaseline) {
+              updStrippedBaseline = true;
+              const baseUpd = {
+                customer_name: updatePayload.customer_name,
+                customer_phone: updatePayload.customer_phone,
+                order_type: updatePayload.order_type,
+                table_number: updatePayload.table_number,
+                total_amount: updatePayload.total_amount,
+                subtotal_amount: updatePayload.subtotal_amount || 0,
+                discount_pct: updatePayload.discount_pct || 0,
+                discount_amount: updatePayload.discount_amount || 0,
+                taxable_amount: updatePayload.taxable_amount || 0,
+                cgst_amount: updatePayload.cgst_amount || 0,
+                sgst_amount: updatePayload.sgst_amount || 0,
+                delivery_fee: updatePayload.delivery_fee || 0,
+                round_off_amount: updatePayload.round_off_amount || 0,
+                payment_method: updatePayload.payment_method,
+                status: updatePayload.status,
+                payment_status: updatePayload.payment_status,
+                notes: updatePayload.notes,
+                updated_at: updatePayload.updated_at
+              };
+              if (!updMissingTicketStatus && 'ticket_status' in updatePayload) {
+                baseUpd.ticket_status = updatePayload.ticket_status;
+              }
+              updatePayload = baseUpd;
+              continue;
+            }
+          }
+          break;
         }
         if (updateRes.error) {
           throw updateRes.error;
@@ -22460,6 +22639,12 @@ async function buildOrderFromPos(action) {
 
       // Update in-memory order object immediately
       Object.assign(existingOrder, updatedOrder || updateData);
+      if (action === 'hold') {
+        existingOrder.ticket_status = 'HOLD';
+        if (String(updatePayload.notes || '').includes('[HOLD]')) {
+          existingOrder.notes = updatePayload.notes;
+        }
+      }
 
       const itemRows = posCart.map(i => ({
         order_id: posEditingOrderId,
@@ -22530,6 +22715,7 @@ async function buildOrderFromPos(action) {
       renderClosedOrdersPanel();
       renderTablesPanel();
       renderKitchenPanel();
+      updateSidebarBadges?.();
 
       if (existingOrder.status === 'delivered' && isGoogleSheetAutoSyncEnabled()) {
         syncOrderToGoogleSheet(existingOrder).catch(e => console.warn('[Google Sheet] POS bill auto-sync error:', e));
@@ -22584,45 +22770,94 @@ async function buildOrderFromPos(action) {
   let insertedItems = null;
   let cloudInsertFailed = false;
 
+  let insertPayload = { ...orderData };
   try {
-    let insertRes = await insforge.database.from('orders').insert([orderData]).select().single();
-    if (insertRes.error && (insertRes.error.message || '').includes('ticket_status')) {
-      const fallbackData = { ...orderData };
-      delete fallbackData.ticket_status;
-      insertRes = await insforge.database.from('orders').insert([fallbackData]).select().single();
+    let insertRes = null;
+    let insMissingTicketStatus = false;
+    let insStrippedExtended = false;
+    let insStrippedBaseline = false;
+
+    for (let attempt = 0; attempt < 5; attempt++) {
+      insertRes = await insforge.database.from('orders').insert([insertPayload]).select().single();
+      if (!insertRes.error) break;
+
+      if (isOrderStatusConstraintError(insertRes.error) && insertPayload.status === 'hold') {
+        console.warn('[POS Insert] orders_status_check rejected "hold"; saving Hold order via status="confirmed" + ticket_status="HOLD".');
+        insertPayload = {
+          ...insertPayload,
+          status: 'confirmed',
+          notes: ensureHoldTagInNotes(insertPayload.notes)
+        };
+        if (!insMissingTicketStatus) {
+          insertPayload.ticket_status = 'HOLD';
+        } else {
+          delete insertPayload.ticket_status;
+        }
+        if (insStrippedExtended) {
+          insertPayload = stripExtendedOrderColumns(insertPayload);
+        }
+        continue;
+      }
+
+      if ((insertRes.error.message || '').toLowerCase().includes('ticket_status') && !insMissingTicketStatus) {
+        insMissingTicketStatus = true;
+        delete insertPayload.ticket_status;
+        if (action === 'hold') {
+          insertPayload.notes = ensureHoldTagInNotes(insertPayload.notes);
+        }
+        continue;
+      }
+
+      if (isMissingColumnError(insertRes.error)) {
+        if (!insStrippedExtended) {
+          insStrippedExtended = true;
+          insertPayload = stripExtendedOrderColumns(insertPayload);
+          if (insMissingTicketStatus) delete insertPayload.ticket_status;
+          continue;
+        }
+        if (!insStrippedBaseline) {
+          insStrippedBaseline = true;
+          console.warn('[POS Insert] Extended columns missing in DB. Retrying with baseline schema payload.');
+          const baselineData = {
+            order_number: insertPayload.order_number,
+            customer_name: insertPayload.customer_name,
+            customer_phone: insertPayload.customer_phone,
+            order_type: insertPayload.order_type,
+            table_number: insertPayload.table_number,
+            total_amount: insertPayload.total_amount,
+            subtotal_amount: insertPayload.subtotal_amount || 0,
+            discount_pct: insertPayload.discount_pct || 0,
+            discount_amount: insertPayload.discount_amount || 0,
+            taxable_amount: insertPayload.taxable_amount || 0,
+            cgst_amount: insertPayload.cgst_amount || 0,
+            sgst_amount: insertPayload.sgst_amount || 0,
+            delivery_fee: insertPayload.delivery_fee || 0,
+            round_off_amount: insertPayload.round_off_amount || 0,
+            payment_method: insertPayload.payment_method,
+            status: insertPayload.status,
+            payment_status: insertPayload.payment_status,
+            notes: insertPayload.notes,
+            created_at: insertPayload.created_at,
+            updated_at: insertPayload.updated_at
+          };
+          if (!insMissingTicketStatus && 'ticket_status' in insertPayload) {
+            baselineData.ticket_status = insertPayload.ticket_status;
+          }
+          insertPayload = baselineData;
+          continue;
+        }
+      }
+      break;
     }
-    if (insertRes.error && isMissingColumnError(insertRes.error)) {
-      console.warn('[POS Insert] Extended columns missing in DB. Retrying with baseline schema payload.');
-      const baselineData = {
-        order_number: orderData.order_number,
-        customer_name: orderData.customer_name,
-        customer_phone: orderData.customer_phone,
-        order_type: orderData.order_type,
-        table_number: orderData.table_number,
-        total_amount: orderData.total_amount,
-        subtotal_amount: orderData.subtotal_amount || 0,
-        discount_pct: orderData.discount_pct || 0,
-        discount_amount: orderData.discount_amount || 0,
-        taxable_amount: orderData.taxable_amount || 0,
-        cgst_amount: orderData.cgst_amount || 0,
-        sgst_amount: orderData.sgst_amount || 0,
-        delivery_fee: orderData.delivery_fee || 0,
-        round_off_amount: orderData.round_off_amount || 0,
-        payment_method: orderData.payment_method,
-        status: orderData.status,
-        payment_status: orderData.payment_status,
-        ticket_status: orderData.ticket_status,
-        notes: orderData.notes,
-        created_at: orderData.created_at,
-        updated_at: orderData.updated_at
-      };
-      insertRes = await insforge.database.from('orders').insert([baselineData]).select().single();
-    }
+
     if (insertRes.error) {
       throw insertRes.error;
     }
     if (insertRes.data) {
       newOrder = insertRes.data;
+      if (action === 'hold' && !newOrder.ticket_status) {
+        newOrder.ticket_status = 'HOLD';
+      }
     }
   } catch (err) {
     console.error('[POS Insert Failure]', {
@@ -22640,6 +22875,7 @@ async function buildOrderFromPos(action) {
     const localId = (typeof crypto !== 'undefined' && crypto.randomUUID) ? crypto.randomUUID() : `offline-${Date.now()}-${Math.floor(Math.random() * 1000)}`;
     newOrder = {
       ...orderData,
+      notes: insertPayload.notes || orderData.notes,
       id: localId,
       idempotency_key: `pos_create_${localId}`,
       _isOfflineQueued: true
@@ -22740,6 +22976,7 @@ async function buildOrderFromPos(action) {
   renderClosedOrdersPanel();
   renderTablesPanel();
   renderKitchenPanel();
+  updateSidebarBadges?.();
 
   // Auto-sync billed / closed POS order to Google Sheets
   if (newOrder.status === 'delivered' && isGoogleSheetAutoSyncEnabled()) {
@@ -22874,23 +23111,43 @@ function clearAdminPrintedJobTokens() {
   } catch (e) {}
 }
 
+function buildPrintVersionTag(order, items = []) {
+  const list = Array.isArray(items) && items.length > 0
+    ? items
+    : (order?.id ? getItemsForOrder(order.id) : []);
+  const itemsSig = (Array.isArray(list) ? list : [])
+    .map(i => `${i.item_name || i.name || ''}:${Number(i.quantity ?? i.qty ?? 1)}:${Number(i.unit_price ?? i.price ?? 0)}`)
+    .sort()
+    .join('|');
+  const raw = `${order?.updated_at || ''}#${Number(order?.total_amount || 0).toFixed(2)}#${order?.notes || ''}#${itemsSig}`;
+  let hash = 0;
+  for (let i = 0; i < raw.length; i++) {
+    hash = ((hash << 5) - hash) + raw.charCodeAt(i);
+    hash |= 0;
+  }
+  return (hash >>> 0).toString(36);
+}
+
 async function printKOT(order, itemsList, options = false) {
   if (!order || !order.id) {
     showAdminToast('No order found to print KOT.', 'error');
     return;
   }
   const kotOpts = typeof options === 'boolean'
-    ? { isNewOnly: options, isReprint: false, roundNumber: options ? 2 : 1 }
-    : { isNewOnly: Boolean(options?.isNewOnly), isReprint: Boolean(options?.isReprint), roundNumber: Number(options?.roundNumber || 1) };
+    ? { isNewOnly: options, isReprint: false, roundNumber: options ? 2 : 1, force: false }
+    : { isNewOnly: Boolean(options?.isNewOnly), isReprint: Boolean(options?.isReprint), roundNumber: Number(options?.roundNumber || 1), force: Boolean(options?.force) };
 
-  const dedupeKey = `kot:${order.id}:${kotOpts.roundNumber || 1}`;
+  const preItems = (itemsList && itemsList.length > 0) ? itemsList : (order.id ? getItemsForOrder(order.id) : []);
+  const versionTag = buildPrintVersionTag(order, preItems);
+  const forcePrint = Boolean(kotOpts.force || kotOpts.isReprint);
+  const dedupeKey = `kot:${order.id}:${kotOpts.roundNumber || 1}:${versionTag}`;
 
-  // If this is an automatic print (not manual reprint) and has already been printed or is currently in flight, skip to prevent duplicates
-  if (!kotOpts.isReprint && (hasAdminJobBeenPrinted(dedupeKey) || inFlightPrintJobs.has(dedupeKey))) {
+  // If this is an automatic print (not manual reprint/forced) and identical version was already printed or is currently in flight, skip to prevent duplicates
+  if (!forcePrint && (hasAdminJobBeenPrinted(dedupeKey) || inFlightPrintJobs.has(dedupeKey))) {
     console.log(`[Silent Print] KOT for order ${order.id} round ${kotOpts.roundNumber} already printed or in flight. Skipping duplicate.`);
     return { status: 'printed', alreadyPrinted: true, orderNumber: formatDailyOrderNumber(order) };
   }
-  if (!kotOpts.isReprint) {
+  if (!forcePrint) {
     inFlightPrintJobs.add(dedupeKey);
   }
 
@@ -22941,7 +23198,7 @@ async function printKOT(order, itemsList, options = false) {
     }
     return job;
   } finally {
-    if (!kotOpts.isReprint) {
+    if (!forcePrint) {
       inFlightPrintJobs.delete(dedupeKey);
     }
   }
@@ -23333,7 +23590,9 @@ async function printOrderReceiptWithTax(order, itemsList, options = {}) {
   const showDuplicateBanner = Boolean(options && (options.showDuplicateBanner === true || (isReprint && options.showDuplicateBanner !== false)));
   const forcePrint = Boolean(options && (options.force || isReprint));
   const isPaid = order.payment_status === 'paid' || order.ticket_status === 'CLOSED';
-  const dedupeKey = isPaid ? `bill_paid:${order.id}` : `bill_unpaid:${order.id}`;
+  const preItems = (itemsList && itemsList.length > 0) ? itemsList : (order.id ? getItemsForOrder(order.id) : []);
+  const versionTag = buildPrintVersionTag(order, preItems);
+  const dedupeKey = `${isPaid ? 'bill_paid' : 'bill_unpaid'}:${order.id}:${versionTag}`;
 
   // If this is an automatic print (not manual user click) and has already been printed or is currently in flight, skip to prevent duplicates
   if (!forcePrint && (hasAdminJobBeenPrinted(dedupeKey) || inFlightPrintJobs.has(dedupeKey))) {
@@ -23420,18 +23679,96 @@ async function printCombinedKOTAndBill(order, itemsList, options = {}) {
   }
 
   try {
-    // 1. First print Kitchen Order Ticket (KOT) as dedicated job.
-    // The printer hardware driver triggers a clean auto-cut upon finishing KOT.
-    await printKOT(order, items, options);
+    const p = printerSettings;
+    const isElectronDesktop = typeof window !== 'undefined' && window.electronPOS?.isDesktop && typeof window.electronPOS.printReceipt === 'function';
+    const isQzReady = p.connection_mode === 'qz_tray' && typeof qz !== 'undefined' && qzConnected && activePrinter;
+    let hasSilentBridge = Boolean(
+      isElectronDesktop ||
+      isQzReady ||
+      _activeBridgeMethod === 'http_pna' ||
+      _activeBridgeMethod === 'websocket_bridge'
+    );
 
-    // 2. Micro-gap (60ms) so Windows print spooler registers distinct job boundaries
-    await new Promise(r => setTimeout(r, 60));
+    if (!hasSilentBridge && typeof window !== 'undefined' && Date.now() >= _httpSilentBridgeUnavailableUntil) {
+      try {
+        const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
+        const probeUrl = isLocalHost ? '/api/print-silent' : 'http://127.0.0.1:3000/api/print-silent';
+        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const ptid = ctrl ? setTimeout(() => ctrl.abort(), 500) : null;
+        const probeRes = await fetch(probeUrl, { method: 'GET', signal: ctrl?.signal });
+        if (ptid) clearTimeout(ptid);
+        if (probeRes.ok) {
+          _activeBridgeMethod = 'http_pna';
+          _httpSilentBridgeUnavailableUntil = 0;
+          hasSilentBridge = true;
+        } else {
+          _httpSilentBridgeUnavailableUntil = Date.now() + 20000;
+        }
+      } catch {
+        _httpSilentBridgeUnavailableUntil = Date.now() + 20000;
+      }
+    }
 
-    // 3. Next print Final Customer Bill as dedicated job with its own auto-cut.
-    await printOrderReceiptWithTax(order, items, options);
+    if (hasSilentBridge) {
+      // 1. First print Kitchen Order Ticket (KOT) as dedicated job.
+      // The printer hardware driver triggers a clean auto-cut upon finishing KOT.
+      const kotJob = await printKOT(order, items, options);
+
+      // 2. Micro-gap (60ms) so Windows print spooler registers distinct job boundaries
+      await new Promise(r => setTimeout(r, 60));
+
+      // 3. Next print Final Customer Bill as dedicated job with its own auto-cut.
+      const billJob = await printOrderReceiptWithTax(order, items, options);
+      const anyFailed = !kotJob || kotJob.status === 'failed' || !billJob || billJob.status === 'failed';
+      return { kotJob, billJob, status: anyFailed ? 'failed' : (billJob?.status || 'printed') };
+    }
+
+    // Browser Print Fallback (pure web without Electron/QZ/local bridge):
+    // Print KOT + Bill together in ONE printable HTML document separated by a page break
+    // so Bill never overwrites or cancels KOT inside a single user-click gesture.
+    const kotOpts = {
+      isNewOnly: Boolean(options?.isNewOnly),
+      isReprint: Boolean(options?.isReprint),
+      roundNumber: Number(options?.roundNumber || 1)
+    };
+    const kotHtml = await generateKOTHtml(order, items, kotOpts);
+    const filteredFoodItems = (items || []).filter(isFoodDishItem);
+    const enrichedEscposItems = enrichBillItemsWithMrp(filteredFoodItems);
+    const billHtml = await generateBillWithTaxHtml(order, enrichedEscposItems, options);
+    const combinedBodyHtml = `
+      <div class="combined-kot-section">${kotHtml}</div>
+      <div class="combined-break" style="page-break-after:always;break-after:page;height:0;margin:0;padding:0;border:0;"></div>
+      <div class="combined-bill-section">${billHtml}</div>
+    `;
+    const combinedDocHtml = buildThermalHtmlDocument(combinedBodyHtml, p.bill_paper_width || 80).replace(
+      '</style>',
+      '@media print { .combined-break { page-break-after: always !important; break-after: page !important; } }\n  </style>'
+    );
+
+    const combinedJob = await printQueue.enqueue({
+      orderId: order.id,
+      orderNumber: formatDailyOrderNumber(order),
+      type: 'KOT_AND_BILL',
+      paperWidth: p.bill_paper_width || 80,
+      isReprint: Boolean(options?.isReprint),
+      payload: { html: combinedDocHtml, order, items }
+    });
+
+    const isSuccess = combinedJob && (combinedJob.status === 'printed' || combinedJob.status === 'hardware_confirmed' || combinedJob.status === 'spooled');
+    if (isSuccess) {
+      const versionTag = buildPrintVersionTag(order, items);
+      markAdminJobAsPrinted(`kot:${order.id}:${kotOpts.roundNumber}:${versionTag}`);
+      const isPaid = order.payment_status === 'paid' || order.ticket_status === 'CLOSED';
+      markAdminJobAsPrinted(`${isPaid ? 'bill_paid' : 'bill_unpaid'}:${order.id}:${versionTag}`);
+      showAdminToast(`Printed ✓ KOT & Bill #${combinedJob.orderNumber}`, 'success');
+    } else {
+      showAdminToast(`⚠️ Print failed for KOT & Bill #${combinedJob?.orderNumber || 'Order'} (Saved to Queue)`, 'error');
+    }
+    return { kotJob: combinedJob, billJob: combinedJob, status: combinedJob?.status || 'failed' };
   } catch (err) {
     console.error('[Combined KOT & Bill Print Error]:', err);
     showAdminToast('Print error: ' + (err.message || 'Printer issue'), 'error');
+    return { status: 'failed', error: err.message || 'Printer issue' };
   }
 }
 
@@ -23440,6 +23777,7 @@ async function printCombinedKOTAndBill(order, itemsList, options = {}) {
 // ════════════════════════════════════════════════════════
 
 let _activeBridgeMethod = null; // 'electron' | 'http_pna' | 'websocket_bridge'
+let _httpSilentBridgeUnavailableUntil = 0;
 
 async function executePrintJob(job) {
   const p = printerSettings;
@@ -23502,10 +23840,14 @@ async function executePrintJob(job) {
   const silentEndpoint = isLocalHost ? '/api/print-silent' : 'http://127.0.0.1:3000/api/print-silent';
 
   // Helper for immediate HTTP silent print via Private Network Access (PNA)
-  const tryHttpSilentPrint = async (timeoutMs = 6000) => {
+  const tryHttpSilentPrint = async (timeoutMs = 650) => {
+    if (_activeBridgeMethod !== 'http_pna' && Date.now() < _httpSilentBridgeUnavailableUntil) {
+      return null;
+    }
+    const effectiveTimeout = _activeBridgeMethod === 'http_pna' ? timeoutMs : Math.min(timeoutMs, 650);
     try {
       const controller = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-      const tid = controller ? setTimeout(() => controller.abort(), timeoutMs) : null;
+      const tid = controller ? setTimeout(() => controller.abort(), effectiveTimeout) : null;
       const res = await fetch(silentEndpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -23523,6 +23865,7 @@ async function executePrintJob(job) {
         const data = await res.json();
         if (data && data.success) {
           _activeBridgeMethod = 'http_pna';
+          _httpSilentBridgeUnavailableUntil = 0;
           return {
             success: true,
             hardware_confirmed: Boolean(data.hardware_confirmed),
@@ -23531,7 +23874,11 @@ async function executePrintJob(job) {
           };
         }
       }
+      if (_activeBridgeMethod === 'http_pna') _activeBridgeMethod = null;
+      _httpSilentBridgeUnavailableUntil = Date.now() + 20000;
     } catch (apiErr) {
+      if (_activeBridgeMethod === 'http_pna') _activeBridgeMethod = null;
+      _httpSilentBridgeUnavailableUntil = Date.now() + 20000;
       console.warn('[PrintQueue] Local silent print endpoint notice:', apiErr?.message);
     }
     return null;
@@ -23541,7 +23888,7 @@ async function executePrintJob(job) {
   // On HTTPS (live site https://www.limraresturent.in) OR if HTTP bridge was previously established,
   // dispatch direct to HTTP loopback immediately with ZERO WebSocket timeout penalty (0ms probe latency)!
   if (isHttps || _activeBridgeMethod === 'http_pna') {
-    const httpResult = await tryHttpSilentPrint(6000);
+    const httpResult = await tryHttpSilentPrint(_activeBridgeMethod === 'http_pna' ? 6000 : 650);
     if (httpResult) return httpResult;
   } else {
     // On local HTTP / development, try WebSocket bridge with short 400ms timeout
@@ -23568,7 +23915,7 @@ async function executePrintJob(job) {
     }
 
     // Fall back to HTTP silent print if WS did not respond within 400ms
-    const httpResult = await tryHttpSilentPrint(6000);
+    const httpResult = await tryHttpSilentPrint(_activeBridgeMethod === 'http_pna' ? 6000 : (isLocalHost ? 3500 : 650));
     if (httpResult) return httpResult;
   }
 
@@ -23654,23 +24001,47 @@ function buildThermalHtmlDocument(contentHtml, paperWidth = 80) {
 
 function printReceiptViaBrowserIframe(html, paperWidth = 80) {
   return new Promise((resolve) => {
+    let iframe = null;
+    let resolved = false;
+    let fallbackTimer = null;
+
+    const cleanupIframe = (delayMs = 500) => {
+      if (!iframe) return;
+      const target = iframe;
+      iframe = null;
+      setTimeout(() => {
+        try { target.remove(); } catch {}
+      }, delayMs);
+    };
+
+    const finish = (ok, cleanupDelayMs = 500) => {
+      if (resolved) return;
+      resolved = true;
+      if (fallbackTimer) {
+        clearTimeout(fallbackTimer);
+        fallbackTimer = null;
+      }
+      cleanupIframe(cleanupDelayMs);
+      resolve(ok);
+    };
+
     try {
       if (typeof document === 'undefined') {
-        resolve(false);
+        finish(false, 0);
         return;
       }
-      let iframe = document.getElementById('limra-thermal-print-frame');
-      if (!iframe) {
-        iframe = document.createElement('iframe');
-        iframe.id = 'limra-thermal-print-frame';
-        // Offscreen positioning instead of visibility:hidden or 0x0 size so Chromium print engine executes correctly
-        iframe.setAttribute('style', 'position:fixed;top:-9999px;left:-9999px;width:300px;height:400px;border:none;opacity:0;pointer-events:none;');
-        document.body.appendChild(iframe);
-      }
+      iframe = document.createElement('iframe');
+      iframe.id = `limra-thermal-print-frame-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      iframe.className = 'limra-thermal-print-frame';
+      iframe.setAttribute('aria-hidden', 'true');
+      // Printable 1x1 offscreen corner iframe with non-zero opacity so Chromium never clips or skips it
+      iframe.setAttribute('style', 'position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;opacity:0.01;pointer-events:none;');
+      document.body.appendChild(iframe);
 
-      const frameDoc = iframe.contentWindow?.document || iframe.contentDocument;
-      if (!frameDoc) {
-        resolve(false);
+      const frameWin = iframe.contentWindow;
+      const frameDoc = frameWin?.document || iframe.contentDocument;
+      if (!frameDoc || !frameWin) {
+        finish(false, 0);
         return;
       }
 
@@ -23680,11 +24051,29 @@ function printReceiptViaBrowserIframe(html, paperWidth = 80) {
       frameDoc.write(fullDocHtml);
       frameDoc.close();
 
+      let printed = false;
       const triggerPrint = () => {
+        if (printed || resolved) return;
+        printed = true;
         try {
-          iframe.contentWindow?.focus();
-          iframe.contentWindow?.print();
-          resolve(true);
+          const onAfterPrint = () => {
+            try { frameWin.removeEventListener('afterprint', onAfterPrint); } catch {}
+            finish(true, 300);
+          };
+          try {
+            frameWin.addEventListener('afterprint', onAfterPrint, { once: true });
+          } catch {}
+
+          const startedAt = Date.now();
+          frameWin.focus();
+          frameWin.print();
+          const elapsed = Date.now() - startedAt;
+
+          // If print() blocked synchronously until dialog closed, resolve quickly if afterprint didn't fire;
+          // otherwise allow time for non-blocking print preview before fallback cleanup.
+          fallbackTimer = setTimeout(() => {
+            finish(true, elapsed > 150 ? 300 : 12000);
+          }, elapsed > 150 ? 250 : 3500);
         } catch (e) {
           console.warn('[printReceiptViaBrowserIframe] Print trigger warning:', e);
           try {
@@ -23694,27 +24083,27 @@ function printReceiptViaBrowserIframe(html, paperWidth = 80) {
               printWindow.document.close();
               printWindow.focus();
               printWindow.print();
-              setTimeout(() => { try { printWindow.close(); } catch(e){} }, 1000);
-              resolve(true);
+              setTimeout(() => { try { printWindow.close(); } catch {} }, 1000);
+              finish(true, 0);
               return;
             }
           } catch (wErr) {
             console.warn('[printReceiptViaBrowserIframe] Popup fallback warning:', wErr);
           }
-          resolve(false);
+          finish(false, 0);
         }
       };
 
-      // Wait for QR images inside iframe if any before printing
-      const images = frameDoc.querySelectorAll ? frameDoc.querySelectorAll('img') : [];
-      if (images && images.length > 0) {
+      // Wait for QR/logo images inside iframe if any before printing
+      const images = frameDoc.querySelectorAll ? Array.from(frameDoc.querySelectorAll('img')) : [];
+      if (images.length > 0 && images.some(img => !img.complete)) {
         let loadedCount = 0;
-        let finished = false;
+        let finishedImgs = false;
         const onImgDone = () => {
           loadedCount++;
-          if (loadedCount >= images.length && !finished) {
-            finished = true;
-            setTimeout(triggerPrint, 100);
+          if (loadedCount >= images.length && !finishedImgs) {
+            finishedImgs = true;
+            setTimeout(triggerPrint, 40);
           }
         };
         images.forEach((img) => {
@@ -23725,19 +24114,18 @@ function printReceiptViaBrowserIframe(html, paperWidth = 80) {
             img.onerror = onImgDone;
           }
         });
-        // Safety timeout
         setTimeout(() => {
-          if (!finished) {
-            finished = true;
+          if (!finishedImgs) {
+            finishedImgs = true;
             triggerPrint();
           }
-        }, 400);
+        }, 350);
       } else {
-        setTimeout(triggerPrint, 250);
+        setTimeout(triggerPrint, 40);
       }
     } catch (err) {
       console.warn('[printReceiptViaBrowserIframe] Error:', err);
-      resolve(false);
+      finish(false, 0);
     }
   });
 }
@@ -24725,7 +25113,7 @@ function renderBillingTotalBills() {
     const typeLabel = parsedMeta.type === 'table' ? (tableInfo ? `🪑 Table ${tableInfo}` : '🪑 Dine-in') : (parsedMeta.type === 'delivery' ? '🚗 Delivery' : '🥡 Pickup');
     const timeStr = o.created_at ? new Date(o.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true }) : '—';
     const isPaid = o.payment_status === 'paid';
-    const isHold = o.status === 'hold';
+    const isHold = !isPaid && o.ticket_status !== 'BILLED' && o.ticket_status !== 'CLOSED' && o.ticket_status !== 'CANCELLED' && o.status !== 'cancelled' && o.status !== 'delivered' && (o.status === 'hold' || o.ticket_status === 'HOLD' || String(o.notes || '').includes('[HOLD]'));
 
     const statusBadge = isHold
       ? '<span style="background:#fef3c7;color:#b45309;font-size:0.75rem;font-weight:700;padding:.2rem .55rem;border-radius:999px;">⏳ On Hold</span>'
@@ -25058,9 +25446,12 @@ function renderFoodGrid(filterText) {
       const hasVariants = entMatch && (enterpriseCatalog.getItemVariants?.(entMatch.id)?.length || 0) > 0;
       const hasModifiers = entMatch && (enterpriseCatalog.getItemModifierGroups?.(entMatch.id)?.length || 0) > 0;
       if (entMatch && (hasVariants || hasModifiers || entMatch.sold_by === 'weight')) {
-        enterpriseCatalog.openPosVariantModifierModal({ ...baseItem, ...entMatch, id: baseItem.id, item_uuid: entMatch.id }, (configured) => {
+        const opened = enterpriseCatalog.openPosVariantModifierModal({ ...baseItem, ...entMatch, id: baseItem.id, item_uuid: entMatch.id }, (configured) => {
           addItemToPosCart({ ...configured, id: baseItem.id, item_uuid: entMatch.id });
         });
+        if (!opened) {
+          addItemToPosCart(entMatch ? { ...baseItem, item_uuid: entMatch.id } : baseItem);
+        }
       } else {
         addItemToPosCart(entMatch ? { ...baseItem, item_uuid: entMatch.id } : baseItem);
       }
@@ -25609,7 +26000,28 @@ function initBillingPanel() {
     });
   });
 
-  // 7. Cart Clear Button
+  // 7. Cart Item Delegated Controls (+ / - / Edit / Remove) & Clear Button
+  const posCartItemsEl = $('pos-cart-items');
+  if (posCartItemsEl && !posCartItemsEl.dataset.delegatedBound) {
+    posCartItemsEl.dataset.delegatedBound = 'true';
+    posCartItemsEl.addEventListener('click', (e) => {
+      const btn = e.target?.closest?.('.pos-cart-qty-plus, .pos-cart-qty-minus, .pos-cart-item-remove, .pos-cart-edit-btn');
+      if (!btn) return;
+      const row = btn.closest('.pos-cart-row');
+      const idx = parseInt(btn.dataset.cartIdx ?? row?.dataset.cartIdx ?? '', 10);
+      if (Number.isNaN(idx)) return;
+      if (btn.classList.contains('pos-cart-qty-plus')) {
+        window.posChangeQty(idx, 1);
+      } else if (btn.classList.contains('pos-cart-qty-minus')) {
+        window.posChangeQty(idx, -1);
+      } else if (btn.classList.contains('pos-cart-item-remove')) {
+        window.posRemoveItem(idx);
+      } else if (btn.classList.contains('pos-cart-edit-btn')) {
+        window.posEditItem(idx);
+      }
+    });
+  }
+
   $('pos-cart-clear-btn')?.addEventListener('click', () => {
     if (posCart.length === 0) return;
     if (confirm('Clear all items from current cart?')) {
@@ -25755,8 +26167,17 @@ function initBillingPanel() {
     try {
       const result = await buildOrderFromPos('hold');
       if (!result) return;
-      await printKOT(result.order, result.items);
-      showAdminToast(`Order #${result.order.order_number} held & KOT printed! 🖨️`, 'success');
+      let kotJob = null;
+      try {
+        kotJob = await printKOT(result.order, result.items, { force: true });
+      } catch (kotErr) {
+        console.warn('[POS Hold] KOT print warning:', kotErr);
+      }
+      if (!kotJob || kotJob.status === 'failed') {
+        showAdminToast(`Order #${result.order.order_number} held, but KOT print failed (saved to Print Queue).`, 'warning');
+      } else {
+        showAdminToast(`Order #${result.order.order_number} held & KOT printed! 🖨️`, 'success');
+      }
       resetPosWorkstation();
     } finally {
       if (btn) btn.disabled = false;
@@ -25770,8 +26191,17 @@ function initBillingPanel() {
     try {
       const result = await buildOrderFromPos('kot');
       if (!result) return;
-      await printKOT(result.order, result.items);
-      showAdminToast(`Order #${result.order.order_number} sent to Kitchen & KOT printed! 👨‍🍳`, 'success');
+      let kotJob = null;
+      try {
+        kotJob = await printKOT(result.order, result.items, { force: true });
+      } catch (kotErr) {
+        console.warn('[POS KOT] Print warning:', kotErr);
+      }
+      if (!kotJob || kotJob.status === 'failed') {
+        showAdminToast(`Order #${result.order.order_number} sent to Kitchen, but KOT print failed (saved to Print Queue).`, 'warning');
+      } else {
+        showAdminToast(`Order #${result.order.order_number} sent to Kitchen & KOT printed! 👨‍🍳`, 'success');
+      }
       resetPosWorkstation();
     } finally {
       if (btn) btn.disabled = false;
@@ -25787,8 +26217,13 @@ function initBillingPanel() {
       if (!result) return;
       // Direct Create Bill & Settle prints BOTH Kitchen Order Ticket (KOT) and Customer Bill
       // for all order types: Table (Dine-in), Takeaway (Pickup), and Delivery
-      await printCombinedKOTAndBill(result.order, result.items);
-      showAdminToast(`Order #${result.order.order_number} bill generated (${formatBillAmount(result.order.total_amount)})! Moved to Bill section. 🧾`, 'success');
+      const printRes = await printCombinedKOTAndBill(result.order, result.items);
+      const printFailed = !printRes || printRes.status === 'failed' || printRes.kotJob?.status === 'failed' || printRes.billJob?.status === 'failed';
+      if (printFailed) {
+        showAdminToast(`Order #${result.order.order_number} bill generated (${formatBillAmount(result.order.total_amount)}), but print failed (saved to Print Queue).`, 'warning');
+      } else {
+        showAdminToast(`Order #${result.order.order_number} bill generated (${formatBillAmount(result.order.total_amount)})! Moved to Bill section. 🧾`, 'success');
+      }
       resetPosWorkstation();
       // Switch to Tables -> Bill section so cashier immediately sees the unpaid bill in Bill section
       tablesSubtab = 'bill';
@@ -25820,7 +26255,9 @@ function initBillingPanel() {
     } else if (e.key === 'F1') {
       e.preventDefault();
       e.stopPropagation();
-      $('pos-kot-hold-btn')?.click();
+      const holdGroup = $('pos-hold-kot-group');
+      const holdBtn = $('pos-kot-hold-btn');
+      if ((!holdGroup || holdGroup.style.display !== 'none') && holdBtn && !holdBtn.disabled) $('pos-kot-hold-btn')?.click();
     }
   });
 
@@ -25890,8 +26327,10 @@ function initBillingPanel() {
     const items = getItemsForOrder(order.id);
     const roundInfo = getTableRoundInfo(order, orders);
     const roundNumber = roundInfo.roundNumber || 1;
-    await printKOT(order, items, { isReprint: true, roundNumber });
-    showAdminToast(`Reprinted KOT for Order #${formatDailyOrderNumber(order)} 🖨️`, 'success');
+    const kotJob = await printKOT(order, items, { isReprint: true, roundNumber });
+    if (kotJob && kotJob.status !== 'failed') {
+      showAdminToast(`Reprinted KOT for Order #${formatDailyOrderNumber(order)} 🖨️`, 'success');
+    }
   });
 
   setupWaiterReportListeners();
@@ -28115,6 +28554,11 @@ if (typeof window !== 'undefined') {
     tablesBilling: posDomainTablesBilling
   };
 }
+
+try { initDashboardAuth(); } catch(e) { console.warn('initDashboardAuth error:', e); }
+try { initDashboardUI(); } catch(e) { console.warn('initDashboardUI error:', e); }
+try { initAuth(); } catch(e) { console.warn('initAuth error:', e); }
+try { loadPrinterSettingsFromDB(); } catch(e) { console.warn('loadPrinterSettingsFromDB error:', e); }
 
 
 

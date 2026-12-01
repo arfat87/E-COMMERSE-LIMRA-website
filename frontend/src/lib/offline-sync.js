@@ -169,7 +169,18 @@ export function stripExtendedOrderColumns(payload = {}) {
   delete clean.tax_breakdown;
   delete clean.store_id;
   delete clean.cashier_name;
+  delete clean.packaging_fee;
   return clean;
+}
+
+export function ensureHoldTagInNotes(notes) {
+  const raw = String(notes || '').trim();
+  if (raw.includes('[HOLD]')) return raw;
+  return raw ? `${raw} [HOLD]` : '[HOLD]';
+}
+
+export function stripHoldTagFromNotes(notes) {
+  return String(notes || '').replace(/\s*\[HOLD\]/g, '').trim();
 }
 
 export function stripExtendedOrderItemRows(rows = []) {
@@ -180,6 +191,17 @@ export function stripExtendedOrderItemRows(rows = []) {
     delete clean.modifier_selections;
     return clean;
   });
+}
+
+/**
+ * Detects Postgres CHECK constraint errors when a legacy orders_status_check
+ * does not yet permit 'hold' (code 23514). Callers fall back to status='confirmed' + ticket_status='HOLD'.
+ */
+export function isOrderStatusConstraintError(err) {
+  if (!err) return false;
+  const code = String(err.code || '').toUpperCase();
+  const msg = String(err.message || err.details || err || '').toLowerCase();
+  return code === '23514' || msg.includes('orders_status_check');
 }
 
 // ═════════════════════════════════════════════════════════════════
@@ -489,7 +511,9 @@ class OfflineSyncEngine {
           msg.includes('does not exist') ||
           msg.includes('payment_breakdown') ||
           msg.includes('tax_breakdown') ||
-          msg.includes('store_id')
+          msg.includes('store_id') ||
+          msg.includes('orders_status_check') ||
+          msg.includes('23514')
         );
       };
 
@@ -1392,39 +1416,85 @@ class OfflineSyncEngine {
               result = recon.order;
               resOk = true;
             } else {
-              let insRes = await db.from('orders').insert([orderPayload]).select().single();
-              if (insRes.error && (insRes.error.message || '').includes('ticket_status')) {
-                const fallback = { ...orderPayload };
-                delete fallback.ticket_status;
-                insRes = await db.from('orders').insert([fallback]).select().single();
-              }
-              if (insRes.error && isMissingColumnError(insRes.error)) {
-                const baseline = {
-                  ...(originalLocalId && !String(originalLocalId).startsWith('offline-') ? { id: originalLocalId } : {}),
-                  order_number: orderPayload.order_number,
-                  customer_name: orderPayload.customer_name,
-                  customer_phone: orderPayload.customer_phone,
-                  order_type: orderPayload.order_type,
-                  table_number: orderPayload.table_number,
-                  total_amount: orderPayload.total_amount,
-                  subtotal_amount: orderPayload.subtotal_amount || 0,
-                  discount_pct: orderPayload.discount_pct || 0,
-                  discount_amount: orderPayload.discount_amount || 0,
-                  taxable_amount: orderPayload.taxable_amount || 0,
-                  cgst_amount: orderPayload.cgst_amount || 0,
-                  sgst_amount: orderPayload.sgst_amount || 0,
-                  delivery_fee: orderPayload.delivery_fee || 0,
-                  round_off_amount: orderPayload.round_off_amount || 0,
-                  payment_method: orderPayload.payment_method,
-                  status: orderPayload.status,
-                  payment_status: orderPayload.payment_status,
-                  ticket_status: orderPayload.ticket_status,
-                  notes: orderPayload.notes,
-                  idempotency_key: job.idempotencyKey,
-                  created_at: orderPayload.created_at,
-                  updated_at: orderPayload.updated_at
-                };
-                insRes = await db.from('orders').insert([baseline]).select().single();
+              let insRes;
+              let missingTicketStatus = false;
+              let strippedExtended = false;
+              let strippedBaseline = false;
+              let currentInsertPayload = { ...orderPayload };
+              const wasHoldOrder = orderPayload.status === 'hold' || orderPayload.ticket_status === 'HOLD';
+
+              for (let attempt = 0; attempt < 5; attempt++) {
+                insRes = await db.from('orders').insert([currentInsertPayload]).select().single();
+                if (!insRes.error) break;
+
+                if (isOrderStatusConstraintError(insRes.error) && currentInsertPayload.status === 'hold') {
+                  currentInsertPayload = {
+                    ...currentInsertPayload,
+                    status: 'confirmed',
+                    notes: ensureHoldTagInNotes(currentInsertPayload.notes)
+                  };
+                  if (!missingTicketStatus) {
+                    currentInsertPayload.ticket_status = 'HOLD';
+                  } else {
+                    delete currentInsertPayload.ticket_status;
+                  }
+                  if (strippedExtended) {
+                    currentInsertPayload = stripExtendedOrderColumns(currentInsertPayload);
+                  }
+                  continue;
+                }
+
+                if ((insRes.error.message || '').toLowerCase().includes('ticket_status') && !missingTicketStatus) {
+                  missingTicketStatus = true;
+                  delete currentInsertPayload.ticket_status;
+                  if (wasHoldOrder) {
+                    currentInsertPayload.notes = ensureHoldTagInNotes(currentInsertPayload.notes);
+                  }
+                  continue;
+                }
+
+                if (isMissingColumnError(insRes.error)) {
+                  if (!strippedExtended) {
+                    strippedExtended = true;
+                    currentInsertPayload = stripExtendedOrderColumns(currentInsertPayload);
+                    if (missingTicketStatus) delete currentInsertPayload.ticket_status;
+                    continue;
+                  }
+                  if (!strippedBaseline) {
+                    strippedBaseline = true;
+                    const baseline = {
+                      ...(originalLocalId && !String(originalLocalId).startsWith('offline-') ? { id: originalLocalId } : {}),
+                      order_number: currentInsertPayload.order_number,
+                      customer_name: currentInsertPayload.customer_name,
+                      customer_phone: currentInsertPayload.customer_phone,
+                      order_type: currentInsertPayload.order_type,
+                      table_number: currentInsertPayload.table_number,
+                      total_amount: currentInsertPayload.total_amount,
+                      subtotal_amount: currentInsertPayload.subtotal_amount || 0,
+                      discount_pct: currentInsertPayload.discount_pct || 0,
+                      discount_amount: currentInsertPayload.discount_amount || 0,
+                      taxable_amount: currentInsertPayload.taxable_amount || 0,
+                      cgst_amount: currentInsertPayload.cgst_amount || 0,
+                      sgst_amount: currentInsertPayload.sgst_amount || 0,
+                      delivery_fee: currentInsertPayload.delivery_fee || 0,
+                      round_off_amount: currentInsertPayload.round_off_amount || 0,
+                      payment_method: currentInsertPayload.payment_method,
+                      status: currentInsertPayload.status,
+                      payment_status: currentInsertPayload.payment_status,
+                      notes: currentInsertPayload.notes,
+                      idempotency_key: job.idempotencyKey,
+                      created_at: currentInsertPayload.created_at,
+                      updated_at: currentInsertPayload.updated_at
+                    };
+                    if (!missingTicketStatus && 'ticket_status' in currentInsertPayload) {
+                      baseline.ticket_status = currentInsertPayload.ticket_status;
+                    }
+                    currentInsertPayload = baseline;
+                    continue;
+                  }
+                }
+
+                break;
               }
 
               // RECOVERY: If header was already created in DB (e.g. duplicate key 23505)
@@ -1519,9 +1589,50 @@ class OfflineSyncEngine {
               result = cloudOrder;
               resOk = true;
             } else {
-              let updRes = await db.from('orders').update(job.payload.updateData).eq('id', targetOrderId).select().single();
-              if (updRes.error && isMissingColumnError(updRes.error)) {
-                updRes = await db.from('orders').update(stripExtendedOrderColumns(job.payload.updateData)).eq('id', targetOrderId).select().single();
+              let updRes;
+              let updMissingTicketStatus = false;
+              let updStrippedExtended = false;
+              let currentUpdatePayload = { ...(job.payload.updateData || {}) };
+              const isHoldUpdate = currentUpdatePayload.status === 'hold' || currentUpdatePayload.ticket_status === 'HOLD';
+
+              for (let attempt = 0; attempt < 5; attempt++) {
+                updRes = await db.from('orders').update(currentUpdatePayload).eq('id', targetOrderId).select().single();
+                if (!updRes.error) break;
+
+                if (isOrderStatusConstraintError(updRes.error) && currentUpdatePayload.status === 'hold') {
+                  currentUpdatePayload = {
+                    ...currentUpdatePayload,
+                    status: 'confirmed',
+                    notes: ensureHoldTagInNotes(currentUpdatePayload.notes ?? cloudOrder?.notes)
+                  };
+                  if (!updMissingTicketStatus) {
+                    currentUpdatePayload.ticket_status = 'HOLD';
+                  } else {
+                    delete currentUpdatePayload.ticket_status;
+                  }
+                  if (updStrippedExtended) {
+                    currentUpdatePayload = stripExtendedOrderColumns(currentUpdatePayload);
+                  }
+                  continue;
+                }
+
+                if ((updRes.error.message || '').toLowerCase().includes('ticket_status') && !updMissingTicketStatus) {
+                  updMissingTicketStatus = true;
+                  delete currentUpdatePayload.ticket_status;
+                  if (isHoldUpdate) {
+                    currentUpdatePayload.notes = ensureHoldTagInNotes(currentUpdatePayload.notes ?? cloudOrder?.notes);
+                  }
+                  continue;
+                }
+
+                if (isMissingColumnError(updRes.error) && !updStrippedExtended) {
+                  updStrippedExtended = true;
+                  currentUpdatePayload = stripExtendedOrderColumns(currentUpdatePayload);
+                  if (updMissingTicketStatus) delete currentUpdatePayload.ticket_status;
+                  continue;
+                }
+
+                break;
               }
               if (updRes.error) throw updRes.error;
               result = updRes.data;

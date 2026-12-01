@@ -4144,6 +4144,7 @@ body.pos-mode-active .adm-content {
 /* Compact Dish Tile Mode (Optional high-density POS mode) */
 .pos-tile-compact-qty {
   display: none;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   background: #fef3c7;
@@ -4160,9 +4161,9 @@ body.pos-mode-active .adm-content {
   padding: 0.6rem;
 }
 .pos-canva-food-grid.compact-tiles .pos-food-tile-img {
-  height: 76px !important;
+  height: auto !important;
   min-height: 76px !important;
-  max-height: 76px !important;
+  max-height: none !important;
   border-radius: 9px;
 }
 .pos-canva-food-grid.compact-tiles .pos-food-tile-img.in-cart {
@@ -4175,8 +4176,8 @@ body.pos-mode-active .adm-content {
 }
 .pos-canva-food-grid.compact-tiles .pos-tile-body {
   padding: 0.4rem 0.55rem !important;
-  min-height: 0 !important;
-  height: 100% !important;
+  min-height: 74px !important;
+  height: auto !important;
   gap: 0.15rem;
   background: transparent;
 }
@@ -4187,7 +4188,7 @@ body.pos-mode-active .adm-content {
   -webkit-line-clamp: 2;
 }
 .pos-canva-food-grid.compact-tiles .pos-tile-foot {
-  margin-top: 0;
+  margin-top: auto;
 }
 .pos-canva-food-grid.compact-tiles .pos-tile-price-tag {
   font-size: 0.86rem;
@@ -4212,7 +4213,7 @@ body.pos-mode-active .adm-content {
   text-align: left;
   display: flex !important;
   flex-direction: column !important;
-  height: 158px !important;
+  height: auto !important;
   min-height: 158px !important;
   width: 100%;
   position: relative;
@@ -4278,11 +4279,11 @@ body.pos-mode-active .adm-content {
   flex-direction: column !important;
   flex: 1 1 auto !important;
   justify-content: space-between !important;
-  gap: .15rem;
+  gap: .18rem;
   background: #fff;
-  min-height: 70px;
+  min-height: 76px;
   box-sizing: border-box;
-  overflow: hidden;
+  overflow: visible;
 }
 .pos-tile-title {
   font-size: .8rem;
@@ -4299,7 +4300,9 @@ body.pos-mode-active .adm-content {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-top: .1rem;
+  gap: 4px;
+  margin-top: auto;
+  flex-shrink: 0;
 }
 .pos-tile-price-tag {
   font-size: .92rem;
@@ -4314,6 +4317,8 @@ body.pos-mode-active .adm-content {
   border-radius: 50%;
   width: 24px;
   height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -4413,6 +4418,8 @@ body.pos-mode-active .adm-content {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  width: 100%;
+  max-width: 100%;
   padding: 0.28rem 0;
   min-height: 36px;
   border-bottom: 1px solid #f1f5f9;
@@ -4421,6 +4428,20 @@ body.pos-mode-active .adm-content {
 }
 .pos-cart-row:last-child {
   border-bottom: none;
+}
+.pos-cart-qty-stepper {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.pos-cart-qty-plus,
+.pos-cart-qty-minus {
+  flex-shrink: 0;
+  min-width: 22px;
+  min-height: 22px;
+}
+.pos-cart-item-remove:hover {
+  color: #ef4444 !important;
 }
 
 /* Fixed Anchored Billing Footer */
@@ -6557,6 +6578,8 @@ html, body {
   align-items: baseline;
   gap: 4px;
   flex-wrap: wrap;
+  min-width: 0;
+  flex: 1 1 auto;
 }
 .pos-combo-mrp {
   font-size: var(--text-xs, 0.75rem);
@@ -8516,6 +8539,10 @@ html, body {
 
 .pos-tile-shape-box.pentagon {
   clip-path: polygon(50% 0%, 100% 38%, 82% 100%, 18% 100%, 0% 38%);
+}
+
+.pos-tile-shape-box.octagon {
+  clip-path: polygon(30% 0%, 70% 0%, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0% 70%, 0% 30%);
 }
 
 @media (max-width: 768px) {
