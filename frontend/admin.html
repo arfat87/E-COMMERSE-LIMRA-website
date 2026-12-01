@@ -2073,26 +2073,6 @@
                   </div>
                 </div>
 
-                <!-- Dynamic Store Payment Modes & Split Tender -->
-                <div style="display:flex;flex-direction:column;gap:0.35rem;">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:0.4rem;">
-                    <span style="font-size:0.75rem;font-weight:700;color:#64748b;text-transform:uppercase;">Payment Mode</span>
-                    <button type="button" id="pos-split-pay-toggle" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:2px 8px;">Split Pay</button>
-                  </div>
-                  <div id="pos-pay-grid" class="pos-canva-pay-grid">
-                    <button type="button" class="pos-pay-mode-pill adm-btn adm-btn-primary" data-pay="cash">💵 Cash</button>
-                    <button type="button" class="pos-pay-mode-pill adm-btn adm-btn-outline" data-pay="upi">📱 UPI</button>
-                    <button type="button" class="pos-pay-mode-pill adm-btn adm-btn-outline" data-pay="card">💳 Card</button>
-                  </div>
-                  <div id="pos-split-pay-panel" style="display:none;flex-direction:column;gap:0.35rem;background:#f8fafc;border:1px solid #e2e8f0;border-radius:8px;padding:0.45rem;">
-                    <div id="pos-split-rows-list" style="display:flex;flex-direction:column;gap:0.3rem;"></div>
-                    <div style="display:flex;justify-content:space-between;align-items:center;font-size:0.75rem;">
-                      <button type="button" id="pos-split-add-row-btn" class="adm-btn adm-btn-outline adm-btn-sm" style="font-size:0.75rem;padding:2px 8px;">+ Add Tender</button>
-                      <span id="pos-split-remaining" style="font-weight:700;color:#475569;">Remaining: ₹0.00</span>
-                    </div>
-                  </div>
-                </div>
-
                 <!-- Hidden Payment Mode State (Preserved for compatibility) -->
                 <select id="pos-payment-mode" class="adm-select" style="display:none;" aria-hidden="true">
                   <option value="cash" selected>Cash</option>
