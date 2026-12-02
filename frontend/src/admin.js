@@ -23679,92 +23679,19 @@ async function printCombinedKOTAndBill(order, itemsList, options = {}) {
   }
 
   try {
-    const p = printerSettings;
-    const isElectronDesktop = typeof window !== 'undefined' && window.electronPOS?.isDesktop && typeof window.electronPOS.printReceipt === 'function';
-    const isQzReady = p.connection_mode === 'qz_tray' && typeof qz !== 'undefined' && qzConnected && activePrinter;
-    let hasSilentBridge = Boolean(
-      isElectronDesktop ||
-      isQzReady ||
-      _activeBridgeMethod === 'http_pna' ||
-      _activeBridgeMethod === 'websocket_bridge'
-    );
+    // Always dispatch KOT and Customer Bill as two separate print jobs so thermal
+    // printers (e.g. TVS RP3200 Plus) trigger a clean hardware auto-cut between
+    // KOT and Bill in both silent-bridge and browser-iframe print modes.
+    // 1. First print Kitchen Order Ticket (KOT) as dedicated job (auto-cuts on finish).
+    const kotJob = await printKOT(order, items, options);
 
-    if (!hasSilentBridge && typeof window !== 'undefined' && Date.now() >= _httpSilentBridgeUnavailableUntil) {
-      try {
-        const isLocalHost = window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1';
-        const probeUrl = isLocalHost ? '/api/print-silent' : 'http://127.0.0.1:3000/api/print-silent';
-        const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const ptid = ctrl ? setTimeout(() => ctrl.abort(), 500) : null;
-        const probeRes = await fetch(probeUrl, { method: 'GET', signal: ctrl?.signal });
-        if (ptid) clearTimeout(ptid);
-        if (probeRes.ok) {
-          _activeBridgeMethod = 'http_pna';
-          _httpSilentBridgeUnavailableUntil = 0;
-          hasSilentBridge = true;
-        } else {
-          _httpSilentBridgeUnavailableUntil = Date.now() + 20000;
-        }
-      } catch {
-        _httpSilentBridgeUnavailableUntil = Date.now() + 20000;
-      }
-    }
+    // 2. Micro-gap (60ms) so Windows print spooler registers distinct job boundaries
+    await new Promise(r => setTimeout(r, 60));
 
-    if (hasSilentBridge) {
-      // 1. First print Kitchen Order Ticket (KOT) as dedicated job.
-      // The printer hardware driver triggers a clean auto-cut upon finishing KOT.
-      const kotJob = await printKOT(order, items, options);
-
-      // 2. Micro-gap (60ms) so Windows print spooler registers distinct job boundaries
-      await new Promise(r => setTimeout(r, 60));
-
-      // 3. Next print Final Customer Bill as dedicated job with its own auto-cut.
-      const billJob = await printOrderReceiptWithTax(order, items, options);
-      const anyFailed = !kotJob || kotJob.status === 'failed' || !billJob || billJob.status === 'failed';
-      return { kotJob, billJob, status: anyFailed ? 'failed' : (billJob?.status || 'printed') };
-    }
-
-    // Browser Print Fallback (pure web without Electron/QZ/local bridge):
-    // Print KOT + Bill together in ONE printable HTML document separated by a page break
-    // so Bill never overwrites or cancels KOT inside a single user-click gesture.
-    const kotOpts = {
-      isNewOnly: Boolean(options?.isNewOnly),
-      isReprint: Boolean(options?.isReprint),
-      roundNumber: Number(options?.roundNumber || 1)
-    };
-    const kotHtml = await generateKOTHtml(order, items, kotOpts);
-    const filteredFoodItems = (items || []).filter(isFoodDishItem);
-    const enrichedEscposItems = enrichBillItemsWithMrp(filteredFoodItems);
-    const billHtml = await generateBillWithTaxHtml(order, enrichedEscposItems, options);
-    const combinedBodyHtml = `
-      <div class="combined-kot-section">${kotHtml}</div>
-      <div class="combined-break" style="page-break-after:always;break-after:page;height:0;margin:0;padding:0;border:0;"></div>
-      <div class="combined-bill-section">${billHtml}</div>
-    `;
-    const combinedDocHtml = buildThermalHtmlDocument(combinedBodyHtml, p.bill_paper_width || 80).replace(
-      '</style>',
-      '@media print { .combined-break { page-break-after: always !important; break-after: page !important; } }\n  </style>'
-    );
-
-    const combinedJob = await printQueue.enqueue({
-      orderId: order.id,
-      orderNumber: formatDailyOrderNumber(order),
-      type: 'KOT_AND_BILL',
-      paperWidth: p.bill_paper_width || 80,
-      isReprint: Boolean(options?.isReprint),
-      payload: { html: combinedDocHtml, order, items }
-    });
-
-    const isSuccess = combinedJob && (combinedJob.status === 'printed' || combinedJob.status === 'hardware_confirmed' || combinedJob.status === 'spooled');
-    if (isSuccess) {
-      const versionTag = buildPrintVersionTag(order, items);
-      markAdminJobAsPrinted(`kot:${order.id}:${kotOpts.roundNumber}:${versionTag}`);
-      const isPaid = order.payment_status === 'paid' || order.ticket_status === 'CLOSED';
-      markAdminJobAsPrinted(`${isPaid ? 'bill_paid' : 'bill_unpaid'}:${order.id}:${versionTag}`);
-      showAdminToast(`Printed ✓ KOT & Bill #${combinedJob.orderNumber}`, 'success');
-    } else {
-      showAdminToast(`⚠️ Print failed for KOT & Bill #${combinedJob?.orderNumber || 'Order'} (Saved to Queue)`, 'error');
-    }
-    return { kotJob: combinedJob, billJob: combinedJob, status: combinedJob?.status || 'failed' };
+    // 3. Next print Final Customer Bill as dedicated job with its own auto-cut.
+    const billJob = await printOrderReceiptWithTax(order, items, options);
+    const anyFailed = !kotJob || kotJob.status === 'failed' || !billJob || billJob.status === 'failed';
+    return { kotJob, billJob, status: anyFailed ? 'failed' : (billJob?.status || 'printed') };
   } catch (err) {
     console.error('[Combined KOT & Bill Print Error]:', err);
     showAdminToast('Print error: ' + (err.message || 'Printer issue'), 'error');
