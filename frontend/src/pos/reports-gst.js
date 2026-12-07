@@ -21,6 +21,9 @@ export let activeGstPreset = 'this_month';
 export let gstCustomStart = '';
 export let gstCustomEnd = '';
 export const gstLoadedRanges = new Set();
+const gstRangeRowsCache = new Map();
+const gstInFlightRequests = new Map();
+let gstRenderSeq = 0;
 export let isFetchingGstOrders = false;
 
 // Callbacks injected from admin facade
@@ -134,64 +137,109 @@ export function getGstDateRangeBounds(preset = activeGstPreset, customStart = gs
 const ORDER_SELECT_COLUMNS = 'id, order_number, customer_name, customer_phone, total_amount, subtotal_amount, discount_pct, discount_amount, taxable_amount, cgst_amount, sgst_amount, delivery_fee, packaging_fee, round_off_amount, status, payment_status, payment_method, notes, latitude, longitude, landmark, delivery_notes, location_verified, order_type, table_number, table_zone, txn_ref, ticket_status, settled_at, consolidated_into_order_id, created_at, updated_at';
 
 export async function ensureOrdersForGstRange(startIso, endIso, rangeKey, force = false) {
-  if (isFetchingGstOrders || !startIso || !endIso || !rangeKey) return;
-  if (!force && gstLoadedRanges.has(rangeKey)) return;
+  if (!startIso || !endIso || !rangeKey) return { rows: null, fromDb: false };
 
-  const currentOrders = posState.getOrders();
-  if (!force && currentOrders.length > 0) {
-    const oldest = new Date(currentOrders[currentOrders.length - 1].created_at || Date.now());
-    if (oldest <= new Date(startIso)) {
-      gstLoadedRanges.add(rangeKey);
-      return;
-    }
+  const activeStoreId = posState.getActiveStoreId?.();
+  const scopedKey = `${rangeKey}::${activeStoreId || 'all'}`;
+  const cached = gstRangeRowsCache.get(scopedKey);
+  if (!force && cached && (Date.now() - cached.fetchedAt) < 15000) {
+    return { rows: cached.rows, fromDb: true };
   }
 
-  isFetchingGstOrders = true;
-  try {
-    const pageSize = 1000;
-    let from = 0;
-    let fetched = [];
-
-    while (true) {
-      let q = insforge.database
-        .from('orders')
-        .select(ORDER_SELECT_COLUMNS)
-        .gte('created_at', startIso)
-        .lte('created_at', endIso)
-        .order('created_at', { ascending: false })
-        .range(from, from + pageSize - 1);
-
-      const { data, error } = await q;
-      if (error) {
-        console.warn('[GST Hub] Error loading historical batch:', error);
-        break;
-      }
-      if (Array.isArray(data) && data.length > 0) {
-        fetched.push(...data);
-      }
-      if (!data || data.length < pageSize) break;
-      from += pageSize;
-    }
-
-    if (fetched.length > 0) {
-      const orderMap = new Map();
-      currentOrders.forEach(o => orderMap.set(String(o.id), o));
-      fetched.forEach(o => orderMap.set(String(o.id), o));
-      const merged = Array.from(orderMap.values()).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
-      posState.setOrders(merged);
-      posState.persistOrdersCache();
-    }
-    gstLoadedRanges.add(rangeKey);
-  } catch (err) {
-    console.error('[GST Hub] Failed to ensure historical orders:', err);
-  } finally {
-    isFetchingGstOrders = false;
+  if (gstInFlightRequests.has(scopedKey)) {
+    return gstInFlightRequests.get(scopedKey);
   }
+
+  const fetchPromise = (async () => {
+    isFetchingGstOrders = true;
+    try {
+      const pageSize = 1000;
+      let from = 0;
+      let fetched = [];
+      let useWildcardSelect = false;
+      let fetchSucceeded = true;
+
+      while (true) {
+        let q = insforge.database
+          .from('orders')
+          .select(useWildcardSelect ? '*' : ORDER_SELECT_COLUMNS)
+          .gte('created_at', startIso)
+          .lte('created_at', endIso)
+          .order('created_at', { ascending: false })
+          .range(from, from + pageSize - 1);
+
+        if (!useWildcardSelect && activeStoreId && activeStoreId !== 'all') {
+          q = q.or(`store_id.eq.${activeStoreId},store_id.is.null`);
+        }
+
+        const { data, error } = await q;
+        if (error) {
+          if (!useWildcardSelect) {
+            console.warn('[GST Hub] Column query failed, retrying with select(*):', error);
+            useWildcardSelect = true;
+            continue;
+          }
+          console.warn('[GST Hub] Error loading historical batch:', error);
+          fetchSucceeded = false;
+          break;
+        }
+        if (Array.isArray(data) && data.length > 0) {
+          fetched.push(...data);
+        }
+        if (!data || data.length < pageSize) break;
+        from += pageSize;
+      }
+
+      if (!fetchSucceeded) {
+        return { rows: null, fromDb: false };
+      }
+
+      const scopedRows = (useWildcardSelect && activeStoreId && activeStoreId !== 'all')
+        ? fetched.filter(o => !o.store_id || String(o.store_id) === String(activeStoreId))
+        : fetched;
+
+      if (scopedRows.length > 0) {
+        const currentOrders = posState.getOrders();
+        const orderMap = new Map();
+        currentOrders.forEach(o => orderMap.set(String(o.id), o));
+        scopedRows.forEach(o => orderMap.set(String(o.id), o));
+        const merged = Array.from(orderMap.values()).sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0));
+        posState.setOrders(merged);
+        posState.persistOrdersCache();
+      }
+
+      gstLoadedRanges.add(scopedKey);
+      gstRangeRowsCache.set(scopedKey, { rows: scopedRows, fetchedAt: Date.now() });
+      return { rows: scopedRows, fromDb: true };
+    } catch (err) {
+      console.error('[GST Hub] Failed to ensure historical orders:', err);
+      return { rows: null, fromDb: false };
+    } finally {
+      gstInFlightRequests.delete(scopedKey);
+      isFetchingGstOrders = gstInFlightRequests.size > 0;
+    }
+  })();
+
+  gstInFlightRequests.set(scopedKey, fetchPromise);
+  return fetchPromise;
 }
 
-export function getGstFilteredOrders(startDate, endDate) {
+export function getGstFilteredOrders(startDate, endDate, dbRows = null) {
   const orders = posState.getOrders();
-  const nonCancelled = orders.filter(o => o.status !== 'cancelled');
+  let sourceOrders = orders;
+
+  if (Array.isArray(dbRows)) {
+    const mergedMap = new Map();
+    dbRows.forEach(o => mergedMap.set(String(o.id), o));
+    orders.forEach(o => {
+      if (o && (o._isOfflineQueued || String(o.id || '').startsWith('offline-')) && !mergedMap.has(String(o.id))) {
+        mergedMap.set(String(o.id), o);
+      }
+    });
+    sourceOrders = Array.from(mergedMap.values());
+  }
+
+  const nonCancelled = sourceOrders.filter(o => o.status !== 'cancelled');
   let matched = nonCancelled;
 
   if (startDate && endDate) {
@@ -207,18 +255,26 @@ export function getGstFilteredOrders(startDate, endDate) {
   return matched;
 }
 
-export async function renderGSTSection() {
+export async function renderGSTSection(forceRefresh = false) {
+  const reqSeq = ++gstRenderSeq;
   const { startDate, endDate, startIso, endIso, label, rangeKey } = getGstDateRangeBounds();
+
+  if ($('dash-gst-period-text')) {
+    $('dash-gst-period-text').textContent = `GST Report: ${label} (Loading...)`;
+  }
+
+  let dbResult = { rows: null, fromDb: false };
+  if (startIso && endIso) {
+    dbResult = await ensureOrdersForGstRange(startIso, endIso, rangeKey, forceRefresh);
+  }
+
+  if (reqSeq !== gstRenderSeq) return;
 
   if ($('dash-gst-period-text')) {
     $('dash-gst-period-text').textContent = `GST Report: ${label}`;
   }
 
-  if (startIso && endIso) {
-    await ensureOrdersForGstRange(startIso, endIso, rangeKey);
-  }
-
-  const filteredOrders = getGstFilteredOrders(startDate, endDate);
+  const filteredOrders = getGstFilteredOrders(startDate, endDate, dbResult?.fromDb ? dbResult.rows : null);
 
   let sumGross = 0;
   let sumTaxable = 0;
