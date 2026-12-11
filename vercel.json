@@ -12,7 +12,7 @@
     }
   ],
   "crons": [
-    { "path": "/api/cron-watchdog?mode=watchdog", "schedule": "*/2 * * * *" },
+    { "path": "/api/cron-watchdog?mode=watchdog", "schedule": "0 17 * * *" },
     { "path": "/api/cron-watchdog?mode=digest", "schedule": "30 3 * * *" }
   ],
   "rewrites": [
