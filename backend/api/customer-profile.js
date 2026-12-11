@@ -3,6 +3,7 @@ import { supabase } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { authenticateUser, hasRequiredRole } from "./lib/auth-middleware.js";
 import { sendSuccess, sendError, applyCorsAndHandleOptions } from "./lib/api-response.js";
+import { getDeliveryPricingAndMedia } from "./lib/delivery-pricing.js";
 
 const VALID_ADDRESS_TAGS = new Set(["Home", "Work", "Other"]);
 
@@ -80,11 +81,18 @@ export default async function handler(req, res) {
         ""
       ).trim();
 
+      const { deliveryPricing, websiteMedia } = await getDeliveryPricingAndMedia(supabase);
+
       return sendSuccess(req, res, {
         googleMapsEnabled: settingsRow?.google_maps_enabled !== false && Boolean(publicKey),
         googleMapsApiKey: publicKey,
-        restaurantCoords: { lat: 21.8603074, lng: 87.4793798 },
-        deliveryAreas: areas
+        restaurantCoords: {
+          lat: deliveryPricing.origin_lat,
+          lng: deliveryPricing.origin_lng
+        },
+        deliveryAreas: areas,
+        deliveryPricing,
+        websiteMedia
       });
     }
 

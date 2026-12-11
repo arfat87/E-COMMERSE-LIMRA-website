@@ -216,16 +216,16 @@ describe("Phase 1: /api/rbac, /api/delivery & /api/customer-profile Security", (
     assert.equal(cashierDisabled.resData.statusCode, 403);
     assert.equal(cashierDisabled.resData.body.error.code, "SECTION_DISABLED");
 
-    const acceptAttempt = createMockReqRes({
+    const rejectAttempt = createMockReqRes({
       method: "PATCH",
       user: { id: "u-rider" },
       role: "delivery",
       staffId: "rider-1",
-      body: { action: "update_status", orderId: "ord-1", status: "accept" }
+      body: { action: "update_status", orderId: "ord-1", status: "reject" }
     });
-    await deliveryHandler(acceptAttempt.req, acceptAttempt.res);
-    assert.equal(acceptAttempt.resData.statusCode, 400);
-    assert.equal(acceptAttempt.resData.body.error.code, "ACCEPT_REJECT_NOT_SUPPORTED");
+    await deliveryHandler(rejectAttempt.req, rejectAttempt.res);
+    assert.equal(rejectAttempt.resData.statusCode, 400);
+    assert.equal(rejectAttempt.resData.body.error.code, "REJECT_NOT_SUPPORTED");
 
     const badPay = createMockReqRes({
       method: "PATCH",

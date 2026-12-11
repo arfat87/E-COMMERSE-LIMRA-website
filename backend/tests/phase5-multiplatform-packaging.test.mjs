@@ -10,9 +10,9 @@ const read = (p) => fs.readFileSync(path.join(ROOT, p), "utf8");
 const PORTAL_PATHS = ["/cashier", "/waiter", "/delivery", "/kitchen", "/stock-user"];
 
 describe("PHASE 5: MULTI-PLATFORM PACKAGING & PRINTER SYNC", () => {
-  it("1. Service Worker precaches /portal.html, bumps cache to v2.4 and falls back offline to the portal (not admin) for role paths", () => {
+  it("1. Service Worker precaches /portal.html, bumps cache to v2.5 and falls back offline to the portal (not admin) for role paths", () => {
     const sw = read("frontend/public/sw.js");
-    assert.match(sw, /CACHE_NAME = 'limra-pwa-v2\.4'/);
+    assert.match(sw, /CACHE_NAME = 'limra-pwa-v2\.5'/);
     const precache = sw.slice(sw.indexOf("STATIC_PRECACHE"), sw.indexOf("];", sw.indexOf("STATIC_PRECACHE")));
     assert.ok(precache.includes("'/portal.html'"));
 
@@ -22,7 +22,7 @@ describe("PHASE 5: MULTI-PLATFORM PACKAGING & PRINTER SYNC", () => {
     for (const p of PORTAL_PATHS) assert.ok(sw.includes(`'${p}'`), `sw handles ${p}`);
 
     const vite = read("frontend/vite.config.js");
-    assert.match(vite, /cacheVersion: 'limra-pwa-v2\.4'/);
+    assert.match(vite, /cacheVersion: 'limra-pwa-v2\.5'/);
     assert.match(vite, /'\/portal\.html'/);
   });
 
@@ -49,7 +49,7 @@ describe("PHASE 5: MULTI-PLATFORM PACKAGING & PRINTER SYNC", () => {
     assert.ok(fs.existsSync(path.join(dist, "portal.html")), "dist/portal.html missing — run npm run build");
     const manifest = JSON.parse(fs.readFileSync(path.join(dist, "sw-assets.json"), "utf8"));
     assert.ok(manifest.assets.includes("/portal.html"));
-    assert.equal(manifest.cacheVersion, "limra-pwa-v2.4");
+    assert.equal(manifest.cacheVersion, "limra-pwa-v2.5");
 
     const androidPublic = path.join(ROOT, "android/app/src/main/assets/public");
     if (fs.existsSync(androidPublic)) {

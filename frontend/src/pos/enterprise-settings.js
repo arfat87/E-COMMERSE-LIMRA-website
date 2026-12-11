@@ -21,6 +21,7 @@ import { posState } from './state.js';
 import { escapeHtml, fmtMoney } from './pos-utils.js';
 import { showAdminToast } from './audio-alerts.js';
 import { printerSettings, savePrinterSettings } from './thermal-printer.js';
+import { renderAlertsCenterPanel, syncHeaderStoreOnlinePill } from './alerts-center.js';
 
 function notify(msg, type = 'info') {
   if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
@@ -119,8 +120,9 @@ export async function loadStoreSettingsForActiveStore(storeId = null) {
         }
       } catch (e) {}
       if (typeof document !== 'undefined') {
-        const tcBtn = document.getElementById('header-timeclock-btn');
-        if (tcBtn) tcBtn.classList.toggle('adm-hidden', !data.time_clock_enabled);
+        if (typeof data.store_accepting_online_orders === 'boolean') {
+          syncHeaderStoreOnlinePill(data.store_accepting_online_orders);
+        }
       }
       savePrinterSettings({
         headerText: data.receipt_header || printerSettings.headerText,
@@ -154,7 +156,17 @@ export function populateHeaderStoreSelect(storesList = null, activeId = null) {
   const sel = document.getElementById('header-store-select');
   if (!sel) return;
   const stores = storesList || posState.getStores() || [];
+  const activeStores = stores.filter((st) => st.is_active !== false);
   const current = activeId || posState.getActiveStoreId() || '';
+
+  // Keep multi-store dropdown hidden for single-store operation; unhide only if >1 active stores
+  const storeWrap = sel.closest('.ent-header-store-wrap') || document.querySelector('.ent-header-store-wrap');
+  if (storeWrap) {
+    const showMulti = activeStores.length > 1;
+    storeWrap.classList.toggle('adm-hidden', !showMulti);
+    storeWrap.setAttribute('aria-hidden', showMulti ? 'false' : 'true');
+  }
+
   if (stores.length === 0) {
     sel.innerHTML = `<option value="">Main Branch - LIMRA</option>`;
     return;
@@ -172,6 +184,7 @@ export async function renderEnterpriseSettingsPanel(subRoute = 'features') {
 
   const navItems = [
     ['features', 'Features'],
+    ['alerts', 'Alerts & Watchdog'],
     ['billing', 'Billing & Subscriptions'],
     ['payments', 'Payment Types'],
     ['loyalty', 'Loyalty'],
@@ -189,6 +202,10 @@ export async function renderEnterpriseSettingsPanel(subRoute = 'features') {
     </div>
   `;
 
+  if (subRoute === 'alerts') {
+    host.innerHTML = `${subNavHtml}<div id="ent-alerts-embed-root"></div>`;
+    return renderAlertsCenterPanel(host.querySelector('#ent-alerts-embed-root'));
+  }
   if (subRoute === 'billing') return renderBillingSettings(host, subNavHtml);
   if (subRoute === 'payments') return renderPaymentTypesSettings(host, subNavHtml);
   if (subRoute === 'loyalty') return renderLoyaltySettings(host, subNavHtml);
@@ -251,10 +268,6 @@ async function renderFeaturesSettings(host, subNavHtml) {
       const { data, error } = await insforge.from('store_settings').upsert(payload, { onConflict: 'store_id' }).select().single();
       if (error) throw error;
       posState.setStoreSettings(data || payload);
-      if (typeof document !== 'undefined') {
-        const tcBtn = document.getElementById('header-timeclock-btn');
-        if (tcBtn) tcBtn.classList.toggle('adm-hidden', !payload.time_clock_enabled);
-      }
       savePrinterSettings({ kitchen_printers_enabled: payload.kitchen_printers_enabled });
       notify('Feature toggles saved.', 'success');
     } catch (err) {

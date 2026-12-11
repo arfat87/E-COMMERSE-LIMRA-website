@@ -86,8 +86,149 @@ if (supabase.auth) {
   };
 
   const origSignInWithOAuth = supabase.auth.signInWithOAuth.bind(supabase.auth);
+
+  let _gsiLoadPromise = null;
+  function loadGoogleIdentityScript() {
+    if (typeof window === "undefined" || typeof document === "undefined") {
+      return Promise.reject(new Error("Browser environment required for Google Sign-In"));
+    }
+    if (window.google?.accounts?.id) return Promise.resolve(window.google.accounts.id);
+    if (_gsiLoadPromise) return _gsiLoadPromise;
+    _gsiLoadPromise = new Promise((resolve, reject) => {
+      const existing = document.querySelector('script[src="https://accounts.google.com/gsi/client"]');
+      if (existing) {
+        existing.addEventListener("load", () => resolve(window.google?.accounts?.id), { once: true });
+        existing.addEventListener("error", () => reject(new Error("Failed to load Google Sign-In script")), { once: true });
+        return;
+      }
+      const s = document.createElement("script");
+      s.src = "https://accounts.google.com/gsi/client";
+      s.async = true;
+      s.defer = true;
+      s.onload = () => {
+        if (window.google?.accounts?.id) resolve(window.google.accounts.id);
+        else reject(new Error("Google Identity Services unavailable"));
+      };
+      s.onerror = () => {
+        _gsiLoadPromise = null;
+        reject(new Error("Failed to load Google Identity Services"));
+      };
+      document.head.appendChild(s);
+    });
+    return _gsiLoadPromise;
+  }
+
+  async function generateGoogleOAuthNonce() {
+    const bytes = new Uint8Array(24);
+    crypto.getRandomValues(bytes);
+    const rawNonce = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(rawNonce));
+    const hashedNonce = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    return { rawNonce, hashedNonce };
+  }
+
+  async function signInWithGoogleIdentityBranded(clientId) {
+    const gsi = await loadGoogleIdentityScript();
+    const { rawNonce, hashedNonce } = await generateGoogleOAuthNonce();
+
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = (result) => {
+        if (settled) return;
+        settled = true;
+        try { overlay.remove(); } catch {}
+        resolve(result);
+      };
+
+      // Clean LIMRA-branded modal hosting Google's official button so Google shows "Continue to LIMRA"
+      // instead of "<project>.supabase.co" and is never blocked by One Tap cooldown.
+      const prev = document.getElementById("limra-google-gsi-overlay");
+      if (prev) try { prev.remove(); } catch {}
+
+      const overlay = document.createElement("div");
+      overlay.id = "limra-google-gsi-overlay";
+      overlay.style.cssText =
+        "position:fixed;inset:0;z-index:2147483647;background:rgba(15,23,42,0.58);backdrop-filter:blur(4px);" +
+        "display:flex;align-items:center;justify-content:center;padding:16px;";
+
+      const card = document.createElement("div");
+      card.style.cssText =
+        "background:#ffffff;border-radius:16px;max-width:380px;width:100%;padding:24px 22px;text-align:center;" +
+        "box-shadow:0 24px 48px rgba(15,23,42,0.28);font-family:system-ui,-apple-system,sans-serif;position:relative;";
+
+      card.innerHTML = `
+        <button type="button" id="limra-gsi-close" aria-label="Close" style="position:absolute;top:12px;right:12px;border:none;background:#f1f5f9;color:#475569;width:30px;height:30px;border-radius:999px;cursor:pointer;font-size:15px;font-weight:700;">✕</button>
+        <div style="font-size:1.75rem;margin-bottom:6px;">🍽️</div>
+        <h3 style="margin:0 0 4px;font-size:1.15rem;font-weight:800;color:#0f172a;">Sign in to LIMRA</h3>
+        <p style="margin:0 0 18px;font-size:0.84rem;color:#64748b;">Continue securely with your Google account</p>
+        <div id="limra-gsi-btn-slot" style="display:flex;justify-content:center;min-height:44px;"></div>
+        <p id="limra-gsi-status" style="margin:12px 0 0;font-size:0.78rem;color:#64748b;min-height:18px;"></p>
+      `;
+
+      overlay.appendChild(card);
+      document.body.appendChild(overlay);
+
+      const closeBtn = card.querySelector("#limra-gsi-close");
+      const statusEl = card.querySelector("#limra-gsi-status");
+      const slotEl = card.querySelector("#limra-gsi-btn-slot");
+
+      closeBtn?.addEventListener("click", () => done({ data: null, error: null }));
+      overlay.addEventListener("click", (ev) => {
+        if (ev.target === overlay) done({ data: null, error: null });
+      });
+
+      gsi.initialize({
+        client_id: clientId,
+        nonce: hashedNonce,
+        auto_select: false,
+        cancel_on_tap_outside: false,
+        callback: async (response) => {
+          if (!response?.credential) {
+            done({ data: null, error: new Error("Google sign-in did not return an ID token.") });
+            return;
+          }
+          if (statusEl) statusEl.textContent = "Verifying with LIMRA...";
+          try {
+            const res = await supabase.auth.signInWithIdToken({
+              provider: "google",
+              token: response.credential,
+              nonce: rawNonce
+            });
+            done(res);
+          } catch (err) {
+            done({ data: null, error: err });
+          }
+        }
+      });
+
+      if (slotEl) {
+        gsi.renderButton(slotEl, {
+          theme: "outline",
+          size: "large",
+          type: "standard",
+          shape: "pill",
+          text: "continue_with",
+          width: 300
+        });
+      }
+    });
+  }
+
   supabase.auth.signInWithOAuth = async function (params = {}) {
     const { provider = "google", redirectTo, options = {} } = params;
+    const googleClientId =
+      (typeof import.meta !== "undefined" && import.meta.env?.VITE_GOOGLE_CLIENT_ID) ||
+      (typeof window !== "undefined" && window.__LIMRA_GOOGLE_CLIENT_ID__) ||
+      "";
+
+    if (provider === "google" && googleClientId && typeof window !== "undefined") {
+      try {
+        return await signInWithGoogleIdentityBranded(String(googleClientId).trim());
+      } catch (gsiErr) {
+        console.warn("[Google Auth] Branded GIS flow unavailable, falling back to Supabase OAuth:", gsiErr?.message || gsiErr);
+      }
+    }
+
     const targetRedirect = redirectTo || options.redirectTo || (typeof window !== 'undefined' ? window.location.origin + '/admin-login.html' : undefined);
     return await origSignInWithOAuth({
       provider,

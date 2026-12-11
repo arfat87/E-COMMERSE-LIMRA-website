@@ -1,14 +1,17 @@
 /**
  * =============================================================================
- * LIMRA STAFF PORTAL — dedicated role pages
- *   /cashier    POS billing workstation (always ON) + admin-controlled sections
- *   /waiter     Live floor plan (Tables 1–19) + Take Order + Bill Request + Transfer/Swap
- *   /delivery   Auto-assigned queue (NO accept / decline), Maps navigation, COD/UPI, cash handover
- *   /kitchen    Kitchen display queue + Out-of-Stock quick toggle
- *   /stock-user Inventory & menu shortcuts
- * Access is enforced twice: here (UI) and server-side (/api/rbac, /api/delivery, /api/orders, /api/menu, /api/db).
+ * LIMRA UNIFIED STAFF PORTALS ENTRY
+ *   /cashier    Dedicated Cashier Counter POS + Toggle-Gated Sections
+ *   /waiter     Dedicated Waiter Floor Service (Tables 1–19, KOT, Alerts, Bill, Transfer)
+ *   /delivery   Dedicated In-House Delivery Partner (Auto-routed, Maps, COD/UPI QR, Handover)
+ *   /kitchen    Kitchen Display Queue + Out-of-Stock Quick Toggle
+ *   /stock-user Stock & Data Operator Shortcuts
+ *
+ * Includes branded inline role login gate (`renderPortalLoginGate`) + Role Mismatch UI.
+ * Strict Role Isolation: staff portals never expose Admin login or cross-role links.
  * =============================================================================
  */
+import './portals/portal-base.css';
 import './portal.css';
 import { supabase } from './lib/supabase.js';
 import { resolveApiUrl } from './lib/api-base.js';
@@ -21,31 +24,35 @@ import {
   portalPathForRole
 } from './lib/staff-api.js';
 import {
-  TABLE_COUNT,
   KITCHEN_NEXT,
   resolvePortalKey,
-  buildTableStates,
-  mergeMenuWithOverrides,
-  buildBillRequestNote,
-  mapsLink,
-  nextDeliveryStep
+  mergeMenuWithOverrides
 } from './lib/portal-helpers.js';
+import {
+  PORTAL_META,
+  renderPortalLoginGate,
+  renderPortalRoleMismatch
+} from './portals/portal-auth.js';
+import { mountCashierPortal } from './portals/cashier-portal.js';
+import { mountWaiterPortal } from './portals/waiter-portal.js';
+import { mountDeliveryPortal } from './portals/delivery-portal.js';
 
 const POLL_MS = 10000;
 const FULL_ACCESS_ROLES = new Set(['owner', 'admin', 'manager']);
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const inr = (n) => `₹${(Math.round((Number(n) || 0) * 100) / 100).toLocaleString('en-IN')}`;
 
 const root = document.getElementById('portal-root');
 let me = null;
 let pollTimer = null;
 let cachedMenu = null;
+let activeCleanup = null;
+let booting = false;
 
 function toast(msg, bad = false) {
   const el = document.createElement('div');
-  el.className = `pt-toast${bad ? ' bad' : ''}`;
+  el.className = `lp-toast pt-toast${bad ? ' bad' : ''}`;
   el.textContent = msg;
   document.body.appendChild(el);
   setTimeout(() => el.remove(), 3200);
@@ -56,25 +63,46 @@ function allowed(key) {
   return Boolean(me?.sectionToggles?.[key]);
 }
 
-function shell(title, bodyHtml) {
-  root.innerHTML = `
-    <header class="pt-head">
-      <div><b>LIMRA</b> · ${esc(title)}</div>
-      <div class="pt-user">
-        <span>${esc(me?.email || '')} (${esc(me?.role || '')})</span>
-        ${FULL_ACCESS_ROLES.has(me?.role) ? `<a class="pt-btn ghost" href="/admin.html">Admin</a>` : ''}
-        <button class="pt-btn ghost" id="pt-logout">Logout</button>
-      </div>
-    </header>
-    <main class="pt-main">${bodyHtml}</main>`;
-  document.getElementById('pt-logout').onclick = async () => {
-    await supabase.auth.signOut();
-    location.href = '/admin-login.html';
-  };
+function teardownCurrentView() {
+  clearInterval(pollTimer);
+  pollTimer = null;
+  if (typeof activeCleanup === 'function') {
+    try { activeCleanup(); } catch {}
+    activeCleanup = null;
+  }
 }
 
-function blocked(message) {
-  shell('Access', `<div class="pt-card"><h2>Access not available</h2><p>${esc(message)}</p></div>`);
+async function handleLogout(portalKey) {
+  teardownCurrentView();
+  me = null;
+  try { await supabase.auth.signOut(); } catch {}
+  renderPortalLoginGate({ root, portalKey, onSignedIn: () => init() });
+}
+
+function shell(title, bodyHtml, portalKey) {
+  root.innerHTML = `
+    <div class="lp-shell">
+      <header class="lp-header pt-head">
+        <div class="lp-header-top">
+          <div class="lp-brand">
+            <img class="lp-brand-logo" src="/images/logo.png" alt="LIMRA" />
+            <div>
+              <div class="lp-brand-title">LIMRA · ${esc(title)}</div>
+              <span class="lp-brand-sub">${esc(me?.email || '')} (${esc(me?.role || '')})</span>
+            </div>
+          </div>
+          <div class="lp-user-bar">
+            <button class="lp-btn ghost" id="pt-logout">Logout</button>
+          </div>
+        </div>
+      </header>
+      <main class="lp-main pt-main">${bodyHtml}</main>
+    </div>`;
+  document.getElementById('pt-logout').onclick = () => handleLogout(portalKey);
+}
+
+function blocked(message, portalKey) {
+  shell('Access Restricted', `<div class="lp-card pt-card"><h2>Access not available</h2><p>${esc(message)}</p></div>`, portalKey);
 }
 
 function startPolling(fn) {
@@ -102,467 +130,46 @@ async function loadLiveMenu(force = false) {
   return cachedMenu;
 }
 
-// ───────────────────────── CASHIER ─────────────────────────
-function viewCashier() {
-  const cards = [
-    { key: 'cashier.pos_billing', title: 'POS Billing', desc: 'Open the billing workstation', href: '/admin.html#/pos', always: true },
-    { key: 'cashier.online_orders', title: 'Online Orders', desc: 'Website & app orders', href: '/admin.html#/orders' },
-    { key: 'cashier.tables', title: 'Dine-In Tables', desc: 'Floor plan & table bills', href: '/admin.html#/tables' },
-    { key: 'cashier.full_sales', title: 'Full Sales', desc: 'All sales & reports', href: '/admin.html#/reports' },
-    { key: 'cashier.stock_view', title: 'Stock View', desc: 'Inventory levels', href: '/admin.html#/inventory' }
-  ].filter((c) => c.always || allowed(c.key));
-
-  shell(
-    'Cashier',
-    `<div class="pt-grid">${cards
-      .map((c) => `<a class="pt-card link" href="${c.href}"><h3>${esc(c.title)}</h3><p>${esc(c.desc)}</p></a>`)
-      .join('')}</div>
-     <div class="pt-card"><h3>${allowed('cashier.full_sales') ? 'Recent Orders' : "Today's Orders"}</h3><div id="pt-cash-list">Loading…</div></div>
-     ${allowed('cashier.delivery_dispatch') ? `<div class="pt-card"><h3>Delivery Dispatch</h3><div id="pt-dispatch">Loading…</div></div>` : ''}`
-  );
-
-  startPolling(async () => {
-    try {
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-      const query = allowed('cashier.full_sales') ? {} : { startDate: start.toISOString() };
-      const orders = (await loadOrders(query)).slice(0, 40);
-      document.getElementById('pt-cash-list').innerHTML = orders.length
-        ? `<table class="pt-table"><tr><th>#</th><th>Type</th><th>Customer</th><th>Status</th><th>Total</th></tr>${orders
-            .map((o) => `<tr><td>${esc(o.order_number || String(o.id).slice(0, 6))}</td><td>${esc(o.order_type)}</td><td>${esc(o.customer_name)}</td><td>${esc(o.status)}</td><td>${inr(o.total_amount)}</td></tr>`)
-            .join('')}</table>`
-        : '<p class="muted">No orders yet.</p>';
-
-      if (allowed('cashier.delivery_dispatch')) {
-        const d = await fetchDelivery();
-        const open = (d.orders || []).filter((o) => !['delivered', 'cancelled'].includes(o.status));
-        document.getElementById('pt-dispatch').innerHTML = open.length
-          ? open
-              .map(
-                (o) => `<div class="pt-row"><span>#${esc(o.order_number)} · ${esc(o.customer_name)}</span>
-                <select data-order="${esc(o.id)}" class="pt-sel">${(d.riders || [])
-                  .map((r) => `<option value="${esc(r.id)}" ${r.id === o.assigned_delivery_partner_id ? 'selected' : ''}>${esc(r.name)}</option>`)
-                  .join('')}</select></div>`
-              )
-              .join('')
-          : '<p class="muted">No open delivery orders.</p>';
-        document.querySelectorAll('#pt-dispatch .pt-sel').forEach((s) => {
-          s.onchange = async () => {
-            try {
-              await deliveryAction('assign_partner', { orderId: s.dataset.order, partnerId: s.value });
-              toast('Partner assigned');
-            } catch (e) {
-              toast(e.message, true);
-            }
-          };
-        });
-      }
-    } catch (e) {
-      document.getElementById('pt-cash-list').innerHTML = `<p class="err">${esc(e.message)}</p>`;
-    }
-  });
-}
-
-// ───────────────────────── WAITER ─────────────────────────
-function viewWaiter() {
-  if (!allowed('waiter.floor_plan')) return blocked('Floor plan is turned OFF for your role by the Administrator.');
-  shell(
-    'Waiter · Floor Plan',
-    `<div id="pt-alerts"></div>
-     <div class="pt-legend"><span class="dot free"></span>Free <span class="dot occupied"></span>Occupied <span class="dot ready"></span>Food ready</div>
-     <div class="pt-tables" id="pt-tables">Loading…</div>
-     <div id="pt-waiter-panel"></div>`
-  );
-
-  let latestStates = [];
-  let selectedTable = null;
-  let menuSearch = '';
-  let orderNotes = '';
-  const waiterCart = new Map(); // id -> { item, qty }
-
-  const drawMenuAndCart = (panel) => {
-    const items = cachedMenu || [];
-    const term = menuSearch.trim().toLowerCase();
-    const visible = items
-      .filter((i) => i.available && (!term || i.name.toLowerCase().includes(term) || i.category.toLowerCase().includes(term)))
-      .slice(0, 30);
-
-    const menuHost = panel.querySelector('#pt-waiter-menu');
-    if (menuHost) {
-      menuHost.innerHTML = visible.length
-        ? visible
-            .map(
-              (i) => `<div class="pt-oos-row">
-                <div><b>${esc(i.emoji)} ${esc(i.name)}</b><div class="muted" style="font-size:.78rem;">${inr(i.price)}</div></div>
-                <button type="button" class="pt-btn sm" data-add-id="${i.id}">+ Add</button>
-              </div>`
-            )
-            .join('')
-        : '<p class="muted">No matching available dishes.</p>';
-      menuHost.querySelectorAll('[data-add-id]').forEach((b) => {
-        b.onclick = () => {
-          const item = items.find((m) => m.id === Number(b.dataset.addId));
-          if (!item) return;
-          const prev = waiterCart.get(item.id);
-          waiterCart.set(item.id, { item, qty: (prev?.qty || 0) + 1 });
-          drawMenuAndCart(panel);
-        };
-      });
-    }
-
-    const cartHost = panel.querySelector('#pt-waiter-cart');
-    if (cartHost) {
-      const entries = [...waiterCart.values()];
-      const subtotal = entries.reduce((sum, e) => sum + e.item.price * e.qty, 0);
-      cartHost.innerHTML = entries.length
-        ? entries
-            .map(
-              ({ item, qty }) => `<div class="pt-row">
-                <span>${esc(item.name)} × ${qty} (${inr(item.price * qty)})</span>
-                <span style="display:flex;gap:6px;">
-                  <button type="button" class="pt-btn ghost sm" data-dec-id="${item.id}">−</button>
-                  <button type="button" class="pt-btn sm" data-inc-id="${item.id}">+</button>
-                </span>
-              </div>`
-            )
-            .join('') + `<div class="pt-row" style="margin-top:6px;"><b>Round Total</b><b>${inr(subtotal)}</b></div>`
-        : '<p class="muted">Tap dishes above to start this round.</p>';
-      cartHost.querySelectorAll('[data-dec-id]').forEach((b) => {
-        b.onclick = () => {
-          const id = Number(b.dataset.decId);
-          const cur = waiterCart.get(id);
-          if (!cur) return;
-          if (cur.qty <= 1) waiterCart.delete(id);
-          else waiterCart.set(id, { ...cur, qty: cur.qty - 1 });
-          drawMenuAndCart(panel);
-        };
-      });
-      cartHost.querySelectorAll('[data-inc-id]').forEach((b) => {
-        b.onclick = () => {
-          const id = Number(b.dataset.incId);
-          const cur = waiterCart.get(id);
-          if (!cur) return;
-          waiterCart.set(id, { ...cur, qty: cur.qty + 1 });
-          drawMenuAndCart(panel);
-        };
-      });
-      const sendBtn = panel.querySelector('#pt-send-kot-btn');
-      if (sendBtn) sendBtn.disabled = entries.length === 0;
-    }
-  };
-
-  const renderSelectedPanel = async () => {
-    const panel = document.getElementById('pt-waiter-panel');
-    if (!panel) return;
-    if (!selectedTable) {
-      panel.innerHTML = '';
-      return;
-    }
-    const tbl = latestStates.find((t) => t.table === selectedTable) || { table: selectedTable, state: 'free', orders: [], billRequested: false };
-    const total = tbl.orders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-    const otherTables = latestStates.filter((t) => t.table !== selectedTable);
-
-    panel.innerHTML = `
-      <div class="pt-card" style="margin-top:14px;">
-        <div class="pt-row">
-          <h3>Table ${tbl.table} <span class="pt-badge ${tbl.state === 'ready' ? 'ok' : ''}">${esc(tbl.state.toUpperCase())}</span> ${tbl.billRequested ? '<span class="pt-badge">🧾 BILL REQUESTED</span>' : ''}</h3>
-          <button type="button" class="pt-btn ghost sm" id="pt-waiter-close">Close</button>
-        </div>
-        <div id="pt-waiter-tickets">
-          ${tbl.orders.length
-            ? `<p class="muted">${tbl.orders.length} active ticket${tbl.orders.length > 1 ? 's' : ''} · Running total <b>${inr(total)}</b></p>
-               <table class="pt-table">${tbl.orders
-                 .map((o) => `<tr><td>#${esc(o.order_number)}</td><td>${(o.items || []).map((i) => `${esc(i.quantity)}×${esc(i.item_name || i.name)}`).join(', ') || 'Items'}</td><td>${esc(o.status)}</td><td>${inr(o.total_amount)}</td></tr>`)
-                 .join('')}</table>`
-            : '<p class="muted">Table is currently free.</p>'}
-        </div>
-        <div class="pt-actions">
-          ${allowed('waiter.bill_request') && tbl.orders.length
-            ? `<button type="button" class="pt-btn warn" id="pt-bill-req-btn">${tbl.billRequested ? '🧾 Bill Already Requested' : '🧾 Request Bill'}</button>`
-            : ''}
-        </div>
-        ${allowed('waiter.table_transfer') && tbl.orders.length
-          ? `<div id="pt-transfer-wrap" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee;">
-              <div class="pt-row" style="flex-wrap:wrap;">
-                <select id="pt-transfer-target" class="pt-sel" style="flex:1;min-width:160px;">
-                  ${otherTables.map((t) => `<option value="${t.table}" data-free="${t.state === 'free'}">Table ${t.table} (${t.state === 'free' ? 'Free → Transfer' : 'Occupied → Swap'})</option>`).join('')}
-                </select>
-                <input id="pt-transfer-reason" class="pt-inp" style="flex:1;min-width:150px;" placeholder="Reason (optional)" />
-                <button type="button" class="pt-btn sm" id="pt-transfer-btn">Move / Swap</button>
-              </div>
-            </div>`
-          : ''}
-        ${allowed('waiter.take_order')
-          ? `<div id="pt-take-order-wrap" style="margin-top:12px;padding-top:12px;border-top:1px solid #eee;">
-              <h4 style="margin:0 0 8px;">Take Table Order</h4>
-              <input id="pt-menu-search" class="pt-inp" type="search" placeholder="Search dishes (e.g. biryani, soup, naan)..." value="${esc(menuSearch)}" />
-              <div id="pt-waiter-menu" class="pt-menu-list">Loading menu…</div>
-              <div id="pt-waiter-cart" style="margin-top:10px;padding-top:8px;border-top:1px dashed #ddd;"></div>
-              <input id="pt-order-notes" class="pt-inp" style="margin-top:8px;" placeholder="Kitchen instructions (spicy, less oil...)" value="${esc(orderNotes)}" />
-              <div class="pt-actions">
-                <button type="button" class="pt-btn ok" id="pt-send-kot-btn" disabled>🍲 Send KOT to Kitchen</button>
-              </div>
-            </div>`
-          : ''}
-      </div>`;
-
-    panel.querySelector('#pt-waiter-close').onclick = () => {
-      selectedTable = null;
-      renderTiles();
-      renderSelectedPanel();
-    };
-
-    const billBtn = panel.querySelector('#pt-bill-req-btn');
-    if (billBtn) {
-      billBtn.onclick = async () => {
-        const latestOrder = tbl.orders[0];
-        if (!latestOrder) return;
-        billBtn.disabled = true;
-        try {
-          await staffFetch('/api/orders', {
-            method: 'PATCH',
-            body: {
-              id: latestOrder.id,
-              ticket_status: 'HOLD',
-              notes: buildBillRequestNote(latestOrder.notes, me?.email)
-            }
-          });
-          await staffFetch('/api/db', {
-            method: 'POST',
-            body: {
-              action: 'rpc',
-              rpc: 'request_table_service',
-              params: {
-                p_table_number: tbl.table,
-                p_service_type: 'request_bill',
-                p_customer_name: latestOrder.customer_name || `Table ${tbl.table}`,
-                p_notes: `Bill requested by ${me?.email || 'Waiter'}`
-              }
-            }
-          }).catch(() => {});
-          toast(`Bill requested for Table ${tbl.table}`);
-          await refresh();
-        } catch (e) {
-          toast(e.message, true);
-          billBtn.disabled = false;
-        }
-      };
-    }
-
-    const transferBtn = panel.querySelector('#pt-transfer-btn');
-    if (transferBtn) {
-      transferBtn.onclick = async () => {
-        const sel = panel.querySelector('#pt-transfer-target');
-        const targetNum = Number(sel?.value);
-        const targetIsFree = sel?.selectedOptions?.[0]?.dataset?.free === 'true';
-        const reason = panel.querySelector('#pt-transfer-reason')?.value?.trim() || 'Waiter move';
-        if (!targetNum) return;
-        transferBtn.disabled = true;
-        try {
-          await staffFetch('/api/db', {
-            method: 'POST',
-            body: {
-              action: 'rpc',
-              rpc: targetIsFree ? 'transfer_table_session_atomic' : 'swap_table_sessions_atomic',
-              params: targetIsFree
-                ? { p_source_table: tbl.table, p_target_table: targetNum, p_staff_name: me?.email || 'Waiter', p_reason: reason }
-                : { p_table_a: tbl.table, p_table_b: targetNum, p_staff_name: me?.email || 'Waiter', p_reason: reason }
-            }
-          });
-          toast(targetIsFree ? `Moved Table ${tbl.table} → Table ${targetNum}` : `Swapped Table ${tbl.table} ⇄ Table ${targetNum}`);
-          selectedTable = targetNum;
-          await refresh();
-        } catch (e) {
-          toast(e.message, true);
-          transferBtn.disabled = false;
-        }
-      };
-    }
-
-    if (allowed('waiter.take_order')) {
-      await loadLiveMenu();
-      drawMenuAndCart(panel);
-      panel.querySelector('#pt-menu-search')?.addEventListener('input', (e) => {
-        menuSearch = e.target.value;
-        drawMenuAndCart(panel);
-      });
-      panel.querySelector('#pt-order-notes')?.addEventListener('input', (e) => {
-        orderNotes = e.target.value;
-      });
-      panel.querySelector('#pt-send-kot-btn')?.addEventListener('click', async (ev) => {
-        const btn = ev.currentTarget;
-        const entries = [...waiterCart.values()];
-        if (!entries.length) return;
-        btn.disabled = true;
-        try {
-          await staffFetch('/api/orders', {
-            method: 'POST',
-            body: {
-              orderType: 'table',
-              tableNumber: tbl.table,
-              customerName: `Table ${tbl.table}`,
-              items: entries.map(({ item, qty }) => ({ id: item.id, name: item.name, price: item.price, quantity: qty })),
-              notes: orderNotes ? `[WAITER] ${orderNotes}` : '[WAITER] KOT'
-            }
-          });
-          waiterCart.clear();
-          orderNotes = '';
-          toast(`KOT sent for Table ${tbl.table}`);
-          await refresh();
-        } catch (e) {
-          toast(e.message, true);
-          btn.disabled = false;
-        }
-      });
-    }
-  };
-
-  const renderTiles = () => {
-    const grid = document.getElementById('pt-tables');
-    if (!grid) return;
-    grid.innerHTML = latestStates
-      .map((t) => {
-        const total = t.orders.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
-        const sel = t.table === selectedTable ? ' selected' : '';
-        return `<button type="button" class="pt-table-tile ${t.state}${sel}" data-table="${t.table}">
-          <b>T${t.table}</b>
-          <small>${t.state === 'free' ? 'Free' : `${t.orders.length} ticket${t.orders.length > 1 ? 's' : ''} · ${inr(total)}`}${t.billRequested ? ' · 🧾' : ''}</small>
-        </button>`;
-      })
-      .join('');
-    grid.querySelectorAll('[data-table]').forEach((btn) => {
-      btn.onclick = () => {
-        selectedTable = Number(btn.dataset.table);
-        renderTiles();
-        renderSelectedPanel();
-      };
-    });
-  };
-
-  const refresh = async () => {
-    try {
-      latestStates = buildTableStates(await loadOrders({ orderType: 'table' }));
-      renderTiles();
-      const ready = latestStates.filter((t) => t.state === 'ready');
-      document.getElementById('pt-alerts').innerHTML =
-        allowed('waiter.alerts') && ready.length
-          ? `<div class="pt-alert">🔔 Food ready for: ${ready.map((t) => `Table ${t.table}`).join(', ')}</div>`
-          : '';
-      // Avoid blowing away active cart/input typing on background 10s poll
-      const panel = document.getElementById('pt-waiter-panel');
-      const activeFocused = panel && panel.contains(document.activeElement);
-      if (selectedTable && waiterCart.size === 0 && !activeFocused) {
-        await renderSelectedPanel();
-      }
-    } catch (e) {
-      document.getElementById('pt-tables').innerHTML = `<p class="err">${esc(e.message)}</p>`;
-    }
-  };
-  startPolling(refresh);
-}
-
-// ───────────────────────── DELIVERY ─────────────────────────
-function viewDelivery() {
-  if (!allowed('delivery.order_queue')) return blocked('Delivery queue is turned OFF for your role by the Administrator.');
-  shell('Delivery Partner', `<div id="pt-summary"></div><div id="pt-queue">Loading…</div>`);
-  const refresh = async () => {
-    try {
-      const d = await fetchDelivery();
-      const orders = d.orders || [];
-      const active = orders.filter((o) => !['delivered', 'cancelled'].includes(o.status));
-      const done = orders.filter((o) => o.status === 'delivered');
-      const s = d.summary || {};
-      document.getElementById('pt-summary').innerHTML = `<div class="pt-grid">
-        <div class="pt-card"><h3>${s.activeCount ?? active.length}</h3><p>Active</p></div>
-        <div class="pt-card"><h3>${s.deliveredCount ?? done.length}</h3><p>Delivered</p></div>
-        ${allowed('delivery.history_handover') ? `<div class="pt-card"><h3>${inr(s.unsettledCashAmount)}</h3><p>Cash to hand over</p></div>` : ''}</div>`;
-
-      document.getElementById('pt-queue').innerHTML =
-        (active.length
-          ? active
-              .map((o) => {
-                const step = nextDeliveryStep(o);
-                const link = allowed('delivery.live_map') ? mapsLink(o) : null;
-                const paid = o.payment_status === 'paid';
-                return `<div class="pt-card" data-id="${esc(o.id)}">
-                  <div class="pt-row"><b>#${esc(o.order_number)} · ${esc(o.customer_name)}</b><span>${inr(o.total_amount)} ${paid ? '· PAID' : '· COD'}</span></div>
-                  <p>${esc(o.landmark || o.delivery_notes || o.notes || 'No address note')}</p>
-                  <div class="pt-actions">
-                    ${o.customer_phone ? `<a class="pt-btn ghost" href="tel:${esc(o.customer_phone)}">📞 Call</a>` : ''}
-                    ${link ? `<a class="pt-btn ghost" target="_blank" rel="noopener" href="${link}">🗺 Navigate</a>` : ''}
-                    ${step ? `<button class="pt-btn" data-act="step" data-status="${step.status}">${step.label}</button>` : ''}
-                    ${!paid && allowed('delivery.payment_collect') ? `<button class="pt-btn warn" data-act="pay" data-mode="cash">💵 Cash</button><button class="pt-btn warn" data-act="pay" data-mode="upi">📲 UPI</button>` : ''}
-                  </div></div>`;
-              })
-              .join('')
-          : '<div class="pt-card"><p class="muted">No active deliveries. New orders appear here automatically.</p></div>') +
-        (allowed('delivery.history_handover') && done.length
-          ? `<div class="pt-card"><h3>History</h3><table class="pt-table">${done
-              .slice(0, 25)
-              .map((o) => `<tr><td>#${esc(o.order_number)}</td><td>${esc(o.customer_name)}</td><td>${inr(o.delivery_collected_amount || o.total_amount)}</td><td>${o.delivery_settled_at ? 'Settled' : 'With rider'}</td></tr>`)
-              .join('')}</table></div>`
-          : '');
-
-      document.querySelectorAll('#pt-queue [data-act]').forEach((btn) => {
-        btn.onclick = async () => {
-          const id = btn.closest('[data-id]').dataset.id;
-          btn.disabled = true;
-          try {
-            if (btn.dataset.act === 'step') await deliveryAction('update_status', { orderId: id, status: btn.dataset.status });
-            else await deliveryAction('collect_payment', { orderId: id, paymentMode: btn.dataset.mode });
-            toast('Updated');
-            refresh();
-          } catch (e) {
-            toast(e.message, true);
-            btn.disabled = false;
-          }
-        };
-      });
-    } catch (e) {
-      document.getElementById('pt-queue').innerHTML = `<p class="err">${esc(e.message)}</p>`;
-    }
-  };
-  startPolling(refresh);
-}
-
 // ───────────────────────── KITCHEN ─────────────────────────
 function viewKitchen() {
-  if (!allowed('kitchen.kds_queue')) return blocked('Kitchen display is turned OFF for your role by the Administrator.');
+  if (!allowed('kitchen.kds_queue')) return blocked('Kitchen display is turned OFF for your role by the Administrator.', 'kitchen');
   const canOos = allowed('kitchen.oos_toggle');
   shell(
     'Kitchen Display',
     `<div class="pt-grid" id="pt-kds">Loading…</div>
      ${canOos
-       ? `<div class="pt-card" id="pt-kds-oos">
+       ? `<div class="lp-card pt-card" id="pt-kds-oos">
             <div class="pt-row" style="flex-wrap:wrap;">
               <h3>Out-of-Stock Quick Toggle</h3>
               <label style="font-size:.82rem;display:flex;align-items:center;gap:6px;cursor:pointer;">
                 <input type="checkbox" id="pt-oos-only" /> Out-of-stock only
               </label>
             </div>
-            <input id="pt-oos-search" class="pt-inp" type="search" placeholder="Search dish to mark Sold Out / In Stock..." />
+            <input id="pt-oos-search" class="lp-input pt-inp" type="search" placeholder="Search dish to mark Sold Out / In Stock..." />
             <div id="pt-oos-list" class="pt-menu-list">Loading menu…</div>
           </div>`
-       : ''}`
+       : ''}`,
+    'kitchen'
   );
 
   const refresh = async () => {
     try {
       const orders = (await loadOrders({}))
-        .filter((o) => ['pending', 'confirmed', 'preparing'].includes(o.status))
+        .filter((o) => ['pending', 'confirmed', 'preparing'].includes(o.status) && String(o.ticket_status || '').toUpperCase() !== 'HOLD')
         .reverse();
       const host = document.getElementById('pt-kds');
+      if (!host) return;
       host.innerHTML = orders.length
         ? orders
             .map(
-              (o) => `<div class="pt-card kds ${esc(o.status)}" data-id="${esc(o.id)}">
+              (o) => `<div class="lp-card pt-card kds ${esc(o.status)}" data-id="${esc(o.id)}">
               <div class="pt-row"><b>#${esc(o.order_number)}</b><span>${o.table_number ? `Table ${esc(o.table_number)}` : esc(o.order_type)}</span></div>
               <ul>${(o.items || []).map((i) => `<li>${esc(i.quantity)} × ${esc(i.item_name || i.name)}</li>`).join('')}</ul>
               ${o.notes ? `<p class="muted">📝 ${esc(o.notes)}</p>` : ''}
-              <button class="pt-btn" data-next="${KITCHEN_NEXT[o.status]}">${o.status === 'preparing' ? '✅ Mark Ready' : '🔥 Start Preparing'}</button></div>`
+              <button class="lp-btn pt-btn" data-next="${KITCHEN_NEXT[o.status]}">${o.status === 'preparing' ? '✅ Mark Ready' : '🔥 Start Preparing'}</button></div>`
             )
             .join('')
-        : '<div class="pt-card"><p class="muted">Kitchen is clear 🎉</p></div>';
+        : '<div class="lp-card pt-card"><p class="muted">Kitchen is clear 🎉</p></div>';
       host.querySelectorAll('[data-next]').forEach((b) => {
         b.onclick = async () => {
           b.disabled = true;
@@ -577,7 +184,8 @@ function viewKitchen() {
         };
       });
     } catch (e) {
-      document.getElementById('pt-kds').innerHTML = `<p class="err">${esc(e.message)}</p>`;
+      const host = document.getElementById('pt-kds');
+      if (host) host.innerHTML = `<p class="err">${esc(e.message)}</p>`;
     }
   };
   startPolling(refresh);
@@ -597,8 +205,8 @@ function viewKitchen() {
         ? visible
             .map(
               (i) => `<div class="pt-oos-row">
-                <div><b>${esc(i.name)}</b> <span class="pt-badge ${i.available ? 'ok' : 'bad'}">${i.available ? 'In Stock' : 'Sold Out'}</span></div>
-                <button type="button" class="pt-btn sm ${i.available ? 'warn' : 'ok'}" data-oos-id="${i.id}" data-avail="${i.available}">${i.available ? 'Mark OOS' : 'Restock'}</button>
+                <div><b>${esc(i.name)}</b> <span class="lp-badge ${i.available ? 'ok' : 'bad'}">${i.available ? 'In Stock' : 'Sold Out'}</span></div>
+                <button type="button" class="lp-btn sm ${i.available ? 'warn' : 'success'}" data-oos-id="${i.id}" data-avail="${i.available}">${i.available ? 'Mark OOS' : 'Restock'}</button>
               </div>`
             )
             .join('')
@@ -634,47 +242,443 @@ function viewKitchen() {
   }
 }
 
-// ───────────────────────── STOCK / DATA USER ─────────────────────────
+// ───────────────────────── STOCK / DATA USER (Self-Contained Portal) ─────────────────────────
 function viewDataUser() {
-  const cards = [
-    { key: 'data_user.inventory', title: 'Inventory & Stock', desc: 'Stock in / out and levels', href: '/admin.html#/inventory' },
-    { key: 'data_user.menu_edit', title: 'Menu Editing', desc: 'Items, prices & availability', href: '/admin.html#/items' },
-    { key: 'data_user.finance', title: 'Finance Data', desc: 'Sales & expense reports', href: '/admin.html#/reports' }
-  ].filter((c) => allowed(c.key));
+  const tabs = [
+    { id: 'inventory', key: 'data_user.inventory', label: '📦 Inventory & Stock' },
+    { id: 'menu_edit', key: 'data_user.menu_edit', label: '🍽️ Menu Editing' },
+    { id: 'finance', key: 'data_user.finance', label: '📊 Sales Summary' }
+  ].filter((t) => allowed(t.key));
+
+  if (!tabs.length) {
+    return blocked('No sections are enabled for your role. Ask the Administrator.', 'data_user');
+  }
+
+  let activeTab = tabs[0].id;
+  let stockRows = [];
+  let stockSearch = '';
+  let stockLowOnly = false;
+  let menuSearch = '';
+  let financeDays = 7;
+
   shell(
-    'Stock & Data',
-    cards.length
-      ? `<div class="pt-grid">${cards.map((c) => `<a class="pt-card link" href="${c.href}"><h3>${esc(c.title)}</h3><p>${esc(c.desc)}</p></a>`).join('')}</div>`
-      : '<div class="pt-card"><p>No sections are enabled for your role. Ask the Administrator.</p></div>'
+    'Stock & Data Operator',
+    `<div style="display:flex;flex-direction:column;gap:14px;">
+       <nav class="lp-nav-tabs" id="du-tabs" style="padding:0;">
+         ${tabs
+           .map(
+             (t, idx) =>
+               `<button type="button" class="lp-tab ${idx === 0 ? 'active' : ''}" data-du-tab="${esc(t.id)}">${esc(t.label)}</button>`
+           )
+           .join('')}
+       </nav>
+       <section id="du-body"></section>
+     </div>`,
+    'data_user'
   );
+
+  const renderInventory = async (host) => {
+    host.innerHTML = `<div class="lp-card pt-card"><p class="lp-muted">Loading godown stock…</p></div>`;
+    try {
+      const rows = await staffFetch('/api/db', {
+        method: 'POST',
+        body: { action: 'select', table: 'stock_items', options: { limit: 300 } }
+      });
+      stockRows = Array.isArray(rows) ? rows : [];
+    } catch (e) {
+      host.innerHTML = `<div class="lp-card pt-card"><p class="err">${esc(e.message || 'Failed to load stock items.')}</p></div>`;
+      return;
+    }
+
+    const drawStock = () => {
+      const q = stockSearch.trim().toLowerCase();
+      const filtered = stockRows
+        .filter((s) => {
+          const qty = Number(s.qty || 0);
+          const minQty = Number(s.min_stock ?? s.min_qty ?? 0);
+          if (stockLowOnly && qty > minQty) return false;
+          if (q && ![s.name, s.sku, s.category].join(' ').toLowerCase().includes(q)) return false;
+          return true;
+        })
+        .sort((a, b) => Number(a.qty || 0) - Number(b.qty || 0));
+
+      host.innerHTML = `
+        <div class="lp-card pt-card" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="pt-row" style="flex-wrap:wrap;gap:8px;">
+            <h3 style="margin:0;">📦 Godown Stock (${filtered.length})</h3>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+              <input id="du-stk-search" class="lp-input" style="max-width:210px;" placeholder="Search SKU / item…" value="${esc(stockSearch)}" />
+              <button type="button" id="du-stk-low" class="lp-btn sm ${stockLowOnly ? 'danger' : 'ghost'}">⚠️ Low Stock Only</button>
+              <button type="button" id="du-stk-refresh" class="lp-btn sm ghost">↻ Refresh</button>
+            </div>
+          </div>
+          ${
+            filtered.length
+              ? `<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:10px;">
+                  ${filtered
+                    .map((s) => {
+                      const qty = Number(s.qty || 0);
+                      const minQty = Number(s.min_stock ?? s.min_qty ?? 0);
+                      const isLow = qty <= minQty;
+                      return `
+                        <div class="lp-card" style="padding:12px;display:flex;flex-direction:column;gap:8px;border-color:${qty <= 0 ? '#FECACA' : isLow ? '#FDE68A' : 'var(--lp-border)'};">
+                          <div class="pt-row">
+                            <div><b>${esc(s.name)}</b><div class="lp-muted" style="font-size:0.76rem;">${esc(s.category || 'General')}${s.sku ? ` · ${esc(s.sku)}` : ''}</div></div>
+                            <span class="lp-badge ${qty <= 0 ? 'bad' : isLow ? 'warn' : 'ok'}">${qty} ${esc(s.unit || 'pcs')}</span>
+                          </div>
+                          <div style="display:flex;gap:6px;align-items:center;">
+                            <input type="number" class="lp-input" data-du-qty="${esc(s.id)}" value="1" min="0.01" step="any" style="width:74px;text-align:center;" />
+                            <button type="button" class="lp-btn sm success" data-du-in="${esc(s.id)}" style="flex:1;">+ IN</button>
+                            <button type="button" class="lp-btn sm warn" data-du-out="${esc(s.id)}" style="flex:1;">− OUT</button>
+                          </div>
+                        </div>`;
+                    })
+                    .join('')}
+                </div>`
+              : '<p class="lp-muted">No stock items match your filter.</p>'
+          }
+        </div>`;
+
+      host.querySelector('#du-stk-search')?.addEventListener('input', (e) => {
+        stockSearch = e.target.value;
+        drawStock();
+      });
+      host.querySelector('#du-stk-low')?.addEventListener('click', () => {
+        stockLowOnly = !stockLowOnly;
+        drawStock();
+      });
+      host.querySelector('#du-stk-refresh')?.addEventListener('click', () => renderInventory(host));
+
+      const adjust = async (idStr, dir) => {
+        const item = stockRows.find((r) => String(r.id) === idStr);
+        const qtyInp = host.querySelector(`[data-du-qty="${idStr}"]`);
+        const qty = Number(qtyInp?.value || 0);
+        if (!item || !Number.isFinite(qty) || qty <= 0) return toast('Enter a valid positive quantity.', true);
+        const today = new Date().toISOString().slice(0, 10);
+        try {
+          if (dir === 'in') {
+            await staffFetch('/api/db', {
+              method: 'POST',
+              body: {
+                action: 'rpc',
+                rpc: 'record_stock_in',
+                params: {
+                  p_entry_id: `in_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  p_item_id: item.id,
+                  p_qty: qty,
+                  p_cost_price: null,
+                  p_supplier: item.supplier || null,
+                  p_notes: `[Stock User: ${me?.email || 'staff'}]`,
+                  p_date: today,
+                  p_update_master_cost: false
+                }
+              }
+            });
+          } else {
+            await staffFetch('/api/db', {
+              method: 'POST',
+              body: {
+                action: 'rpc',
+                rpc: 'record_stock_out',
+                params: {
+                  p_entry_id: `out_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                  p_item_id: item.id,
+                  p_qty: qty,
+                  p_reason: 'Stock Operator Issue',
+                  p_used_by: me?.email || 'Stock User',
+                  p_notes: 'Recorded from Stock Portal',
+                  p_allow_negative: false,
+                  p_date: today
+                }
+              }
+            });
+            staffFetch('/api/alerts', {
+              method: 'POST',
+              body: { action: 'check_stock', itemIds: [String(item.id)], itemNames: [String(item.name)], triggerSource: 'stock_portal_out' }
+            }).catch(() => {});
+          }
+          toast(`${dir === 'in' ? '+' : '−'}${qty} ${item.unit || 'pcs'} ${item.name} saved!`);
+          await renderInventory(host);
+        } catch (err) {
+          toast(err?.message || 'Stock update failed.', true);
+        }
+      };
+
+      host.querySelectorAll('[data-du-in]').forEach((b) => b.addEventListener('click', () => adjust(String(b.dataset.duIn), 'in')));
+      host.querySelectorAll('[data-du-out]').forEach((b) => b.addEventListener('click', () => adjust(String(b.dataset.duOut), 'out')));
+    };
+
+    drawStock();
+  };
+
+  const renderMenuEdit = async (host) => {
+    host.innerHTML = `<div class="lp-card pt-card"><p class="lp-muted">Loading live menu…</p></div>`;
+    await loadLiveMenu(true);
+
+    const drawMenu = () => {
+      const q = menuSearch.trim().toLowerCase();
+      const visible = (cachedMenu || [])
+        .filter((i) => !q || i.name.toLowerCase().includes(q) || String(i.category || '').toLowerCase().includes(q))
+        .slice(0, 80);
+
+      host.innerHTML = `
+        <div class="lp-card pt-card" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="pt-row" style="flex-wrap:wrap;gap:8px;">
+            <h3 style="margin:0;">🍽️ Menu Availability &amp; Pricing</h3>
+            <input id="du-menu-search" class="lp-input" style="max-width:240px;" placeholder="Search dish or category…" value="${esc(menuSearch)}" />
+          </div>
+          <div class="pt-menu-list">
+            ${visible
+              .map(
+                (i) => `
+              <div class="pt-oos-row" style="gap:8px;flex-wrap:wrap;">
+                <div style="min-width:180px;flex:1;">
+                  <b>${esc(i.name)}</b>
+                  <span class="lp-badge ${i.available ? 'ok' : 'bad'}">${i.available ? 'In Stock' : 'Sold Out'}</span>
+                </div>
+                <div style="display:flex;gap:6px;align-items:center;">
+                  <input type="number" class="lp-input" data-du-price="${i.id}" value="${Number(i.price || 0)}" min="0" step="1" style="width:86px;" />
+                  <button type="button" class="lp-btn sm ghost" data-du-save-price="${i.id}">Save ₹</button>
+                  <button type="button" class="lp-btn sm ${i.available ? 'warn' : 'success'}" data-du-avail="${i.id}" data-curr="${i.available}">${i.available ? 'Mark OOS' : 'Restock'}</button>
+                </div>
+              </div>`
+              )
+              .join('')}
+          </div>
+        </div>`;
+
+      host.querySelector('#du-menu-search')?.addEventListener('input', (e) => {
+        menuSearch = e.target.value;
+        drawMenu();
+      });
+      host.querySelectorAll('[data-du-avail]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = Number(btn.dataset.duAvail);
+          const nextAvail = btn.dataset.curr !== 'true';
+          btn.disabled = true;
+          try {
+            await staffFetch('/api/menu', { method: 'PATCH', body: { id, available: nextAvail } });
+            const hit = (cachedMenu || []).find((m) => m.id === id);
+            if (hit) hit.available = nextAvail;
+            toast(nextAvail ? 'Marked In Stock' : 'Marked Sold Out');
+            drawMenu();
+          } catch (e) {
+            toast(e?.message || 'Update failed', true);
+            btn.disabled = false;
+          }
+        });
+      });
+      host.querySelectorAll('[data-du-save-price]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+          const id = Number(btn.dataset.duSavePrice);
+          const nextPrice = Number(host.querySelector(`[data-du-price="${id}"]`)?.value);
+          if (!Number.isFinite(nextPrice) || nextPrice < 0) return toast('Enter a valid price.', true);
+          btn.disabled = true;
+          try {
+            await staffFetch('/api/menu', { method: 'PATCH', body: { id, price: nextPrice } });
+            const hit = (cachedMenu || []).find((m) => m.id === id);
+            if (hit) hit.price = nextPrice;
+            toast(`Updated price to ₹${nextPrice}`);
+          } catch (e) {
+            toast(e?.message || 'Price update failed', true);
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      });
+    };
+
+    drawMenu();
+  };
+
+  const renderFinance = async (host) => {
+    host.innerHTML = `<div class="lp-card pt-card"><p class="lp-muted">Loading sales summary…</p></div>`;
+    try {
+      const startIso = new Date(Date.now() - financeDays * 86400000).toISOString();
+      const rows = await loadOrders({ startDate: startIso, limit: '400' });
+      const valid = rows.filter((o) => String(o.status || '').toLowerCase() !== 'cancelled');
+      const totalRev = valid.reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
+      const paidRev = valid.filter((o) => o.payment_status === 'paid').reduce((s, o) => s + (Number(o.total_amount) || 0), 0);
+      host.innerHTML = `
+        <div class="lp-card pt-card" style="display:flex;flex-direction:column;gap:12px;">
+          <div class="pt-row" style="flex-wrap:wrap;gap:8px;">
+            <h3 style="margin:0;">📊 Finance Summary (Last ${financeDays} Days)</h3>
+            <div style="display:flex;gap:6px;">
+              ${[1, 7, 30]
+                .map(
+                  (d) =>
+                    `<button type="button" class="lp-btn sm ${financeDays === d ? '' : 'ghost'}" data-du-days="${d}">${d === 1 ? 'Today' : `${d}d`}</button>`
+                )
+                .join('')}
+            </div>
+          </div>
+          <div class="lp-kpi-grid">
+            <div class="lp-kpi"><div class="lp-kpi-label">Orders</div><div class="lp-kpi-val">${valid.length}</div></div>
+            <div class="lp-kpi"><div class="lp-kpi-label">Gross Total</div><div class="lp-kpi-val">₹${Math.round(totalRev).toLocaleString('en-IN')}</div></div>
+            <div class="lp-kpi"><div class="lp-kpi-label">Settled / Paid</div><div class="lp-kpi-val" style="color:var(--lp-green);">₹${Math.round(paidRev).toLocaleString('en-IN')}</div></div>
+          </div>
+        </div>`;
+      host.querySelectorAll('[data-du-days]').forEach((b) => {
+        b.addEventListener('click', () => {
+          financeDays = Number(b.dataset.duDays) || 7;
+          renderFinance(host);
+        });
+      });
+    } catch (e) {
+      host.innerHTML = `<div class="lp-card pt-card"><p class="err">${esc(e.message || 'Could not load sales summary.')}</p></div>`;
+    }
+  };
+
+  const renderActive = () => {
+    const host = document.getElementById('du-body');
+    if (!host) return;
+    if (activeTab === 'inventory') renderInventory(host);
+    else if (activeTab === 'menu_edit') renderMenuEdit(host);
+    else if (activeTab === 'finance') renderFinance(host);
+  };
+
+  document.querySelectorAll('#du-tabs [data-du-tab]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      activeTab = btn.dataset.duTab;
+      document.querySelectorAll('#du-tabs [data-du-tab]').forEach((x) => x.classList.toggle('active', x === btn));
+      renderActive();
+    });
+  });
+
+  renderActive();
 }
 
-const VIEWS = { cashier: viewCashier, waiter: viewWaiter, delivery: viewDelivery, kitchen: viewKitchen, data_user: viewDataUser };
+const deliveryActionBridge = (actionOrObj, payload = {}) => {
+  if (actionOrObj && typeof actionOrObj === 'object') {
+    const { action, ...rest } = actionOrObj;
+    return deliveryActionBridge(action, rest);
+  }
+  if (actionOrObj === 'update_status') return deliveryAction('update_status', payload);
+  if (actionOrObj === 'collect_payment') return deliveryAction('collect_payment', payload);
+  return deliveryAction(actionOrObj, payload);
+};
 
 async function init() {
-  const key = resolvePortalKey(location.pathname, location.search);
-  if (!key) {
-    root.innerHTML = '<p style="font-family:system-ui;padding:24px;">Unknown portal.</p>';
-    return;
-  }
-  const { data } = await supabase.auth.getSession();
-  if (!data?.session) {
-    location.replace(`/admin-login.html?redirect=${encodeURIComponent(portalPathForRole(key))}`);
-    return;
-  }
+  if (!root || booting) return;
+  booting = true;
   try {
-    me = await fetchMyAccess();
-  } catch (e) {
-    root.innerHTML = `<p style="font-family:system-ui;padding:24px;">${esc(e.message)} <a href="/admin-login.html">Sign in</a></p>`;
-    return;
+    teardownCurrentView();
+    const key = resolvePortalKey(location.pathname, location.search);
+    if (!key) {
+      root.innerHTML = '<p style="font-family:system-ui;padding:24px;">Unknown portal route.</p>';
+      return;
+    }
+
+    const meta = PORTAL_META[key];
+    if (meta && typeof document !== 'undefined') {
+      document.title = `LIMRA — ${meta.title}`;
+    }
+
+    const { data } = await supabase.auth.getSession();
+    if (!data?.session) {
+      renderPortalLoginGate({ root, portalKey: key, onSignedIn: () => init() });
+      return;
+    }
+
+    try {
+      me = await fetchMyAccess();
+    } catch (e) {
+      renderPortalLoginGate({
+        root,
+        portalKey: key,
+        errorMessage: e?.message || 'Staff session invalid or expired. Please sign in again.',
+        onSignedIn: () => init()
+      });
+      return;
+    }
+
+    const role = me.role;
+    if (!FULL_ACCESS_ROLES.has(role) && role !== key) {
+      const ownPortalPath = portalPathForRole(role);
+      renderPortalRoleMismatch({
+        root,
+        currentRole: role,
+        targetPortalKey: key,
+        ownPortalPath,
+        onLogout: () => handleLogout(key)
+      });
+      return;
+    }
+
+    const onLogout = () => handleLogout(key);
+
+    if (key === 'cashier') {
+      const handle = mountCashierPortal({
+        root,
+        me,
+        allowed,
+        toast,
+        staffFetch,
+        fetchDelivery,
+        deliveryAction: deliveryActionBridge,
+        supabaseClient: supabase,
+        onAccessUpdated: (updatedMe) => {
+          me = updatedMe;
+        },
+        onLogout
+      });
+      activeCleanup = typeof handle === 'function' ? handle : (handle?.destroy || null);
+      return;
+    }
+
+    if (key === 'waiter') {
+      const handle = mountWaiterPortal({
+        root,
+        me,
+        allowed,
+        toast,
+        staffFetch,
+        onLogout,
+        selectors: {
+          panel: 'pt-waiter-panel',
+          billBtn: '#pt-bill-req-btn',
+          transferBtn: '#pt-transfer-btn',
+          sendKotBtn: '#pt-send-kot-btn'
+        }
+      });
+      activeCleanup = handle?.destroy || null;
+      return;
+    }
+
+    if (key === 'delivery') {
+      const handle = mountDeliveryPortal({
+        root,
+        me,
+        allowed,
+        toast,
+        fetchDelivery,
+        deliveryAction: deliveryActionBridge,
+        onLogout
+      });
+      activeCleanup = handle?.destroy || null;
+      return;
+    }
+
+    if (key === 'kitchen') {
+      viewKitchen();
+      return;
+    }
+
+    if (key === 'data_user') {
+      viewDataUser();
+    }
+  } finally {
+    booting = false;
   }
-  const role = me.role;
-  if (!FULL_ACCESS_ROLES.has(role) && role !== key) {
-    const own = portalPathForRole(role);
-    if (own) return location.replace(own);
-    return blocked('Your account does not have a staff portal.');
-  }
-  VIEWS[key]();
 }
 
-if (root) init();
+if (root) {
+  init();
+  if (supabase?.auth?.onAuthStateChange) {
+    supabase.auth.onAuthStateChange((event, session) => {
+      if (event === 'SIGNED_IN' && session?.user && !me) {
+        init();
+      }
+    });
+  }
+}

@@ -3,9 +3,37 @@
 // ═════════════════════════════════════════════════════════════════════
 
 import { insforge } from '../lib/insforge.js';
+import { staffFetch } from '../lib/staff-api.js';
 import { INITIAL_STOCK_ITEMS } from './initial-stock-data.js';
 import { safeNum, roundQty } from './stock-engine.js';
 import { posState } from '../pos/state.js';
+
+/**
+ * Non-blocking, offline-safe trigger to invoke server-side Low-Stock Email Alert evaluation.
+ * Uses `staffFetch('/api/alerts')` (no bare fetch) and silently swallows errors so stock
+ * deductions never fail when offline, unauthenticated, or during headless unit tests.
+ */
+export function triggerLowStockAlertCheck(itemIds = []) {
+  try {
+    if (typeof window === 'undefined' || typeof fetch !== 'function') return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    const cleanIds = Array.from(
+      new Set((Array.isArray(itemIds) ? itemIds : [itemIds]).map((v) => String(v || '').trim()).filter(Boolean))
+    );
+    if (cleanIds.length === 0) return;
+
+    void staffFetch('/api/alerts', {
+      method: 'POST',
+      body: { action: 'check_stock', itemIds: cleanIds }
+    }).catch((err) => {
+      if (err && err.status !== 401 && err.status !== 403) {
+        console.warn('[StockStore] Low-stock alert trigger skipped:', err?.message || err);
+      }
+    });
+  } catch {
+    // Non-blocking fail-safe
+  }
+}
 
 const STORAGE_KEY_ITEMS = 'limra_stock_items_v3';
 const STORAGE_KEY_IN = 'limra_stock_in_entries_v3';
@@ -82,7 +110,7 @@ class StockStore {
       name: i.name || '',
       category: i.category || 'Bhusimal & Spices',
       unit: i.unit || 'pcs',
-      min: safeNum(i.min_qty ?? i.min, 5),
+      min: safeNum(i.min_stock ?? i.min_qty ?? i.min, 5),
       cost: safeNum(i.cost_price ?? i.cost, 0),
       salePrice: safeNum(i.sale_price ?? i.salePrice, 0),
       supplier: i.supplier || '',
@@ -117,14 +145,14 @@ class StockStore {
       };
 
       let [itemsRes, inRes, outRes, logsRes] = await Promise.all([
-        applyStoreScope(insforge.database.from('stock_items').select('id, sku, name, category, unit, min_qty, cost_price, sale_price, supplier, is_available, qty, updated_at')).order('sku', { ascending: true }),
+        applyStoreScope(insforge.database.from('stock_items').select('id, sku, name, category, unit, min_qty, min_stock, cost_price, sale_price, supplier, is_available, qty, updated_at')).order('sku', { ascending: true }),
         applyStoreScope(insforge.database.from('stock_in').select('id, date, item_sku, item_name, unit, qty, cost_price, supplier, notes, created_at')).order('created_at', { ascending: false }),
         applyStoreScope(insforge.database.from('stock_out').select('id, date, item_sku, item_name, unit, qty, used_by, notes, created_at')).order('created_at', { ascending: false }),
         insforge.database.from('stock_logs').select('id, action, details, created_at').order('created_at', { ascending: false }).limit(100)
       ]);
 
-      // Fallback if store_id column is not yet present in older schemas
-      if (itemsRes.error && String(itemsRes.error.code || itemsRes.error.message || '').includes('store_id')) {
+      // Fallback if store_id or min_stock columns are not yet present in older schemas
+      if (itemsRes.error && /store_id|min_stock/i.test(String(itemsRes.error.code || itemsRes.error.message || ''))) {
         [itemsRes, inRes, outRes] = await Promise.all([
           insforge.database.from('stock_items').select('id, sku, name, category, unit, min_qty, cost_price, sale_price, supplier, is_available, qty, updated_at').order('sku', { ascending: true }),
           insforge.database.from('stock_in').select('id, date, item_sku, item_name, unit, qty, cost_price, supplier, notes, created_at').order('created_at', { ascending: false }),
@@ -139,7 +167,7 @@ class StockStore {
           name: item.name,
           category: item.category || 'Bhusimal & Spices',
           unit: item.unit || 'pcs',
-          min: safeNum(item.min_qty, 5),
+          min: safeNum(item.min_stock ?? item.min_qty, 5),
           cost: safeNum(item.cost_price, 0),
           salePrice: safeNum(item.sale_price, 0),
           supplier: item.supplier || '',
@@ -402,6 +430,9 @@ class StockStore {
       }
     }
 
+    // Fire non-blocking server-side low-stock email evaluation immediately after Stock OUT
+    triggerLowStockAlertCheck([item.id]);
+
     return entry;
   }
 
@@ -469,6 +500,11 @@ class StockStore {
         throw e;
       }
     }
+
+    // If reversing an IN entry dropped stock at or below threshold, evaluate low-stock email alert
+    if (isEntryIn && item && (item.storedQty <= 0 || (item.min > 0 && item.storedQty <= item.min))) {
+      triggerLowStockAlertCheck([item.id]);
+    }
   }
 
   async saveItem(itemData) {
@@ -535,7 +571,10 @@ class StockStore {
 
       // Insert parent stock_items row first (qty: 0) so initial recordIn/FKs succeed without double-counting
       try {
-        const { error: insItemErr } = await insforge.database.from('stock_items').insert([{ ...dbPayload, qty: 0 }]);
+        let { error: insItemErr } = await insforge.database.from('stock_items').insert([{ ...dbPayload, min_stock: formatted.min, qty: 0 }]);
+        if (insItemErr && /min_stock/i.test(String(insItemErr.code || insItemErr.message || ''))) {
+          ({ error: insItemErr } = await insforge.database.from('stock_items').insert([{ ...dbPayload, qty: 0 }]));
+        }
         if (insItemErr && !this._isOfflineOrNetworkErr(insItemErr)) {
           throw insItemErr;
         }
@@ -564,7 +603,13 @@ class StockStore {
 
       try {
         const updateRow = useReconciliation ? dbPayload : { ...dbPayload, qty: targetQty };
-        const { error: updErr } = await insforge.database.from('stock_items').update(updateRow).eq('id', formatted.id);
+        let { error: updErr } = await insforge.database
+          .from('stock_items')
+          .update({ ...updateRow, min_stock: formatted.min })
+          .eq('id', formatted.id);
+        if (updErr && /min_stock/i.test(String(updErr.code || updErr.message || ''))) {
+          ({ error: updErr } = await insforge.database.from('stock_items').update(updateRow).eq('id', formatted.id));
+        }
         if (updErr && !this._isOfflineOrNetworkErr(updErr)) {
           throw updErr;
         }
@@ -592,8 +637,54 @@ class StockStore {
             allowNegative: true
           });
         }
+      } else if (targetQty < prevQty || (formatted.min > 0 && targetQty <= formatted.min)) {
+        triggerLowStockAlertCheck([formatted.id]);
       }
     }
+  }
+
+  async updateMinStock(itemId, newMinStock) {
+    const item = this.items.find(i => i.id === itemId);
+    if (!item) throw new Error('Stock item not found.');
+    const nextMin = Math.max(0, roundQty(safeNum(newMinStock, 0)));
+    const prevMin = item.min;
+    item.min = nextMin;
+    this.saveCache();
+    this.notify();
+
+    try {
+      const nowIso = new Date().toISOString();
+      let { error } = await insforge.database
+        .from('stock_items')
+        .update({ min_qty: nextMin, min_stock: nextMin, updated_at: nowIso })
+        .eq('id', item.id);
+      if (error && /min_stock/i.test(String(error.code || error.message || ''))) {
+        ({ error } = await insforge.database
+          .from('stock_items')
+          .update({ min_qty: nextMin, updated_at: nowIso })
+          .eq('id', item.id));
+      }
+      if (error && !this._isOfflineOrNetworkErr(error)) throw error;
+
+      await insforge.database.from('stock_logs').insert([{
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        action: 'MIN_STOCK_UPDATED',
+        details: `${item.name} (${item.sku}) min_stock threshold updated from ${prevMin} to ${nextMin} ${item.unit}`,
+        created_at: nowIso
+      }]);
+    } catch (e) {
+      if (!this._isOfflineOrNetworkErr(e)) {
+        item.min = prevMin;
+        this.saveCache();
+        this.notify();
+        throw e;
+      }
+    }
+
+    if (item.storedQty <= 0 || (nextMin > 0 && item.storedQty <= nextMin)) {
+      triggerLowStockAlertCheck([item.id]);
+    }
+    return nextMin;
   }
 
   async toggleItemAvailability(itemId) {

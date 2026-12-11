@@ -45,6 +45,7 @@ const apiHandlers = {
   "/api/db": () => import("./api/db.js"),
   "/api/orders": () => import("./api/orders.js"),
   "/api/menu": () => import("./api/menu.js"),
+  "/api/upload": () => import("./api/upload.js"),
   "/api/upload-image": () => import("./api/upload.js"),
   "/api/db-status": () => import("./api/db-status.js"),
   "/api/verify-payment": () => import("./api/verify-payment.js"),
@@ -56,7 +57,9 @@ const apiHandlers = {
   "/api/print-silent": () => import("./api/print-silent.js"),
   "/api/rbac": () => import("./api/rbac.js"),
   "/api/delivery": () => import("./api/delivery.js"),
-  "/api/customer-profile": () => import("./api/customer-profile.js")
+  "/api/customer-profile": () => import("./api/customer-profile.js"),
+  "/api/alerts": () => import("./api/alerts.js"),
+  "/api/cron-watchdog": () => import("./api/cron-watchdog.js")
 };
 
 async function parseBody(req) {

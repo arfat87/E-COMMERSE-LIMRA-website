@@ -2,6 +2,8 @@ import Razorpay from "razorpay";
 import { supabase } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { calculateOrderBilling, safeNum } from "./lib/billing-engine.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
+import { getDeliveryPricingAndMedia, computeDistanceDeliveryFee } from "./lib/delivery-pricing.js";
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -9,6 +11,7 @@ const getKeyId = () => process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_
 const getKeySecret = () => process.env.RAZORPAY_KEY_SECRET || "";
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   if (req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed. Use POST." });
   }
@@ -157,7 +160,37 @@ export default async function handler(req, res) {
         } catch (cErr) {}
       }
 
-      const deliveryFee = safeNum(req.body?.deliveryFee ?? req.body?.delivery_fee, 0);
+      const explicitDeliveryFee = req.body?.deliveryFee ?? req.body?.delivery_fee;
+      const explicitLateNightFee = safeNum(req.body?.lateNightFee ?? req.body?.late_night_fee, 0);
+      const rawLat = req.body?.latitude;
+      const rawLng = req.body?.longitude;
+      const rawDist = req.body?.distance_km ?? req.body?.distanceKm;
+      const orderType = String(req.body?.orderType || req.body?.order_type || "delivery").toLowerCase();
+
+      let deliveryFee = safeNum(explicitDeliveryFee, 0);
+      const hasExplicitDeliveryFee =
+        explicitDeliveryFee !== undefined && explicitDeliveryFee !== null && explicitDeliveryFee !== "";
+
+      if (
+        orderType === "delivery" &&
+        !hasExplicitDeliveryFee &&
+        ((rawLat != null && rawLng != null && Number.isFinite(Number(rawLat)) && Number.isFinite(Number(rawLng))) ||
+          (rawDist != null && Number.isFinite(Number(rawDist))))
+      ) {
+        try {
+          const { deliveryPricing } = await getDeliveryPricingAndMedia(supabase);
+          const preSub = validatedItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
+          const calc = computeDistanceDeliveryFee({
+            latitude: rawLat != null ? Number(rawLat) : null,
+            longitude: rawLng != null ? Number(rawLng) : null,
+            distanceKm: rawDist != null ? Number(rawDist) : null,
+            subtotal: preSub,
+            config: deliveryPricing
+          });
+          deliveryFee = calc.totalDeliveryFee;
+        } catch {}
+      }
+
       const hasTax = req.body?.include_tax || req.body?.tax || req.body?.cgstRate !== undefined || (typeof req.body?.notes === 'string' && req.body.notes.includes('GST')) || Boolean(req.body?.order_id);
       
       const billingWithTax = calculateOrderBilling({
@@ -176,9 +209,35 @@ export default async function handler(req, res) {
         sgstRate: 0
       });
 
+      // Also support clients passing base deliveryFee + separate late_night_fee without double-charging
+      const billingWithLateNightTax =
+        explicitLateNightFee > 0 && hasExplicitDeliveryFee
+          ? calculateOrderBilling({
+              items: validatedItems,
+              deliveryFee: deliveryFee + explicitLateNightFee,
+              coupon: verifiedCoupon,
+              cgstRate: 2.5,
+              sgstRate: 2.5
+            })
+          : null;
+      const billingWithLateNightBase =
+        explicitLateNightFee > 0 && hasExplicitDeliveryFee
+          ? calculateOrderBilling({
+              items: validatedItems,
+              deliveryFee: deliveryFee + explicitLateNightFee,
+              coupon: verifiedCoupon,
+              cgstRate: 0,
+              sgstRate: 0
+            })
+          : null;
+
       const clientPaise = (amount !== undefined && amount !== null) ? Math.round(Number(amount)) : null;
 
-      if (hasTax || (clientPaise !== null && Math.abs(Math.round(billingWithTax.grandTotal * 100) - clientPaise) <= 100)) {
+      if (billingWithLateNightTax && clientPaise !== null && Math.abs(Math.round(billingWithLateNightTax.grandTotal * 100) - clientPaise) <= 100) {
+        trustedAmountInPaise = Math.round(billingWithLateNightTax.grandTotal * 100);
+      } else if (billingWithLateNightBase && clientPaise !== null && Math.abs(Math.round(billingWithLateNightBase.grandTotal * 100) - clientPaise) <= 100) {
+        trustedAmountInPaise = Math.round(billingWithLateNightBase.grandTotal * 100);
+      } else if (hasTax || (clientPaise !== null && Math.abs(Math.round(billingWithTax.grandTotal * 100) - clientPaise) <= 100)) {
         trustedAmountInPaise = Math.round(billingWithTax.grandTotal * 100);
       } else {
         trustedAmountInPaise = Math.round(billingBase.grandTotal * 100);

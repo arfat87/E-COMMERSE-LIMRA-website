@@ -11,7 +11,13 @@
       ]
     }
   ],
+  "crons": [
+    { "path": "/api/cron-watchdog?mode=watchdog", "schedule": "*/2 * * * *" },
+    { "path": "/api/cron-watchdog?mode=digest", "schedule": "30 3 * * *" }
+  ],
   "rewrites": [
+    { "source": "/api/alerts", "destination": "/api/alerts" },
+    { "source": "/api/cron-watchdog", "destination": "/api/cron-watchdog" },
     { "source": "/api/:path*", "destination": "/api/:path*" },
     { "source": "/admin-login", "destination": "/admin-login.html" },
     { "source": "/admin", "destination": "/admin.html" },

@@ -16,6 +16,185 @@ export const LIMRA_COORDS = { lat: 21.8603074, lng: 87.4793798 };
 export const ACTIVE_LOCATION_STORAGE_KEY = 'limra_active_delivery_location';
 export const USER_PROFILE_CACHE_KEY = 'limra_user_profile';
 
+export const DEFAULT_DELIVERY_PRICING = Object.freeze({
+  per_km_rate: 10,
+  base_delivery_fee: 0,
+  min_delivery_fee: 10,
+  max_delivery_distance_km: 15,
+  free_delivery_above: 0,
+  late_night_enabled: true,
+  late_night_start_hour: 22,
+  late_night_end_hour: 5,
+  late_night_surcharge: 25,
+  origin_lat: LIMRA_COORDS.lat,
+  origin_lng: LIMRA_COORDS.lng
+});
+
+export const DEFAULT_WEBSITE_MEDIA = Object.freeze({
+  hero_bg_url: '/images/hero_bg.png',
+  profile_photo_url: '/images/logo.png',
+  about_photo_url: '/images/about.jpg',
+  exterior_photo_url: '/images/restaurant_exterior.png',
+  promo_banner_url: '/images/food_biryani.png',
+  hero_headline: '',
+  hero_tagline: ''
+});
+
+function toFiniteNumber(val, fallback) {
+  if (val === null || val === undefined || val === '') return fallback;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+/**
+ * Strictly validates a (latitude, longitude) GPS coordinate pair.
+ * Rejects empty strings, null/undefined, NaN/Infinity, out-of-range values,
+ * and (0, 0) Null Island (which Number("") / Number(null) silently coerces to).
+ */
+export function parseValidGpsPair(rawLat, rawLng) {
+  if (
+    rawLat === null || rawLat === undefined || rawLat === '' ||
+    rawLng === null || rawLng === undefined || rawLng === ''
+  ) {
+    return null;
+  }
+  const latVal = typeof rawLat === 'string' ? rawLat.trim() : rawLat;
+  const lngVal = typeof rawLng === 'string' ? rawLng.trim() : rawLng;
+  if (latVal === '' || lngVal === '') return null;
+  const lat = Number(latVal);
+  const lng = Number(lngVal);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  if (Math.abs(lat) > 90 || Math.abs(lng) > 180) return null;
+  if (lat === 0 && lng === 0) return null;
+  return { latitude: lat, longitude: lng };
+}
+
+export function normalizeDeliveryPricingConfig(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  return {
+    per_km_rate: Math.max(0, toFiniteNumber(src.per_km_rate, DEFAULT_DELIVERY_PRICING.per_km_rate)),
+    base_delivery_fee: Math.max(0, toFiniteNumber(src.base_delivery_fee, DEFAULT_DELIVERY_PRICING.base_delivery_fee)),
+    min_delivery_fee: Math.max(0, toFiniteNumber(src.min_delivery_fee, DEFAULT_DELIVERY_PRICING.min_delivery_fee)),
+    max_delivery_distance_km: Math.max(1, toFiniteNumber(src.max_delivery_distance_km, DEFAULT_DELIVERY_PRICING.max_delivery_distance_km)),
+    free_delivery_above: Math.max(0, toFiniteNumber(src.free_delivery_above, DEFAULT_DELIVERY_PRICING.free_delivery_above)),
+    late_night_enabled: src.late_night_enabled !== undefined ? Boolean(src.late_night_enabled) : DEFAULT_DELIVERY_PRICING.late_night_enabled,
+    late_night_start_hour: Math.min(23, Math.max(0, Math.floor(toFiniteNumber(src.late_night_start_hour, DEFAULT_DELIVERY_PRICING.late_night_start_hour)))),
+    late_night_end_hour: Math.min(23, Math.max(0, Math.floor(toFiniteNumber(src.late_night_end_hour, DEFAULT_DELIVERY_PRICING.late_night_end_hour)))),
+    late_night_surcharge: Math.max(0, toFiniteNumber(src.late_night_surcharge, DEFAULT_DELIVERY_PRICING.late_night_surcharge)),
+    origin_lat: toFiniteNumber(src.origin_lat, DEFAULT_DELIVERY_PRICING.origin_lat),
+    origin_lng: toFiniteNumber(src.origin_lng, DEFAULT_DELIVERY_PRICING.origin_lng)
+  };
+}
+
+export function normalizeWebsiteMedia(raw) {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const cleanUrl = (v, fb) => {
+    const s = String(v || '').trim();
+    if (!s) return fb;
+    if (/^(https?:\/\/|\/|data:image\/)/i.test(s)) return s;
+    return fb;
+  };
+  return {
+    hero_bg_url: cleanUrl(src.hero_bg_url, DEFAULT_WEBSITE_MEDIA.hero_bg_url),
+    profile_photo_url: cleanUrl(src.profile_photo_url, DEFAULT_WEBSITE_MEDIA.profile_photo_url),
+    about_photo_url: cleanUrl(src.about_photo_url, DEFAULT_WEBSITE_MEDIA.about_photo_url),
+    exterior_photo_url: cleanUrl(src.exterior_photo_url, DEFAULT_WEBSITE_MEDIA.exterior_photo_url),
+    promo_banner_url: cleanUrl(src.promo_banner_url, DEFAULT_WEBSITE_MEDIA.promo_banner_url),
+    hero_headline: String(src.hero_headline || '').trim().slice(0, 120),
+    hero_tagline: String(src.hero_tagline || '').trim().slice(0, 220)
+  };
+}
+
+/**
+ * Checks if `nowDate` falls within the late-night surcharge window in IST (UTC+5:30).
+ * Handles overnight wrap cleanly (e.g. 22 -> 5 means 22:00..23:59 and 00:00..04:59 IST).
+ */
+export function isLateNightIst(nowDate = new Date(), startHour = 22, endHour = 5) {
+  const d = nowDate instanceof Date ? nowDate : new Date(nowDate);
+  if (Number.isNaN(d.getTime())) return false;
+  const istMs = d.getTime() + 330 * 60 * 1000; // UTC+5:30
+  const istHour = new Date(istMs).getUTCHours();
+  const s = ((Math.floor(Number(startHour)) % 24) + 24) % 24;
+  const e = ((Math.floor(Number(endHour)) % 24) + 24) % 24;
+  if (s === e) return false;
+  if (s > e) {
+    return istHour >= s || istHour < e;
+  }
+  return istHour >= s && istHour < e;
+}
+
+/**
+ * Computes live distance-based delivery fee (₹/km) + optional IST late-night surcharge.
+ * Mirrors `backend/api/lib/delivery-pricing.js` identically.
+ */
+export function computeDistanceDeliveryFee({
+  latitude = null,
+  longitude = null,
+  distanceKm = null,
+  subtotal = 0,
+  nowDate = new Date(),
+  config = DEFAULT_DELIVERY_PRICING
+} = {}) {
+  const cfg = normalizeDeliveryPricingConfig(config);
+  let dist = null;
+  const validGps = parseValidGpsPair(latitude, longitude);
+  if (validGps) {
+    dist = Math.max(0.1, computeHaversineKm(validGps.latitude, validGps.longitude, cfg.origin_lat, cfg.origin_lng));
+  }
+  if (dist === null && distanceKm !== null && distanceKm !== undefined && distanceKm !== '') {
+    const numDist = Number(distanceKm);
+    if (Number.isFinite(numDist) && numDist > 0) {
+      dist = numDist;
+    }
+  }
+
+  const roundedDist = dist !== null ? Math.round(dist * 10) / 10 : 0;
+  const withinRange = dist === null ? true : roundedDist <= cfg.max_delivery_distance_km;
+  const baseFee = Math.round(cfg.base_delivery_fee);
+  const rawDistanceFee = roundedDist > 0 ? Math.round(roundedDist * cfg.per_km_rate) : 0;
+  const subtotalNum = Math.max(0, toFiniteNumber(subtotal, 0));
+  const freeDeliveryApplied = cfg.free_delivery_above > 0 && subtotalNum >= cfg.free_delivery_above;
+
+  const isLateNight = cfg.late_night_enabled
+    ? isLateNightIst(nowDate, cfg.late_night_start_hour, cfg.late_night_end_hour)
+    : false;
+  const lateNightFee = isLateNight ? Math.round(cfg.late_night_surcharge) : 0;
+
+  let distanceFee = freeDeliveryApplied ? 0 : Math.max(roundedDist > 0 ? Math.round(cfg.min_delivery_fee) : 0, baseFee + rawDistanceFee);
+  if (roundedDist === 0 && !freeDeliveryApplied && baseFee > 0) {
+    distanceFee = Math.max(Math.round(cfg.min_delivery_fee), baseFee);
+  }
+  const totalDeliveryFee = freeDeliveryApplied ? lateNightFee : distanceFee + lateNightFee;
+
+  let breakdownLabel = '';
+  if (!withinRange) {
+    breakdownLabel = `Out of Delivery Zone (Max ${cfg.max_delivery_distance_km} km — Switch to Self-Pickup)`;
+  } else if (freeDeliveryApplied) {
+    breakdownLabel = lateNightFee > 0
+      ? `Free Delivery + 🌙 Late Night ₹${lateNightFee}`
+      : `Free Delivery (Order ≥ ₹${cfg.free_delivery_above})`;
+  } else if (roundedDist > 0) {
+    const core = `📍 ${roundedDist.toFixed(1)} km × ₹${cfg.per_km_rate}/km = ₹${distanceFee}`;
+    breakdownLabel = lateNightFee > 0 ? `${core} + 🌙 Late Night ₹${lateNightFee}` : core;
+  } else {
+    breakdownLabel = `₹${cfg.per_km_rate}/km (min ₹${cfg.min_delivery_fee})${lateNightFee > 0 ? ` + 🌙 Late Night ₹${lateNightFee}` : ''}`;
+  }
+
+  return {
+    distanceKm: roundedDist,
+    baseFee,
+    distanceFee,
+    isLateNight,
+    lateNightFee,
+    totalDeliveryFee,
+    freeDeliveryApplied,
+    withinRange,
+    maxDistanceKm: cfg.max_delivery_distance_km,
+    perKmRate: cfg.per_km_rate,
+    breakdownLabel
+  };
+}
+
 const BUILTIN_AREA_CHARGES = {
   jerthan: 20,
   kudi: 40,
@@ -105,8 +284,9 @@ export function normalizeAddressBook(addressesOrProfile) {
       const rawTag = String(addr.label || 'Home').trim();
       const label = VALID_ADDRESS_TAGS.has(rawTag) ? rawTag : 'Other';
       const line = String(addr.address_line || addr.address || '').trim().slice(0, 300);
-      const latNum = addr.latitude !== undefined && addr.latitude !== null && addr.latitude !== '' ? Number(addr.latitude) : null;
-      const lngNum = addr.longitude !== undefined && addr.longitude !== null && addr.longitude !== '' ? Number(addr.longitude) : null;
+      const gps = parseValidGpsPair(addr.latitude, addr.longitude);
+      const latNum = gps ? gps.latitude : null;
+      const lngNum = gps ? gps.longitude : null;
       const id = String(addr.id || `addr_${idx}_${line.slice(0, 10).replace(/\W+/g, '')}` || generateLocalAddrId());
 
       return {
@@ -147,8 +327,9 @@ export function upsertAddressInBook(addresses = [], entry = {}) {
   const rawTag = String(entry?.label || 'Home').trim();
   const label = VALID_ADDRESS_TAGS.has(rawTag) ? rawTag : 'Other';
   const line = String(entry?.address_line || entry?.address || '').trim().slice(0, 300);
-  const latNum = entry?.latitude !== undefined && entry?.latitude !== null && entry?.latitude !== '' ? Number(entry.latitude) : null;
-  const lngNum = entry?.longitude !== undefined && entry?.longitude !== null && entry?.longitude !== '' ? Number(entry.longitude) : null;
+  const gps = parseValidGpsPair(entry?.latitude, entry?.longitude);
+  const latNum = gps ? gps.latitude : null;
+  const lngNum = gps ? gps.longitude : null;
   const targetId = entry?.id ? String(entry.id) : generateLocalAddrId();
 
   const nextEntry = {
@@ -297,6 +478,88 @@ export function formatHeaderLocationSummary(locationObj, deliveryAreas = []) {
   };
 }
 
+/**
+ * Auto-validates a delivery location (selected zone or GPS coordinates) against configured
+ * delivery areas and max serviceable radius.
+ */
+export function validateDeliveryZoneSelection(locationObj, deliveryAreas = [], maxDeliveryKm = 18) {
+  if (!locationObj || typeof locationObj !== 'object') {
+    return {
+      deliverable: false,
+      outOfZone: false,
+      areaKey: '',
+      areaLabel: '',
+      deliveryFee: null,
+      minOrder: 0,
+      estimatedTime: '25-35 mins',
+      distanceKm: null,
+      suggestPickup: false,
+      message: 'Select a delivery area or pin your GPS location.'
+    };
+  }
+
+  const areaKey = String(locationObj.delivery_area || '').trim().toLowerCase();
+  const addrLine = String(locationObj.address_line || locationObj.address || '').trim();
+  const matched = areaKey && areaKey !== 'custom'
+    ? matchDeliveryAreaFromText(areaKey, deliveryAreas)
+    : matchDeliveryAreaFromText(addrLine, deliveryAreas);
+
+  let distanceKm = Number.isFinite(Number(locationObj.distanceKm)) ? Number(locationObj.distanceKm) : null;
+  if (distanceKm === null && locationObj.latitude !== null && locationObj.latitude !== undefined && locationObj.longitude !== null && locationObj.longitude !== undefined) {
+    const lat = Number(locationObj.latitude);
+    const lng = Number(locationObj.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      distanceKm = Number(Math.max(0.1, computeHaversineKm(lat, lng)).toFixed(1));
+    }
+  }
+
+  if (!matched.isCustom) {
+    return {
+      deliverable: true,
+      outOfZone: false,
+      areaKey: matched.areaKey,
+      areaLabel: matched.areaLabel,
+      deliveryFee: matched.deliveryFee,
+      minOrder: matched.minOrder || 0,
+      estimatedTime: matched.estimatedTime || '20-35 mins',
+      distanceKm,
+      suggestPickup: false,
+      message: `Delivering to ${matched.areaLabel} · ₹${matched.deliveryFee} delivery · ${matched.estimatedTime || '20-35 mins'}`
+    };
+  }
+
+  if (distanceKm !== null && distanceKm > maxDeliveryKm) {
+    return {
+      deliverable: false,
+      outOfZone: true,
+      areaKey: 'custom',
+      areaLabel: 'Outside Standard Zone',
+      deliveryFee: null,
+      minOrder: 0,
+      estimatedTime: 'Self-Pickup Available',
+      distanceKm,
+      suggestPickup: true,
+      message: `Sorry, this pin is ${distanceKm.toFixed(1)} km away (we deliver within ${maxDeliveryKm} km). You can switch to Self-Pickup!`
+    };
+  }
+
+  const dynamicFee = distanceKm !== null ? Math.max(20, Math.round(distanceKm * 10)) : null;
+  return {
+    deliverable: true,
+    outOfZone: false,
+    areaKey: 'custom',
+    areaLabel: 'Custom GPS Location',
+    deliveryFee: dynamicFee,
+    minOrder: 0,
+    estimatedTime: '25-40 mins',
+    distanceKm,
+    suggestPickup: false,
+    message: dynamicFee !== null
+      ? `GPS location verified (${distanceKm.toFixed(1)} km · est. ₹${dynamicFee} delivery)`
+      : 'Custom address selected · Delivery charge calculated by distance'
+  };
+}
+
 let googleMapsLoaderPromise = null;
 
 export async function loadGoogleMapsSdk(apiKey) {
@@ -342,12 +605,17 @@ export async function searchLocationSuggestions(query, { apiKey = '', deliveryAr
   for (const z of zones) {
     const zName = String(z.name || '').trim();
     if (!q || zName.toLowerCase().includes(lower)) {
+      const fee = Number(z.delivery_fee ?? z.charge ?? 0);
+      const minOrder = Number(z.min_order ?? 0);
+      const eta = z.estimated_time || '20-35 min';
       results.push({
         source: 'zone',
         title: zName,
-        subtitle: `Fixed Delivery ₹${Number(z.delivery_fee ?? z.charge ?? 0)} · ${z.estimated_time || '20-35 min'}`,
+        subtitle: `Delivery ₹${fee}${minOrder > 0 ? ` · Min ₹${minOrder}` : ''} · ${eta}`,
         delivery_area: zName.toLowerCase(),
-        deliveryFee: Number(z.delivery_fee ?? z.charge ?? 0),
+        deliveryFee: fee,
+        minOrder,
+        estimatedTime: eta,
         address_line: `${zName}, Egra, Purba Medinipur`,
         latitude: null,
         longitude: null
@@ -382,13 +650,17 @@ export async function searchLocationSuggestions(query, { apiKey = '', deliveryAr
         });
 
         for (const pred of predictions.slice(0, 5)) {
+          const matched = matchDeliveryAreaFromText(pred.description, zones);
           results.push({
             source: 'google_places',
             place_id: pred.place_id,
             title: pred.structured_formatting?.main_text || pred.description,
             subtitle: pred.structured_formatting?.secondary_text || pred.description,
             address_line: pred.description,
-            delivery_area: matchDeliveryAreaFromText(pred.description, zones).areaKey,
+            delivery_area: matched.areaKey,
+            deliveryFee: matched.deliveryFee,
+            minOrder: matched.minOrder ?? 0,
+            estimatedTime: matched.estimatedTime || '25-40 mins',
             latitude: null,
             longitude: null
           });
@@ -415,6 +687,9 @@ export async function searchLocationSuggestions(query, { apiKey = '', deliveryAr
           subtitle: displayName,
           address_line: displayName,
           delivery_area: matched.areaKey,
+          deliveryFee: matched.deliveryFee,
+          minOrder: matched.minOrder ?? 0,
+          estimatedTime: matched.estimatedTime || '25-40 mins',
           latitude: parseFloat(item.lat),
           longitude: parseFloat(item.lon)
         });
@@ -430,8 +705,13 @@ export async function resolvePlaceCoordinates(suggestion, { apiKey = '', deliver
   if (suggestion.latitude !== null && suggestion.longitude !== null && Number.isFinite(Number(suggestion.latitude))) {
     const lat = Number(suggestion.latitude);
     const lng = Number(suggestion.longitude);
+    const matched = matchDeliveryAreaFromText(suggestion.address_line || suggestion.title || '', deliveryAreas);
     return {
       ...suggestion,
+      delivery_area: suggestion.delivery_area || matched.areaKey,
+      deliveryFee: suggestion.deliveryFee ?? matched.deliveryFee,
+      minOrder: suggestion.minOrder ?? matched.minOrder ?? 0,
+      estimatedTime: suggestion.estimatedTime || matched.estimatedTime || '25-40 mins',
       distanceKm: Math.min(50, Math.max(0.1, computeHaversineKm(lat, lng)))
     };
   }
@@ -453,6 +733,9 @@ export async function resolvePlaceCoordinates(suggestion, { apiKey = '', deliver
             ...suggestion,
             address_line: formatted,
             delivery_area: matched.areaKey,
+            deliveryFee: matched.deliveryFee,
+            minOrder: matched.minOrder ?? 0,
+            estimatedTime: matched.estimatedTime || '25-40 mins',
             latitude: lat,
             longitude: lng,
             distanceKm: Math.min(50, Math.max(0.1, computeHaversineKm(lat, lng)))
@@ -479,21 +762,33 @@ export async function reverseGeocodeCoordinates(lat, lng, { apiKey = '', deliver
         if (first?.formatted_address) {
           const comps = Array.isArray(first.address_components) ? first.address_components : [];
           const pickComp = (types) => comps.find((c) => c.types.some((t) => types.includes(t)))?.long_name || '';
-          const area = pickComp(['sublocality_level_1', 'sublocality', 'neighborhood', 'route']) || '—';
+          const streetNum = pickComp(['street_number', 'premise']);
+          const route = pickComp(['route']);
+          const street = [streetNum, route].filter(Boolean).join(' ');
+          const landmark = pickComp(['point_of_interest', 'establishment', 'landmark', 'subpremise']);
+          const area = pickComp(['sublocality_level_1', 'sublocality_level_2', 'sublocality', 'neighborhood', 'route']) || '—';
           const city = pickComp(['locality', 'administrative_area_level_2']) || '—';
           const state = pickComp(['administrative_area_level_1']) || '—';
           const zip = pickComp(['postal_code']) || '—';
+          const formattedParts = [street, area !== '—' ? area : '', city !== '—' ? city : '', zip !== '—' ? zip : ''].filter(Boolean);
+          const formattedAddress = formattedParts.length >= 2 ? formattedParts.join(', ') : first.formatted_address;
           const matched = matchDeliveryAreaFromText(first.formatted_address, deliveryAreas);
 
           return {
             provider: 'google_maps',
             display_name: first.formatted_address,
+            formattedAddress,
+            street,
+            landmark,
             area,
             city,
             state,
             zip,
+            pincode: zip !== '—' ? zip : '',
             delivery_area: matched.areaKey,
             deliveryFee: matched.deliveryFee,
+            minOrder: matched.minOrder ?? 0,
+            estimatedTime: matched.estimatedTime || '25-40 mins',
             distanceKm,
             latitude: lat,
             longitude: lng
@@ -504,28 +799,254 @@ export async function reverseGeocodeCoordinates(lat, lng, { apiKey = '', deliver
   }
 
   // 2. Fallback to OpenStreetMap Nominatim
-  const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`);
+  const res = await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&addressdetails=1&lat=${lat}&lon=${lng}`);
   const data = await res.json();
   const displayName = data?.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
   const addr = data?.address || {};
-  const area = addr.suburb || addr.neighbourhood || addr.village || addr.road || '—';
-  const city = addr.city || addr.town || addr.village || addr.county || '—';
+  const street = [addr.house_number, addr.road || addr.pedestrian || addr.footway].filter(Boolean).join(' ');
+  const landmark = addr.amenity || addr.building || addr.shop || addr.tourism || addr.leisure || '';
+  const area = addr.suburb || addr.neighbourhood || addr.hamlet || addr.village || addr.road || '—';
+  const city = addr.city || addr.town || addr.village || addr.county || addr.state_district || '—';
   const state = addr.state || '—';
   const zip = addr.postcode || '—';
+  const formattedParts = [street, area !== '—' ? area : '', city !== '—' ? city : '', zip !== '—' ? zip : ''].filter(Boolean);
+  const formattedAddress = formattedParts.length >= 2 ? formattedParts.join(', ') : displayName;
   const matched = matchDeliveryAreaFromText(displayName, deliveryAreas);
 
   return {
     provider: 'nominatim',
     display_name: displayName,
+    formattedAddress,
+    street,
+    landmark,
     area,
     city,
     state,
     zip,
+    pincode: zip !== '—' ? zip : '',
     delivery_area: matched.areaKey,
     deliveryFee: matched.deliveryFee,
+    minOrder: matched.minOrder ?? 0,
+    estimatedTime: matched.estimatedTime || '25-40 mins',
     distanceKm,
     latitude: lat,
     longitude: lng
+  };
+}
+
+/**
+ * Dual Map Engine (Google Maps when API key is configured, Leaflet fallback automatically).
+ * Renders LIMRA restaurant marker + draggable customer delivery pin with click-to-move support.
+ */
+export async function mountInteractivePinMap(containerEl, {
+  lat = LIMRA_COORDS.lat,
+  lng = LIMRA_COORDS.lng,
+  zoom = 15,
+  apiKey = '',
+  hasInitialPin = false,
+  onPinChange = null
+} = {}) {
+  if (!containerEl || typeof window === 'undefined') return null;
+
+  const initLat = Number.isFinite(Number(lat)) ? Number(lat) : LIMRA_COORDS.lat;
+  const initLng = Number.isFinite(Number(lng)) ? Number(lng) : LIMRA_COORDS.lng;
+
+  // 1. Try Google Maps Engine when public key is configured
+  if (apiKey) {
+    const gmaps = await loadGoogleMapsSdk(apiKey);
+    if (gmaps?.Map && gmaps?.Marker) {
+      try {
+        containerEl.innerHTML = '';
+        let mapType = 'roadmap';
+        const gMap = new gmaps.Map(containerEl, {
+          center: { lat: initLat, lng: initLng },
+          zoom,
+          mapTypeControl: false,
+          streetViewControl: false,
+          fullscreenControl: false
+        });
+
+        // LIMRA Restaurant Marker
+        new gmaps.Marker({
+          position: { lat: LIMRA_COORDS.lat, lng: LIMRA_COORDS.lng },
+          map: gMap,
+          title: 'LIMRA Restaurant — Egra',
+          label: { text: 'L', color: '#ffffff', fontWeight: 'bold' }
+        });
+
+        let pinMarker = null;
+        const placePin = (nextLat, nextLng, nextZoom = null, fireCallback = false) => {
+          const pos = { lat: Number(nextLat), lng: Number(nextLng) };
+          if (!pinMarker) {
+            pinMarker = new gmaps.Marker({
+              position: pos,
+              map: gMap,
+              draggable: true,
+              title: 'Your Delivery Location'
+            });
+            pinMarker.addListener('dragend', () => {
+              const p = pinMarker.getPosition();
+              if (p && typeof onPinChange === 'function') {
+                onPinChange({ lat: p.lat(), lng: p.lng() });
+              }
+            });
+          } else {
+            pinMarker.setPosition(pos);
+          }
+          gMap.panTo(pos);
+          if (typeof nextZoom === 'number') gMap.setZoom(nextZoom);
+          if (fireCallback && typeof onPinChange === 'function') {
+            onPinChange(pos);
+          }
+        };
+
+        if (hasInitialPin) {
+          placePin(initLat, initLng, null, false);
+        }
+
+        gMap.addListener('click', (e) => {
+          const p = e?.latLng;
+          if (p) placePin(p.lat(), p.lng(), null, true);
+        });
+
+        return {
+          engine: 'google_maps',
+          setPin: (nLat, nLng, nZoom = 16, fireCallback = false) => placePin(nLat, nLng, nZoom, fireCallback),
+          setView: (nLat, nLng, nZoom = 15) => {
+            gMap.setCenter({ lat: Number(nLat), lng: Number(nLng) });
+            if (typeof nZoom === 'number') gMap.setZoom(nZoom);
+          },
+          toggleLayer: () => {
+            mapType = mapType === 'roadmap' ? 'hybrid' : 'roadmap';
+            gMap.setMapTypeId(mapType);
+            return mapType === 'hybrid' ? 'satellite' : 'street';
+          },
+          invalidateSize: () => {
+            try { gmaps.event.trigger(gMap, 'resize'); } catch {}
+          },
+          destroy: () => {
+            containerEl.innerHTML = '';
+          }
+        };
+      } catch (e) {
+        console.warn('[DualMap] Google Maps mount failed, falling back to Leaflet:', e);
+      }
+    }
+  }
+
+  // 2. Leaflet Interactive Map Fallback
+  const L = window.L;
+  if (!L) return null;
+
+  containerEl.innerHTML = '';
+  const lMap = L.map(containerEl).setView([initLat, initLng], zoom);
+  const streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom: 19,
+    attribution: '© OpenStreetMap contributors'
+  }).addTo(lMap);
+  const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+    maxZoom: 19,
+    attribution: 'Tiles © Esri'
+  });
+  let currentLayer = 'street';
+
+  const restaurantIcon = L.icon({
+    iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-gold.png',
+    shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+    iconSize: [25, 41],
+    iconAnchor: [12, 41],
+    popupAnchor: [1, -34],
+    shadowSize: [41, 41]
+  });
+
+  const clientIcon = L.icon({
+    iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
+    shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
+    iconSize: [25, 41],
+    iconAnchor: [12, 41],
+    popupAnchor: [1, -34],
+    shadowSize: [41, 41]
+  });
+
+  L.marker([LIMRA_COORDS.lat, LIMRA_COORDS.lng], { icon: restaurantIcon })
+    .addTo(lMap)
+    .bindPopup('<b>LIMRA Restaurant</b><br>Egra, Purba Medinipur');
+
+  let pinMarker = null;
+  const placePin = (nextLat, nextLng, nextZoom = null, fireCallback = false) => {
+    const pos = { lat: Number(nextLat), lng: Number(nextLng) };
+    if (!pinMarker) {
+      pinMarker = L.marker([pos.lat, pos.lng], { icon: clientIcon, draggable: true }).addTo(lMap);
+      pinMarker.on('dragend', () => {
+        const ll = pinMarker.getLatLng();
+        if (ll && typeof onPinChange === 'function') {
+          onPinChange({ lat: ll.lat, lng: ll.lng });
+        }
+      });
+    } else {
+      pinMarker.setLatLng([pos.lat, pos.lng]);
+    }
+    if (typeof nextZoom === 'number') lMap.setView([pos.lat, pos.lng], nextZoom);
+    else lMap.panTo([pos.lat, pos.lng]);
+    if (fireCallback && typeof onPinChange === 'function') {
+      onPinChange(pos);
+    }
+  };
+
+  if (hasInitialPin) {
+    placePin(initLat, initLng, null, false);
+  }
+
+  lMap.on('click', (e) => {
+    if (e?.latlng) placePin(e.latlng.lat, e.latlng.lng, null, true);
+  });
+
+  return {
+    engine: 'leaflet',
+    setPin: (nLat, nLng, nZoom = 16, fireCallback = false) => placePin(nLat, nLng, nZoom, fireCallback),
+    setView: (nLat, nLng, nZoom = 15) => lMap.setView([Number(nLat), Number(nLng)], nZoom),
+    toggleLayer: () => {
+      if (currentLayer === 'street') {
+        lMap.removeLayer(streetLayer);
+        satelliteLayer.addTo(lMap);
+        currentLayer = 'satellite';
+      } else {
+        lMap.removeLayer(satelliteLayer);
+        streetLayer.addTo(lMap);
+        currentLayer = 'street';
+      }
+      return currentLayer;
+    },
+    invalidateSize: () => {
+      try { lMap.invalidateSize(); } catch {}
+    },
+    destroy: () => {
+      try { lMap.remove(); } catch {}
+    }
+  };
+}
+
+export async function fetchPublicStoreOnlineStatus() {
+  try {
+    const res = await fetch(resolveApiUrl('/api/alerts?publicStatus=store'), {
+      cache: 'no-store'
+    });
+    const json = await res.json();
+    if (res.ok && json) {
+      const rawFlag =
+        json?.data?.store_accepting_online_orders ??
+        json?.store_accepting_online_orders;
+      if (typeof rawFlag === 'boolean') {
+        return {
+          store_accepting_online_orders: rawFlag,
+          updated_at: json?.data?.updated_at || null
+        };
+      }
+    }
+  } catch (e) {}
+  return {
+    store_accepting_online_orders: true,
+    updated_at: null
   };
 }
 
@@ -534,14 +1055,20 @@ export async function fetchPublicMapsConfig() {
     const res = await fetch(resolveApiUrl('/api/customer-profile?publicConfig=maps'));
     const json = await res.json();
     if (res.ok && json?.success && json.data) {
-      return json.data;
+      return {
+        ...json.data,
+        deliveryPricing: normalizeDeliveryPricingConfig(json.data.deliveryPricing || json.data.delivery_pricing),
+        websiteMedia: normalizeWebsiteMedia(json.data.websiteMedia || json.data.website_media)
+      };
     }
   } catch (e) {}
   return {
     googleMapsEnabled: false,
     googleMapsApiKey: '',
     restaurantCoords: LIMRA_COORDS,
-    deliveryAreas: []
+    deliveryAreas: [],
+    deliveryPricing: normalizeDeliveryPricingConfig(DEFAULT_DELIVERY_PRICING),
+    websiteMedia: normalizeWebsiteMedia(DEFAULT_WEBSITE_MEDIA)
   };
 }
 
@@ -595,6 +1122,7 @@ export async function saveCustomerProfileToServer(accessToken, payload) {
     const msg = json?.error?.message || json?.message || 'Failed to update customer profile.';
     const err = new Error(msg);
     err.code = json?.error?.code;
+    err.status = res.status;
     throw err;
   }
   return json.data?.profile || null;

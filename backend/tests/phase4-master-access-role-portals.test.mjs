@@ -167,8 +167,8 @@ describe("PHASE 4: MASTER ADMIN CONTROLS & DEDICATED ROLE PORTALS", () => {
     assert.equal(saved.section_toggles["cashier.full_sales"], true);
   });
 
-  it("5. /api/delivery blocks Accept/Reject for riders (auto-assigned, milestones only)", async () => {
-    for (const status of ["accept", "accepted", "reject", "rejected"]) {
+  it("5. /api/delivery blocks Reject/Decline for riders while allowing Accept Order & milestones", async () => {
+    for (const status of ["reject", "rejected", "decline", "declined"]) {
       const { req, res, out } = mockReqRes({
         method: "POST",
         user: { id: "u-rider", email: "r@l.com" },
@@ -178,7 +178,7 @@ describe("PHASE 4: MASTER ADMIN CONTROLS & DEDICATED ROLE PORTALS", () => {
       });
       await deliveryHandler(req, res);
       assert.equal(out.statusCode, 400);
-      assert.equal(out.body.error.code, "ACCEPT_REJECT_NOT_SUPPORTED");
+      assert.equal(out.body.error.code, "REJECT_NOT_SUPPORTED");
     }
   });
 
@@ -243,7 +243,6 @@ describe("PHASE 4: MASTER ADMIN CONTROLS & DEDICATED ROLE PORTALS", () => {
     assert.match(read("frontend/portal.html"), /src="\/src\/portal\.js"/);
 
     const portal = read("frontend/src/portal.js");
-    assert.doesNotMatch(portal, /action:\s*['"]accept/i);
     assert.doesNotMatch(portal, /Reject/);
     assert.match(portal, /deliveryAction\('update_status'/);
     assert.match(portal, /deliveryAction\('collect_payment'/);

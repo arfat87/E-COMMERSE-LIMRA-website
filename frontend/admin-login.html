@@ -19,7 +19,8 @@
     <div class="text-center mb-6">
       <img src="/images/logo.png" alt="LIMRA Logo" class="w-16 h-16 mx-auto mb-3 rounded-full object-cover shadow-md border-2" style="border-color:var(--adm-green);" />
       <p class="adm-brand">LIMRA<span>.</span></p>
-      <p class="text-sm mt-1" style="color:var(--adm-muted)">Restaurant Admin — Sign In</p>
+      <div id="login-role-badge" class="hidden mt-2 inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold" style="background:var(--adm-green-light);color:var(--adm-green);"></div>
+      <p id="login-role-subtitle" class="text-sm mt-1" style="color:var(--adm-muted)">Restaurant Admin — Sign In</p>
     </div>
 
     <!-- Local Dev Quick Access Banner -->
@@ -98,6 +99,17 @@
         </svg>
         <span id="google-btn-text">Sign in with Google</span>
       </button>
+    </div>
+
+    <div id="portal-quick-switch" class="mt-5 pt-4 border-t" style="border-color:var(--adm-border, #e2e8f0);">
+      <p class="text-xs font-semibold text-center uppercase tracking-wide mb-2.5" style="color:var(--adm-muted)">Staff Portals</p>
+      <div class="flex flex-wrap justify-center gap-1.5">
+        <a href="/cashier" data-portal-switch="/cashier" class="px-2.5 py-1 rounded-full text-xs font-semibold border transition hover:opacity-80" style="border-color:var(--adm-border, #cbd5e1);color:var(--adm-text, #334155);text-decoration:none;">Cashier</a>
+        <a href="/waiter" data-portal-switch="/waiter" class="px-2.5 py-1 rounded-full text-xs font-semibold border transition hover:opacity-80" style="border-color:var(--adm-border, #cbd5e1);color:var(--adm-text, #334155);text-decoration:none;">Waiter</a>
+        <a href="/delivery" data-portal-switch="/delivery" class="px-2.5 py-1 rounded-full text-xs font-semibold border transition hover:opacity-80" style="border-color:var(--adm-border, #cbd5e1);color:var(--adm-text, #334155);text-decoration:none;">Delivery</a>
+        <a href="/kitchen" data-portal-switch="/kitchen" class="px-2.5 py-1 rounded-full text-xs font-semibold border transition hover:opacity-80" style="border-color:var(--adm-border, #cbd5e1);color:var(--adm-text, #334155);text-decoration:none;">Kitchen</a>
+        <a href="/stock-user" data-portal-switch="/stock-user" class="px-2.5 py-1 rounded-full text-xs font-semibold border transition hover:opacity-80" style="border-color:var(--adm-border, #cbd5e1);color:var(--adm-text, #334155);text-decoration:none;">Stock User</a>
+      </div>
     </div>
 
     <a href="/admin.html" class="block text-center text-sm mt-4 hover:underline" style="color:var(--adm-muted)">Already signed in? Go to dashboard →</a>

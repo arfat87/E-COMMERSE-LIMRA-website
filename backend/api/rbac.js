@@ -6,8 +6,13 @@ import {
   hasRequiredRole,
   isStaffBackendRole,
   normalizeBackendRole,
+  isMissingSchemaError,
   DEFAULT_ROLE_SECTION_TOGGLES,
-  resolveEffectiveSectionToggles
+  DEFAULT_CASHIER_GUARDRAILS,
+  clampDiscountPct,
+  clampSalesDaysLimit,
+  resolveEffectiveSectionToggles,
+  resolveCashierGuardrails
 } from "./lib/auth-middleware.js";
 import { sendSuccess, sendError, applyCorsAndHandleOptions } from "./lib/api-response.js";
 
@@ -30,13 +35,22 @@ function generateTempPassword() {
   return `${out}#7`;
 }
 
+const NUMERIC_DISCOUNT_KEYS = new Set(["max_discount_pct", "cashier.max_discount_pct"]);
+const NUMERIC_DAYS_KEYS = new Set(["sales_days_limit", "cashier.sales_days_limit"]);
+
 function sanitizeToggleMap(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
   const clean = {};
   for (const [k, v] of Object.entries(raw)) {
     const key = String(k || "").trim().slice(0, 80);
     if (!key || !/^[a-z0-9_.-]+$/i.test(key)) continue;
-    clean[key] = Boolean(v);
+    if (NUMERIC_DISCOUNT_KEYS.has(key)) {
+      clean[key] = clampDiscountPct(v, 0);
+    } else if (NUMERIC_DAYS_KEYS.has(key)) {
+      clean[key] = clampSalesDaysLimit(v, 1);
+    } else {
+      clean[key] = Boolean(v);
+    }
   }
   return clean;
 }
@@ -71,6 +85,10 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "GET") {
+      const resolvedToggles = auth.sectionToggles || resolveEffectiveSectionToggles(auth.role);
+      const cashierGuardrails =
+        auth.cashierGuardrails ||
+        resolveCashierGuardrails(auth.role, auth.posPermissions, auth.roleSectionToggles || resolvedToggles, auth.sectionOverrides);
       const me = {
         staffId: auth.staffId,
         userId: auth.user.id,
@@ -80,7 +98,8 @@ export default async function handler(req, res) {
         storeId: auth.storeId || null,
         posPermissions: auth.posPermissions || {},
         backofficePermissions: auth.backofficePermissions || {},
-        sectionToggles: auth.sectionToggles || resolveEffectiveSectionToggles(auth.role)
+        sectionToggles: resolvedToggles,
+        cashierGuardrails
       };
 
       if (String(req.query?.scope || "").toLowerCase() === "all") {
@@ -92,25 +111,65 @@ export default async function handler(req, res) {
           });
         }
 
-        const [rolesRes, staffRes] = await Promise.all([
-          supabase
-            .from("roles")
-            .select("id, name, is_system, pos_permissions, backoffice_permissions, section_toggles, updated_at")
-            .order("name", { ascending: true }),
-          supabase
-            .from("admin_users")
-            .select("id, user_id, email, name, phone, role, role_id, store_id, allowed_store_ids, shift, status, is_active, section_overrides, created_at, updated_at")
-            .order("created_at", { ascending: true })
-        ]);
+        let rolesData = [];
+        let staffData = [];
+        let schemaPending = false;
 
-        if (rolesRes.error) throw rolesRes.error;
-        if (staffRes.error) throw staffRes.error;
+        let rolesRes = await supabase
+          .from("roles")
+          .select("id, name, is_system, pos_permissions, backoffice_permissions, section_toggles, updated_at")
+          .order("name", { ascending: true });
+
+        if (rolesRes.error && isMissingSchemaError(rolesRes.error)) {
+          const fallbackRoles = await supabase.from("roles").select("*").order("name", { ascending: true });
+          if (fallbackRoles.error && isMissingSchemaError(fallbackRoles.error)) {
+            schemaPending = true;
+            rolesData = Object.entries(DEFAULT_ROLE_SECTION_TOGGLES).map(([name, toggles]) => ({
+              id: `default-${name}`,
+              name,
+              is_system: true,
+              pos_permissions: name === "cashier" ? { ...DEFAULT_CASHIER_GUARDRAILS } : {},
+              backoffice_permissions: {},
+              section_toggles: { ...toggles },
+              schemaPending: true
+            }));
+          } else if (fallbackRoles.error) {
+            throw fallbackRoles.error;
+          } else {
+            rolesData = fallbackRoles.data || [];
+          }
+        } else if (rolesRes.error) {
+          throw rolesRes.error;
+        } else {
+          rolesData = rolesRes.data || [];
+        }
+
+        let staffRes = await supabase
+          .from("admin_users")
+          .select("id, user_id, email, name, phone, role, role_id, store_id, allowed_store_ids, shift, status, is_active, section_overrides, created_at, updated_at")
+          .order("created_at", { ascending: true });
+
+        if (staffRes.error && isMissingSchemaError(staffRes.error)) {
+          schemaPending = true;
+          const fallbackStaff = await supabase
+            .from("admin_users")
+            .select("*")
+            .order("created_at", { ascending: true });
+          if (fallbackStaff.error) throw fallbackStaff.error;
+          staffData = fallbackStaff.data || [];
+        } else if (staffRes.error) {
+          throw staffRes.error;
+        } else {
+          staffData = staffRes.data || [];
+        }
 
         return sendSuccess(req, res, {
           me,
-          roles: rolesRes.data || [],
-          staff: staffRes.data || [],
-          defaultToggles: DEFAULT_ROLE_SECTION_TOGGLES
+          roles: rolesData,
+          staff: staffData,
+          defaultToggles: DEFAULT_ROLE_SECTION_TOGGLES,
+          defaultGuardrails: DEFAULT_CASHIER_GUARDRAILS,
+          ...(schemaPending ? { schemaPending: true } : {})
         });
       }
 
@@ -205,21 +264,35 @@ export default async function handler(req, res) {
       }
       authUserId = created?.user?.id || null;
 
-      const { data: staffRow, error: insErr } = await supabase
+      const insertRow = {
+        user_id: authUserId,
+        email,
+        name,
+        phone,
+        role,
+        shift: shift || undefined,
+        status: "on_duty",
+        is_active: true,
+        section_overrides: cleanOverrides || {}
+      };
+
+      let { data: staffRow, error: insErr } = await supabase
         .from("admin_users")
-        .insert({
-          user_id: authUserId,
-          email,
-          name,
-          phone,
-          role,
-          shift: shift || undefined,
-          status: "on_duty",
-          is_active: true,
-          section_overrides: cleanOverrides || {}
-        })
+        .insert(insertRow)
         .select("id, user_id, email, name, phone, role, shift, status, is_active, section_overrides, created_at")
         .maybeSingle();
+
+      if (insErr && isMissingSchemaError(insErr)) {
+        const legacyRow = { ...insertRow };
+        delete legacyRow.section_overrides;
+        const retry = await supabase
+          .from("admin_users")
+          .insert(legacyRow)
+          .select("*")
+          .maybeSingle();
+        staffRow = retry.data;
+        insErr = retry.error;
+      }
 
       if (insErr) {
         // Roll back the orphaned auth user so the email can be retried.
@@ -247,7 +320,22 @@ export default async function handler(req, res) {
       }
 
       const body = req.body || {};
-      const { roleId, staffId, sectionToggles, sectionOverrides, posPermissions, backofficePermissions, role, isActive, shift, phone, name } = body;
+      const {
+        roleId,
+        staffId,
+        sectionToggles,
+        sectionOverrides,
+        posPermissions,
+        backofficePermissions,
+        cashierGuardrails,
+        maxDiscountPct,
+        salesDaysLimit,
+        role,
+        isActive,
+        shift,
+        phone,
+        name
+      } = body;
 
       if (!roleId && !staffId) {
         return sendError(req, res, {
@@ -274,8 +362,43 @@ export default async function handler(req, res) {
           }
           updatePayload.section_toggles = cleanToggles;
         }
-        if (posPermissions && typeof posPermissions === "object" && !Array.isArray(posPermissions)) {
-          updatePayload.pos_permissions = posPermissions;
+        const mergedPosPerms =
+          posPermissions && typeof posPermissions === "object" && !Array.isArray(posPermissions)
+            ? { ...posPermissions }
+            : null;
+        if (mergedPosPerms) {
+          updatePayload.pos_permissions = mergedPosPerms;
+        }
+        if (cashierGuardrails && typeof cashierGuardrails === "object" && !Array.isArray(cashierGuardrails)) {
+          const basePos = updatePayload.pos_permissions || {};
+          if (cashierGuardrails.max_discount_pct !== undefined) {
+            basePos.max_discount_pct = clampDiscountPct(cashierGuardrails.max_discount_pct, 0);
+          }
+          if (cashierGuardrails.require_pin_for_void_refund !== undefined) {
+            basePos.require_pin_for_void_refund = Boolean(cashierGuardrails.require_pin_for_void_refund);
+          }
+          if (cashierGuardrails.sales_days_limit !== undefined) {
+            const clampedDays = clampSalesDaysLimit(cashierGuardrails.sales_days_limit, 1);
+            basePos.sales_days_limit = clampedDays;
+            if (updatePayload.section_toggles) {
+              updatePayload.section_toggles["cashier.sales_days_limit"] = clampedDays;
+            }
+          }
+          updatePayload.pos_permissions = basePos;
+        }
+        if (maxDiscountPct !== undefined) {
+          const basePos = updatePayload.pos_permissions || {};
+          basePos.max_discount_pct = clampDiscountPct(maxDiscountPct, 0);
+          updatePayload.pos_permissions = basePos;
+        }
+        if (salesDaysLimit !== undefined) {
+          const basePos = updatePayload.pos_permissions || {};
+          const clampedDays = clampSalesDaysLimit(salesDaysLimit, 1);
+          basePos.sales_days_limit = clampedDays;
+          updatePayload.pos_permissions = basePos;
+          if (updatePayload.section_toggles) {
+            updatePayload.section_toggles["cashier.sales_days_limit"] = clampedDays;
+          }
         }
         if (backofficePermissions && typeof backofficePermissions === "object" && !Array.isArray(backofficePermissions)) {
           updatePayload.backoffice_permissions = backofficePermissions;
@@ -288,7 +411,16 @@ export default async function handler(req, res) {
           .select("id, name, is_system, pos_permissions, backoffice_permissions, section_toggles, updated_at")
           .maybeSingle();
 
-        if (error) throw error;
+        if (error) {
+          if (isMissingSchemaError(error)) {
+            return sendError(req, res, {
+              status: 503,
+              code: "SCHEMA_MIGRATION_REQUIRED",
+              message: "RBAC roles table or section_toggles column is not yet migrated in Supabase. Run pending SQL migrations first."
+            });
+          }
+          throw error;
+        }
         if (!data) {
           return sendError(req, res, { status: 404, code: "ROLE_NOT_FOUND", message: "Role not found." });
         }
@@ -317,12 +449,35 @@ export default async function handler(req, res) {
       if (phone !== undefined) staffPatch.phone = String(phone).trim().slice(0, 30);
       if (name !== undefined) staffPatch.name = String(name).trim().slice(0, 120);
 
-      const { data: updatedStaff, error: staffErr } = await supabase
+      let { data: updatedStaff, error: staffErr } = await supabase
         .from("admin_users")
         .update(staffPatch)
         .eq("id", staffId)
         .select("id, user_id, email, name, phone, role, role_id, store_id, shift, status, is_active, section_overrides, updated_at")
         .maybeSingle();
+
+      if (staffErr && isMissingSchemaError(staffErr)) {
+        const legacyPatch = { ...staffPatch };
+        const triedOverridesOnly =
+          Object.prototype.hasOwnProperty.call(legacyPatch, "section_overrides") &&
+          Object.keys(legacyPatch).filter((k) => k !== "updated_at" && k !== "section_overrides").length === 0;
+        if (triedOverridesOnly && /section_overrides/i.test(String(staffErr.message || ""))) {
+          return sendError(req, res, {
+            status: 503,
+            code: "SCHEMA_MIGRATION_REQUIRED",
+            message: "admin_users.section_overrides column is not yet migrated in Supabase. Run pending SQL migrations first."
+          });
+        }
+        delete legacyPatch.section_overrides;
+        const retry = await supabase
+          .from("admin_users")
+          .update(legacyPatch)
+          .eq("id", staffId)
+          .select("*")
+          .maybeSingle();
+        updatedStaff = retry.data;
+        staffErr = retry.error;
+      }
 
       if (staffErr) throw staffErr;
       if (!updatedStaff) {

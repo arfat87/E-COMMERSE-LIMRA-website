@@ -11,6 +11,14 @@ import {
   isValidTicketTransition,
   safeNum
 } from "./lib/billing-engine.js";
+import {
+  sendNewOrderOwnerAlert,
+  checkAndTriggerLowStockAlerts
+} from "./lib/alert-engine.js";
+import {
+  getDeliveryPricingAndMedia,
+  computeDistanceDeliveryFee
+} from "./lib/delivery-pricing.js";
 
 function generateOrderNumber() {
   return Math.floor(1000 + Math.random() * 9000);
@@ -186,6 +194,9 @@ export default async function handler(req, res) {
         longitude = null,
         landmark = null,
         deliveryNotes = null,
+        delivery_notes = null,
+        locationVerified = undefined,
+        location_verified = undefined,
         orderType = "delivery",
         tableNumber = null,
         tableZone = null,
@@ -193,6 +204,28 @@ export default async function handler(req, res) {
         paymentStatus = "unpaid",
         txnRef = null
       } = req.body || {};
+
+      // Parse GPS coordinates from payload or fallback [GPS: lat,lng] tag in notes
+      const gpsTagMatch = String(notes || "").match(/\[GPS:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\]/i);
+      const resolvedLat =
+        latitude !== null && latitude !== undefined && Number.isFinite(Number(latitude))
+          ? Number(latitude)
+          : gpsTagMatch && Number.isFinite(Number(gpsTagMatch[1]))
+            ? Number(gpsTagMatch[1])
+            : null;
+      const resolvedLng =
+        longitude !== null && longitude !== undefined && Number.isFinite(Number(longitude))
+          ? Number(longitude)
+          : gpsTagMatch && Number.isFinite(Number(gpsTagMatch[2]))
+            ? Number(gpsTagMatch[2])
+            : null;
+      const resolvedDeliveryNotes = deliveryNotes ?? delivery_notes ?? null;
+      const resolvedLocationVerified =
+        location_verified !== undefined
+          ? Boolean(location_verified)
+          : locationVerified !== undefined
+            ? Boolean(locationVerified)
+            : resolvedLat !== null && resolvedLng !== null;
 
       if (!items || !Array.isArray(items) || items.length === 0) {
         return res.status(400).json({ success: false, error: "Order must contain at least one item." });
@@ -331,9 +364,43 @@ export default async function handler(req, res) {
         }
       }
 
-      const reqDeliveryFee = cleanType === "delivery"
-        ? safeNum(req.body?.delivery_fee ?? req.body?.deliveryFee ?? parsedMeta.deliveryFee, 0)
-        : 0;
+      let computedDistanceKm = null;
+      let computedLateNightFee = 0;
+      let reqDeliveryFee = 0;
+      if (cleanType === "delivery") {
+        const explicitBodyFee = req.body?.delivery_fee ?? req.body?.deliveryFee;
+        const clientHasExplicitFee =
+          (explicitBodyFee !== undefined && explicitBodyFee !== null && explicitBodyFee !== "") ||
+          Number(parsedMeta.deliveryFee) > 0;
+        const parsedClientFee = safeNum(explicitBodyFee ?? parsedMeta.deliveryFee, 0);
+        const rawClientDist = req.body?.distance_km ?? req.body?.distanceKm;
+        const hasCoords =
+          resolvedLat !== null &&
+          resolvedLng !== null &&
+          Number.isFinite(resolvedLat) &&
+          Number.isFinite(resolvedLng);
+
+        if (hasCoords || (rawClientDist !== undefined && rawClientDist !== null && Number.isFinite(Number(rawClientDist)))) {
+          try {
+            const { deliveryPricing } = await getDeliveryPricingAndMedia(supabase);
+            const preSubtotal = orderItems.reduce((s, i) => s + (Number(i.line_total) || 0), 0);
+            const feeBreakdown = computeDistanceDeliveryFee({
+              latitude: hasCoords ? resolvedLat : null,
+              longitude: hasCoords ? resolvedLng : null,
+              distanceKm: rawClientDist !== undefined && rawClientDist !== null ? Number(rawClientDist) : null,
+              subtotal: preSubtotal,
+              config: deliveryPricing
+            });
+            computedDistanceKm = feeBreakdown.distanceKm;
+            computedLateNightFee = feeBreakdown.lateNightFee;
+            reqDeliveryFee = clientHasExplicitFee ? parsedClientFee : feeBreakdown.totalDeliveryFee;
+          } catch {
+            reqDeliveryFee = parsedClientFee;
+          }
+        } else {
+          reqDeliveryFee = parsedClientFee;
+        }
+      }
 
       const billing = calculateOrderBilling({
         items: orderItems,
@@ -468,6 +535,8 @@ export default async function handler(req, res) {
         cgst_amount: billing.cgstAmt,
         sgst_amount: billing.sgstAmt,
         delivery_fee: billing.deliveryFee,
+        distance_km: computedDistanceKm,
+        late_night_fee: computedLateNightFee,
         packaging_fee: 0,
         round_off_amount: billing.roundOff,
         status: "pending",
@@ -478,10 +547,11 @@ export default async function handler(req, res) {
         table_zone: cleanZone,
         payment_status: cleanPayStatus,
         payment_method: cleanPayMethod,
-        latitude: latitude ? Number(latitude) : null,
-        longitude: longitude ? Number(longitude) : null,
+        latitude: resolvedLat,
+        longitude: resolvedLng,
+        location_verified: resolvedLocationVerified,
         landmark: landmark ? String(landmark).slice(0, 100) : null,
-        delivery_notes: deliveryNotes ? String(deliveryNotes).slice(0, 200) : null,
+        delivery_notes: resolvedDeliveryNotes ? String(resolvedDeliveryNotes).slice(0, 200) : null,
         txn_ref: txnRef || null,
         user_id: currentUser ? currentUser.id : null,
         settled_at: cleanPayStatus === "paid" ? new Date().toISOString() : null,
@@ -495,9 +565,21 @@ export default async function handler(req, res) {
       ordData = initialInsert.data;
       ordErr = initialInsert.error;
 
-      if (ordErr && ordErr.message && (ordErr.message.includes("ticket_status") || ordErr.message.includes("idempotency_key"))) {
+      if (
+        ordErr &&
+        ordErr.message &&
+        (ordErr.message.includes("ticket_status") ||
+          ordErr.message.includes("idempotency_key") ||
+          ordErr.message.includes("distance_km") ||
+          ordErr.message.includes("late_night_fee") ||
+          ordErr.message.includes("location_verified") ||
+          ordErr.code === "PGRST204")
+      ) {
         if (ordErr.message.includes("ticket_status")) delete orderInsertPayload.ticket_status;
         if (ordErr.message.includes("idempotency_key")) delete orderInsertPayload.idempotency_key;
+        if (ordErr.message.includes("distance_km") || ordErr.code === "PGRST204") delete orderInsertPayload.distance_km;
+        if (ordErr.message.includes("late_night_fee") || ordErr.code === "PGRST204") delete orderInsertPayload.late_night_fee;
+        if (ordErr.message.includes("location_verified")) delete orderInsertPayload.location_verified;
         const retryInsert = await supabase.from("orders").insert([orderInsertPayload]).select();
         ordData = retryInsert.data;
         ordErr = retryInsert.error;
@@ -571,6 +653,37 @@ export default async function handler(req, res) {
         ]);
       } catch (e) {}
 
+      // Non-blocking server-side Owner Email Alert for external website/online orders
+      const alertOrderSnapshot = {
+        id: orderUuid,
+        order_number: assignedOrderNumber,
+        customer_name: finalCustomerName,
+        customer_phone: finalCustomerPhone,
+        order_type: cleanType,
+        table_number: numTable,
+        total_amount: serverCalculatedGrandTotal,
+        subtotal_amount: serverCalculatedSubtotal,
+        items: orderItems,
+        status: "pending",
+        payment_status: cleanPayStatus,
+        payment_method: cleanPayMethod,
+        notes: rawNotes || null,
+        latitude: resolvedLat,
+        longitude: resolvedLng,
+        location_verified: resolvedLocationVerified,
+        landmark: landmark ? String(landmark).slice(0, 100) : null,
+        delivery_notes: resolvedDeliveryNotes ? String(resolvedDeliveryNotes).slice(0, 200) : null,
+        user_id: currentUser ? currentUser.id : null,
+        idempotency_key: idempotencyKey,
+        _createdByStaff: isStaff
+      };
+      const ownerAlertPromise = sendNewOrderOwnerAlert(alertOrderSnapshot).catch((alertErr) => {
+        console.warn("[Owner Order Alert Notice]:", alertErr.message);
+      });
+      if (process.env.VERCEL && !isStaff) {
+        await Promise.race([ownerAlertPromise, new Promise((resolve) => setTimeout(resolve, 1500))]);
+      }
+
       return res.status(201).json({
         success: true,
         data: {
@@ -584,6 +697,14 @@ export default async function handler(req, res) {
           is_subsequent_round: computedRound > 1,
           total_amount: serverCalculatedGrandTotal,
           subtotal_amount: serverCalculatedSubtotal,
+          delivery_fee: billing.deliveryFee,
+          distance_km: computedDistanceKm,
+          late_night_fee: computedLateNightFee,
+          latitude: resolvedLat,
+          longitude: resolvedLng,
+          location_verified: resolvedLocationVerified,
+          landmark: landmark ? String(landmark).slice(0, 100) : null,
+          delivery_notes: resolvedDeliveryNotes ? String(resolvedDeliveryNotes).slice(0, 200) : null,
           items: orderItems,
           status: "pending",
           payment_status: cleanPayStatus,
@@ -975,10 +1096,22 @@ export default async function handler(req, res) {
               .eq("id", currentOrder.id)
               .limit(1);
 
+            const settledRecord = refreshed && refreshed.length > 0 ? refreshed[0] : currentOrder;
+            const settledItemNames = Array.isArray(settledRecord?.items)
+              ? settledRecord.items.map((it) => it.item_name || it.name).filter(Boolean)
+              : [];
+            if (settledItemNames.length > 0) {
+              checkAndTriggerLowStockAlerts(settledItemNames, {
+                triggerSource: `Order #${settledRecord.order_number || settledRecord.id} settlement`
+              }).catch((alertErr) => {
+                console.warn("[Low-Stock Alert Notice]:", alertErr.message);
+              });
+            }
+
             return res.status(200).json({
               success: true,
               idempotent_replay: Boolean(settleRes.idempotent_replay),
-              data: refreshed && refreshed.length > 0 ? refreshed[0] : currentOrder,
+              data: settledRecord,
               message: "Order settled and closed successfully"
             });
           }
@@ -1038,6 +1171,9 @@ export default async function handler(req, res) {
       const updatePayload = { updated_at: new Date().toISOString() };
       if (status) {
         updatePayload.status = sanitizeOrderStatus(status);
+        if (updatePayload.status === "confirmed" && currentOrder.status !== "confirmed") {
+          updatePayload.accepted_at = new Date().toISOString();
+        }
         if (updatePayload.status === "cancelled") {
           updatePayload.ticket_status = "CANCELLED";
         }
@@ -1079,9 +1215,10 @@ export default async function handler(req, res) {
 
       let { data: updated, error: updErr } = await runUpdate(updatePayload);
 
-      if (updErr && updErr.message && (updErr.message.includes("ticket_status") || updErr.message.includes("idempotency_key"))) {
+      if (updErr && updErr.message && (updErr.message.includes("ticket_status") || updErr.message.includes("idempotency_key") || updErr.message.includes("accepted_at"))) {
         if (updErr.message.includes("ticket_status")) delete updatePayload.ticket_status;
         if (updErr.message.includes("idempotency_key")) delete updatePayload.idempotency_key;
+        if (updErr.message.includes("accepted_at")) delete updatePayload.accepted_at;
         const retry = await runUpdate(updatePayload);
         updated = retry.data;
         updErr = retry.error;
@@ -1105,6 +1242,14 @@ export default async function handler(req, res) {
 
       if (updatedOrder.status === "delivered" || updatedOrder.status === "confirmed") {
         await processOrderInventoryDeduction(updatedOrder);
+        const deductedItemNames = Array.isArray(updatedOrder.items)
+          ? updatedOrder.items.map((it) => it.item_name || it.name).filter(Boolean)
+          : [];
+        checkAndTriggerLowStockAlerts(deductedItemNames.length > 0 ? deductedItemNames : null, {
+          triggerSource: `Order #${updatedOrder.order_number || updatedOrder.id} inventory deduction`
+        }).catch((alertErr) => {
+          console.warn("[Low-Stock Alert Notice]:", alertErr.message);
+        });
       }
 
       // Enqueue external Google Sheets sync into Transactional Outbox (sync_queue)

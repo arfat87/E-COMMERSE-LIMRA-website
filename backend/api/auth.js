@@ -1,24 +1,304 @@
 import { createHmac } from "node:crypto";
-import { supabase, SUPABASE_SERVICE_KEY } from "./lib/supabase.js";
+import { createClient } from "@supabase/supabase-js";
+import {
+  supabase,
+  SUPABASE_URL,
+  SUPABASE_ANON_KEY,
+  SUPABASE_SERVICE_KEY,
+  IS_TEST_MODE
+} from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { authenticateUser } from "./lib/auth-middleware.js";
 import { applyCorsAndHandleOptions } from "./lib/api-response.js";
+
+// In-memory OTP fallback store when phone_verifications table/RLS is unavailable
+const inMemoryOtpStore = new Map();
+
+export function clearInMemoryOtpStore() {
+  inMemoryOtpStore.clear();
+}
+
+const OPTIONAL_PROFILE_COLUMNS = [
+  "auth_user_id",
+  "last_login_at",
+  "auth_provider",
+  "default_address_id",
+  "privacy_prefs",
+  "addresses"
+];
+
+function isMissingSchemaError(err) {
+  if (!err) return false;
+  const code = String(err.code || "").toUpperCase();
+  const msg = String(err.message || "");
+  return (
+    code === "PGRST204" ||
+    code === "PGRST205" ||
+    code === "42P01" ||
+    code === "42703" ||
+    /schema cache|does not exist|Could not find the/i.test(msg)
+  );
+}
+
+function stripMissingColumnFromPayload(payload, errorMessage = "") {
+  const next = { ...payload };
+  let strippedAny = false;
+  for (const col of OPTIONAL_PROFILE_COLUMNS) {
+    if (col in next && String(errorMessage).toLowerCase().includes(col)) {
+      delete next[col];
+      strippedAny = true;
+    }
+  }
+  if (!strippedAny) {
+    for (const col of OPTIONAL_PROFILE_COLUMNS) {
+      if (col in next) {
+        delete next[col];
+        strippedAny = true;
+      }
+    }
+  }
+  return { payload: next, strippedAny };
+}
+
+/**
+ * Schema-safe lookup in customer_profiles (handles live DBs missing auth_user_id/etc.)
+ */
+async function safeFindCustomerProfile({ userId = null, email = null, phone = null } = {}) {
+  if (userId || email) {
+    try {
+      const filters = [];
+      if (userId) {
+        filters.push(`auth_user_id.eq.${userId}`);
+        filters.push(`id.eq.${userId}`);
+      }
+      if (email) filters.push(`email.eq.${email}`);
+      const { data: matchedRows, error } = await supabase
+        .from("customer_profiles")
+        .select("*")
+        .or(filters.join(","))
+        .limit(1);
+      if (!error && Array.isArray(matchedRows) && matchedRows.length > 0) {
+        return matchedRows[0];
+      }
+      if (error && isMissingSchemaError(error)) {
+        if (userId) {
+          const { data: byId } = await supabase
+            .from("customer_profiles")
+            .select("*")
+            .eq("id", userId)
+            .maybeSingle();
+          if (byId) return byId;
+        }
+        if (email) {
+          const { data: byEmail } = await supabase
+            .from("customer_profiles")
+            .select("*")
+            .eq("email", email)
+            .limit(1);
+          if (Array.isArray(byEmail) && byEmail.length > 0) return byEmail[0];
+        }
+      }
+    } catch {
+      // Fallback to individual lookups below
+    }
+  }
+
+  if (email) {
+    try {
+      const { data: byEmail } = await supabase
+        .from("customer_profiles")
+        .select("*")
+        .eq("email", email)
+        .limit(1);
+      if (Array.isArray(byEmail) && byEmail.length > 0) return byEmail[0];
+    } catch {}
+  }
+
+  if (phone) {
+    try {
+      const { data: byPhone } = await supabase
+        .from("customer_profiles")
+        .select("*")
+        .eq("phone", phone);
+      if (Array.isArray(byPhone) && byPhone.length > 0) {
+        const match = byPhone[0];
+        if (!userId || !match.auth_user_id || match.auth_user_id === userId) {
+          return match;
+        }
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+async function safeUpdateCustomerProfile(profileId, updateData) {
+  let payload = { ...updateData };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data, error } = await supabase
+      .from("customer_profiles")
+      .update(payload)
+      .eq("id", profileId)
+      .select()
+      .maybeSingle();
+
+    if (!error) return { data, error: null };
+    if (!isMissingSchemaError(error)) {
+      return { data: null, error };
+    }
+    const stripped = stripMissingColumnFromPayload(payload, error.message);
+    if (!stripped.strippedAny) return { data: null, error };
+    payload = stripped.payload;
+  }
+  return { data: null, error: null };
+}
+
+async function safeInsertCustomerProfile(insertData) {
+  let payload = { ...insertData };
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const { data, error } = await supabase
+      .from("customer_profiles")
+      .insert(payload)
+      .select()
+      .maybeSingle();
+
+    if (!error) return { data, error: null };
+    if (error.code === "23505" && payload.id) {
+      const { id, created_at, ...updatePatch } = payload;
+      return safeUpdateCustomerProfile(id, updatePatch);
+    }
+    if (!isMissingSchemaError(error)) {
+      return { data: null, error };
+    }
+    const stripped = stripMissingColumnFromPayload(payload, error.message);
+    if (!stripped.strippedAny) return { data: null, error };
+    payload = stripped.payload;
+  }
+  return { data: null, error: null };
+}
+
+async function safeFindPhoneConflict(phone) {
+  try {
+    const { data, error } = await supabase
+      .from("customer_profiles")
+      .select("id, auth_user_id")
+      .eq("phone", phone)
+      .maybeSingle();
+    if (!error) return data;
+    if (isMissingSchemaError(error)) {
+      const { data: legacy } = await supabase
+        .from("customer_profiles")
+        .select("id")
+        .eq("phone", phone)
+        .maybeSingle();
+      return legacy || null;
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Schema-safe & RLS-resilient phone_verifications helpers with in-memory fallback
+ */
+async function getOtpSession(key) {
+  try {
+    const { data, error } = await supabase
+      .from("phone_verifications")
+      .select("*")
+      .eq("phone", key)
+      .maybeSingle();
+    if (!error && data) return { record: data, source: "db" };
+  } catch {}
+  const mem = inMemoryOtpStore.get(key) || null;
+  return { record: mem, source: mem ? "memory" : "none" };
+}
+
+async function saveOtpSession(key, record) {
+  try {
+    const { error } = await supabase
+      .from("phone_verifications")
+      .upsert(record, { onConflict: "phone" });
+    if (!error) {
+      inMemoryOtpStore.delete(key);
+      return { stored: "db", error: null };
+    }
+    console.warn("[OTP DB Upsert Fallback -> Memory]:", error.message);
+  } catch (err) {
+    console.warn("[OTP DB Exception Fallback -> Memory]:", err.message);
+  }
+  inMemoryOtpStore.set(key, { ...record });
+  return { stored: "memory", error: null };
+}
+
+async function updateOtpSession(key, patch) {
+  if (inMemoryOtpStore.has(key)) {
+    inMemoryOtpStore.set(key, { ...inMemoryOtpStore.get(key), ...patch });
+  }
+  try {
+    await supabase.from("phone_verifications").update(patch).eq("phone", key);
+  } catch {}
+}
+
+async function deleteOtpSession(key) {
+  inMemoryOtpStore.delete(key);
+  try {
+    await supabase.from("phone_verifications").delete().eq("phone", key);
+  } catch {}
+}
+
+/**
+ * Generates a Supabase magiclink hashed_token safely for frictionless client verifyOtp fallback.
+ */
+async function safeGenerateMagicLinkHash(email) {
+  if (typeof supabase.auth?.admin?.generateLink !== "function") return null;
+  try {
+    const { data: linkData } = await supabase.auth.admin.generateLink({
+      type: "magiclink",
+      email
+    });
+    return linkData?.properties?.hashed_token || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Verifies an email + password against Supabase Auth using an isolated client
+ * (never mutating the server's singleton service-role supabase client).
+ */
+async function verifyPasswordWithAuth(email, password) {
+  // Support unit-test mocks injected directly onto supabase.auth
+  if (IS_TEST_MODE && typeof supabase.auth?.signInWithPassword === "function") {
+    return supabase.auth.signInWithPassword({ email, password });
+  }
+
+  const targetUrl = SUPABASE_URL || "https://ynrtlcasbndkrqeotgzt.supabase.co";
+  const targetKey = SUPABASE_ANON_KEY || SUPABASE_SERVICE_KEY || "dummy_key_for_offline";
+  const ephemeralClient = createClient(targetUrl, targetKey, {
+    auth: {
+      persistSession: false,
+      autoRefreshToken: false
+    }
+  });
+  return ephemeralClient.auth.signInWithPassword({ email, password });
+}
 
 /**
  * Paginated lookup for Supabase Auth user by email (listUsers defaults to 50/page).
  */
 async function findAuthUserByEmail(email, profileId = null) {
-  if (profileId && typeof supabase.auth.admin.getUserById === "function") {
+  if (profileId && typeof supabase.auth?.admin?.getUserById === "function") {
     try {
       const { data } = await supabase.auth.admin.getUserById(profileId);
       if (data?.user) return data.user;
-    } catch (e) {}
+    } catch {}
   }
+  if (typeof supabase.auth?.admin?.listUsers !== "function") return null;
   const perPage = 1000;
   for (let page = 1; page <= 50; page++) {
     const { data: usersData, error } = await supabase.auth.admin.listUsers({ page, perPage });
     if (error || !usersData?.users?.length) break;
-    const match = usersData.users.find(u => u.email === email);
+    const match = usersData.users.find((u) => String(u.email || "").toLowerCase() === String(email || "").toLowerCase());
     if (match) return match;
     if (usersData.users.length < perPage) break;
   }
@@ -27,8 +307,6 @@ async function findAuthUserByEmail(email, profileId = null) {
 
 /**
  * Generate a deterministic secure password for a phone number using the server's private secret key.
- * This guarantees that only the server can generate valid passwords for phone users,
- * avoiding the need for users to remember passwords while keeping Supabase Auth sessions secure.
  */
 function getDeterministicPassword(phone) {
   const secret = SUPABASE_SERVICE_KEY || "limra-secure-phone-auth-salt-2026";
@@ -37,13 +315,12 @@ function getDeterministicPassword(phone) {
 }
 
 /**
- * Send WhatsApp OTP via Meta Cloud API or Free wa.me Link
+ * Send WhatsApp OTP via Meta Cloud API or Free wa.me Link Fallback
  */
 async function sendWhatsAppOtp(phone, otp) {
   const cleanPhone = phone.replace(/\D/g, "").slice(-10);
   const formattedPhone = `91${cleanPhone}`;
 
-  // 1. Meta Official WhatsApp Cloud API (1,000 free conversations/month!)
   if (process.env.WHATSAPP_ACCESS_TOKEN && process.env.WHATSAPP_PHONE_ID) {
     try {
       const templateName = process.env.WHATSAPP_OTP_TEMPLATE || "limra_login_otp";
@@ -79,37 +356,35 @@ async function sendWhatsAppOtp(phone, otp) {
         body: JSON.stringify(payload)
       });
       const data = await res.json();
-      console.log(`[WhatsApp Cloud API] Response for +${formattedPhone}:`, data);
       if (data.messages && data.messages.length > 0) {
-        return { success: true, mode: "whatsapp_cloud_api", details: data };
+        return { success: true, mode: "whatsapp_cloud_api", fallbackMode: false, details: data };
       }
     } catch (err) {
       console.error("[WhatsApp Cloud API Error]:", err);
     }
   }
 
-  // 2. Free 1-Tap WhatsApp Link & Demo Mode
   const restaurantWaNumber = "919739083418";
   const waUrl = `https://wa.me/${restaurantWaNumber}?text=${encodeURIComponent(`Hi LIMRA Restaurant, my login OTP is: ${otp}`)}`;
 
-  console.log(`\n==================================================`);
-  console.log(`🟢 [LIMRA WHATSAPP OTP (FREE MODE)]`);
-  console.log(`📲 Customer Phone: +91 ${cleanPhone}`);
-  console.log(`🔑 6-Digit OTP:    ${otp}`);
-  console.log(`💬 WhatsApp Link:  ${waUrl}`);
-  console.log(`💡 For Meta Official Cloud API (1,000 Free/Mo), add WHATSAPP_ACCESS_TOKEN in .env`);
-  console.log(`==================================================\n`);
+  if (process.env.NODE_ENV !== "test") {
+    console.log(`\n==================================================`);
+    console.log(`🟢 [LIMRA WHATSAPP OTP (FALLBACK / FREE MODE)]`);
+    console.log(`📲 Customer Phone: +91 ${cleanPhone}`);
+    console.log(`🔑 6-Digit OTP:    ${otp}`);
+    console.log(`💬 WhatsApp Link:  ${waUrl}`);
+    console.log(`==================================================\n`);
+  }
 
-  return { success: true, mode: "whatsapp", otp, waLink: waUrl };
+  return { success: true, mode: "whatsapp", fallbackMode: true, otp, waLink: waUrl };
 }
 
 /**
- * Send SMS via configured SMS Gateway (Fast2SMS / Twilio) or fallback to Demo Mode
+ * Send SMS via configured SMS Gateway (Fast2SMS / Twilio) or fallback to Non-Gateway Mode
  */
 async function sendSmsOtp(phone, otp) {
   const cleanPhone = phone.replace(/\D/g, "").slice(-10);
 
-  // 1. Fast2SMS (India - most popular, cheap, instant)
   if (process.env.FAST2SMS_API_KEY) {
     try {
       const response = await fetch("https://www.fast2sms.com/dev/bulkV2", {
@@ -125,14 +400,14 @@ async function sendSmsOtp(phone, otp) {
         })
       });
       const data = await response.json();
-      console.log(`[Fast2SMS] Sent OTP to +91 ${cleanPhone}:`, data);
-      return { success: true, mode: "fast2sms", details: data };
+      if (response.ok) {
+        return { success: true, mode: "fast2sms", fallbackMode: false, details: data };
+      }
     } catch (err) {
       console.error("[Fast2SMS Error]:", err);
     }
   }
 
-  // 2. Twilio SMS Gateway (International)
   if (process.env.TWILIO_ACCOUNT_SID && process.env.TWILIO_AUTH_TOKEN && process.env.TWILIO_PHONE_NUMBER) {
     try {
       const auth = Buffer.from(`${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`).toString("base64");
@@ -152,27 +427,27 @@ async function sendSmsOtp(phone, otp) {
         body: body.toString()
       });
       const data = await response.json();
-      console.log(`[Twilio] Sent OTP to +91 ${cleanPhone}:`, data);
-      return { success: true, mode: "twilio", details: data };
+      if (response.ok) {
+        return { success: true, mode: "twilio", fallbackMode: false, details: data };
+      }
     } catch (err) {
       console.error("[Twilio Error]:", err);
     }
   }
 
-  // 3. Demo / Development Mode (Simulated SMS with console log & UI Toast)
-  console.log(`\n==================================================`);
-  console.log(`💬 [LIMRA SMS GATEWAY (DEMO MODE)]`);
-  console.log(`📲 Mobile Number: +91 ${cleanPhone}`);
-  console.log(`🔑 6-Digit OTP:  ${otp}`);
-  console.log(`⏱️ Expiry:        5 Minutes`);
-  console.log(`💡 To send REAL SMS, add FAST2SMS_API_KEY to your .env`);
-  console.log(`==================================================\n`);
+  if (process.env.NODE_ENV !== "test") {
+    console.log(`\n==================================================`);
+    console.log(`💬 [LIMRA SMS OTP (NON-GATEWAY FALLBACK MODE)]`);
+    console.log(`📲 Mobile Number: +91 ${cleanPhone}`);
+    console.log(`🔑 6-Digit OTP:  ${otp}`);
+    console.log(`==================================================\n`);
+  }
 
-  return { success: true, mode: "demo", otp };
+  return { success: true, mode: "demo", fallbackMode: true, otp };
 }
 
 /**
- * Send Email OTP via Resend API when configured, or log to server console in local/dev mode
+ * Send Email OTP via Resend API when configured, or log to server console in non-gateway mode
  */
 async function sendEmailOtp(email, otp) {
   const cleanEmail = String(email || "").trim().toLowerCase();
@@ -190,26 +465,27 @@ async function sendEmailOtp(email, otp) {
           from: fromAddress,
           to: [cleanEmail],
           subject: `${otp} is your LIMRA Restaurant login OTP`,
-          html: `<div style="font-family:sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #e2e8f0;border-radius:16px"><h2 style="margin:0 0 8px;color:#0f172a">LIMRA Restaurant</h2><p style="color:#475569;font-size:14px">Use this 6-digit code to sign in to your account:</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;padding:14px 18px;background:#ecfdf5;color:#065f46;border-radius:12px;text-align:center;margin:16px 0">${otp}</div><p style="color:#64748b;font-size:12px">Valid for 5 minutes. Do not share this code with anyone.</p></div>`
+          html: `<div style="font-family:sans-serif;max-width:460px;margin:auto;padding:24px;border:1px solid #e7e2da;border-radius:16px;background:#ffffff"><h2 style="margin:0 0 8px;color:#1C1917">LIMRA Restaurant</h2><p style="color:#57534E;font-size:14px">Use this 6-digit code to sign in to your account:</p><div style="font-size:28px;font-weight:800;letter-spacing:6px;padding:14px 18px;background:#FAF8F5;color:#C8860A;border:1px solid #E7E2DA;border-radius:12px;text-align:center;margin:16px 0">${otp}</div><p style="color:#78716C;font-size:12px">Valid for 5 minutes. Do not share this code with anyone.</p></div>`
         })
       });
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
-        return { success: true, mode: "resend", details: data };
+        return { success: true, mode: "resend", fallbackMode: false, details: data };
       }
     } catch (err) {
       console.error("[Resend Email OTP Error]:", err);
     }
   }
 
-  console.log(`\n==================================================`);
-  console.log(`✉️ [LIMRA EMAIL OTP (FREE / DEV MODE)]`);
-  console.log(`📧 Customer Email: ${cleanEmail}`);
-  console.log(`🔑 6-Digit OTP:    ${otp}`);
-  console.log(`💡 Add RESEND_API_KEY in .env for live email delivery`);
-  console.log(`==================================================\n`);
+  if (process.env.NODE_ENV !== "test") {
+    console.log(`\n==================================================`);
+    console.log(`✉️ [LIMRA EMAIL OTP (NON-GATEWAY FALLBACK MODE)]`);
+    console.log(`📧 Customer Email: ${cleanEmail}`);
+    console.log(`🔑 6-Digit OTP:    ${otp}`);
+    console.log(`==================================================\n`);
+  }
 
-  return { success: true, mode: "email_demo", otp };
+  return { success: true, mode: "email_demo", fallbackMode: true, otp };
 }
 
 export default async function handler(req, res) {
@@ -218,7 +494,7 @@ export default async function handler(req, res) {
     return res.status(405).json({ success: false, message: "Method Not Allowed. Use POST." });
   }
 
-  const { action, phone, otp, name, email, channel = "whatsapp" } = req.body || {};
+  const { action, phone, otp, name, email, password, channel = "whatsapp" } = req.body || {};
 
   // ─────────────────────────────────────────────────────────────
   // ACTION A: SYNC AUTHENTICATED SESSION (Google / Email / Phone)
@@ -236,47 +512,28 @@ export default async function handler(req, res) {
       const userId = auth.user.id;
       const rawEmail = String(auth.user.email || "").trim().toLowerCase();
       const isSyntheticPhoneEmail = rawEmail.endsWith("@limraresturent.in");
-      const bodyEmail = email && !String(email).toLowerCase().endsWith("@limraresturent.in")
-        ? String(email).trim().toLowerCase()
-        : null;
-      const cleanEmail = (!isSyntheticPhoneEmail && rawEmail) ? rawEmail : bodyEmail;
+      const bodyEmail =
+        email && !String(email).toLowerCase().endsWith("@limraresturent.in")
+          ? String(email).trim().toLowerCase()
+          : null;
+      const cleanEmail = !isSyntheticPhoneEmail && rawEmail ? rawEmail : bodyEmail;
 
       const rawDerivedPhone = isSyntheticPhoneEmail
         ? rawEmail.split("@")[0]
-        : (auth.user.user_metadata?.phone || phone || "");
+        : auth.user.user_metadata?.phone || phone || "";
       const cleanSessionPhone = String(rawDerivedPhone).replace(/\D/g, "").slice(-10);
       const validPhone = /^[6-9]\d{9}$/.test(cleanSessionPhone) ? cleanSessionPhone : null;
 
       const provider = String(
-        auth.user.app_metadata?.provider ||
-        (isSyntheticPhoneEmail ? "phone_otp" : "email")
+        auth.user.app_metadata?.provider || (isSyntheticPhoneEmail ? "phone_otp" : "email")
       ).toLowerCase();
       const nowIso = new Date().toISOString();
 
-      let existingProfile = null;
-      try {
-        const filters = [`auth_user_id.eq.${userId}`, `id.eq.${userId}`];
-        if (cleanEmail) filters.push(`email.eq.${cleanEmail}`);
-        const { data: matchedRows } = await supabase
-          .from("customer_profiles")
-          .select("*")
-          .or(filters.join(","))
-          .limit(1);
-        existingProfile = matchedRows?.[0] || null;
-      } catch (e) {}
-
-      if (!existingProfile && validPhone) {
-        try {
-          const { data: phoneRow } = await supabase
-            .from("customer_profiles")
-            .select("*")
-            .eq("phone", validPhone)
-            .maybeSingle();
-          if (phoneRow && (!phoneRow.auth_user_id || phoneRow.auth_user_id === userId)) {
-            existingProfile = phoneRow;
-          }
-        } catch (e) {}
-      }
+      const existingProfile = await safeFindCustomerProfile({
+        userId,
+        email: cleanEmail,
+        phone: validPhone
+      });
 
       const resolvedName =
         (name && String(name).trim()) ||
@@ -299,22 +556,13 @@ export default async function handler(req, res) {
           updateData.email = bodyEmail;
         }
         if (validPhone && !existingProfile.phone) {
-          const { data: phoneConflict } = await supabase
-            .from("customer_profiles")
-            .select("id, auth_user_id")
-            .eq("phone", validPhone)
-            .maybeSingle();
+          const phoneConflict = await safeFindPhoneConflict(validPhone);
           if (!phoneConflict || phoneConflict.id === existingProfile.id || !phoneConflict.auth_user_id) {
             updateData.phone = validPhone;
             updateData.phone_verified = isSyntheticPhoneEmail || existingProfile.phone_verified || false;
           }
         }
-        const { data: updated } = await supabase
-          .from("customer_profiles")
-          .update(updateData)
-          .eq("id", existingProfile.id)
-          .select()
-          .maybeSingle();
+        const { data: updated } = await safeUpdateCustomerProfile(existingProfile.id, updateData);
         return res.status(200).json({
           success: true,
           profile: updated || { ...existingProfile, ...updateData }
@@ -334,11 +582,7 @@ export default async function handler(req, res) {
         created_at: nowIso,
         updated_at: nowIso
       };
-      const { data: inserted } = await supabase
-        .from("customer_profiles")
-        .insert(insertPayload)
-        .select()
-        .maybeSingle();
+      const { data: inserted } = await safeInsertCustomerProfile(insertPayload);
 
       return res.status(200).json({
         success: true,
@@ -370,11 +614,7 @@ export default async function handler(req, res) {
 
     if (action === "send-email-otp" || action === "resend-email-otp") {
       try {
-        const { data: existing } = await supabase
-          .from("phone_verifications")
-          .select("*")
-          .eq("phone", verificationKey)
-          .maybeSingle();
+        const { record: existing } = await getOtpSession(verificationKey);
 
         const now = Date.now();
         if (existing?.last_sent_at) {
@@ -391,7 +631,7 @@ export default async function handler(req, res) {
         const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
         const expiresAt = new Date(now + 5 * 60 * 1000).toISOString();
 
-        const { error: dbErr } = await supabase.from("phone_verifications").upsert({
+        await saveOtpSession(verificationKey, {
           phone: verificationKey,
           otp_hash: newOtp,
           expires_at: expiresAt,
@@ -400,26 +640,19 @@ export default async function handler(req, res) {
           last_sent_at: new Date(now).toISOString()
         });
 
-        if (dbErr) {
-          return res.status(500).json({ success: false, message: "Failed to store email OTP verification session." });
-        }
-
         const deliveryResult = await sendEmailOtp(cleanEmail, newOtp);
-        const isProduction = process.env.NODE_ENV === "production";
-        if (isProduction && deliveryResult.mode === "email_demo") {
-          return res.status(503).json({
-            success: false,
-            message: "Email OTP delivery service is unconfigured. Configure RESEND_API_KEY in production."
-          });
-        }
+        const isFallback = Boolean(deliveryResult.fallbackMode || deliveryResult.mode === "email_demo");
 
         return res.status(200).json({
           success: true,
           channel: "email",
           mode: deliveryResult.mode,
-          otp: !isProduction ? newOtp : undefined,
+          fallbackMode: isFallback,
+          otp: isFallback ? newOtp : undefined,
           email: cleanEmail,
-          message: `Verification code sent to ${cleanEmail}`
+          message: isFallback
+            ? `Verification code ready for ${cleanEmail}`
+            : `Verification code sent to ${cleanEmail}`
         });
       } catch (err) {
         console.error("[Send Email OTP Error]:", err);
@@ -441,13 +674,9 @@ export default async function handler(req, res) {
     }
 
     try {
-      const { data: record, error: fetchErr } = await supabase
-        .from("phone_verifications")
-        .select("*")
-        .eq("phone", verificationKey)
-        .maybeSingle();
+      const { record } = await getOtpSession(verificationKey);
 
-      if (fetchErr || !record) {
+      if (!record) {
         return res.status(400).json({
           success: false,
           message: "No active verification request found. Please request a new OTP."
@@ -469,41 +698,21 @@ export default async function handler(req, res) {
       }
 
       if (record.otp_hash !== cleanOtp) {
-        await supabase
-          .from("phone_verifications")
-          .update({ attempts: (record.attempts || 0) + 1 })
-          .eq("phone", verificationKey);
-
+        await updateOtpSession(verificationKey, { attempts: (record.attempts || 0) + 1 });
         return res.status(400).json({
           success: false,
           message: "Incorrect OTP code. Please check and try again."
         });
       }
 
-      await supabase
-        .from("phone_verifications")
-        .update({ verified: true })
-        .eq("phone", verificationKey);
+      await updateOtpSession(verificationKey, { verified: true });
 
-      const { data: profilesByEmail } = await supabase
-        .from("customer_profiles")
-        .select("*")
-        .eq("email", cleanEmail)
-        .limit(1);
-
-      let existingProfile = profilesByEmail?.[0] || null;
       const optionalPhoneDigits = phone ? String(phone).replace(/\D/g, "").slice(-10) : "";
       const validOptionalPhone = /^[6-9]\d{9}$/.test(optionalPhoneDigits) ? optionalPhoneDigits : null;
 
-      if (!existingProfile && validOptionalPhone) {
-        const { data: phoneProfile } = await supabase
-          .from("customer_profiles")
-          .select("*")
-          .eq("phone", validOptionalPhone)
-          .maybeSingle();
-        if (phoneProfile && (!phoneProfile.email || phoneProfile.email.toLowerCase() === cleanEmail)) {
-          existingProfile = phoneProfile;
-        }
+      let existingProfile = await safeFindCustomerProfile({ email: cleanEmail, phone: validOptionalPhone });
+      if (existingProfile && existingProfile.email && existingProfile.email.toLowerCase() !== cleanEmail) {
+        existingProfile = null;
       }
 
       let authUser = await findAuthUserByEmail(
@@ -535,7 +744,7 @@ export default async function handler(req, res) {
           .eq("email", cleanEmail)
           .maybeSingle();
         staffRow = sr || null;
-      } catch (e) {}
+      } catch {}
 
       const deterministicEmailPassword = getDeterministicPassword(`email:${cleanEmail}`);
       let credentials = null;
@@ -557,20 +766,13 @@ export default async function handler(req, res) {
         credentials = { email: cleanEmail, token: deterministicEmailPassword };
       }
 
-      if (typeof supabase.auth?.admin?.generateLink === "function") {
-        try {
-          const { data: linkData } = await supabase.auth.admin.generateLink({
-            type: "magiclink",
-            email: cleanEmail
-          });
-          magicLinkTokenHash = linkData?.properties?.hashed_token || null;
-        } catch (e) {}
-      }
+      magicLinkTokenHash = await safeGenerateMagicLinkHash(cleanEmail);
 
-      // Never overwrite an existing admin/staff user's password; only fallback to deterministic password for non-staff customer if generateLink unavailable
+      // Never overwrite an existing admin/staff user's password
       if (!magicLinkTokenHash && !credentials && !staffRow && typeof supabase.auth?.admin?.updateUserById === "function") {
         await supabase.auth.admin.updateUserById(authUser.id, {
           password: deterministicEmailPassword,
+          email_confirm: true,
           user_metadata: {
             ...authUser.user_metadata,
             name: customerName,
@@ -592,21 +794,12 @@ export default async function handler(req, res) {
           updated_at: nowIso
         };
         if (validOptionalPhone && !existingProfile.phone) {
-          const { data: phoneConflict } = await supabase
-            .from("customer_profiles")
-            .select("id, auth_user_id")
-            .eq("phone", validOptionalPhone)
-            .maybeSingle();
+          const phoneConflict = await safeFindPhoneConflict(validOptionalPhone);
           if (!phoneConflict || phoneConflict.id === existingProfile.id || !phoneConflict.auth_user_id) {
             updateData.phone = validOptionalPhone;
           }
         }
-        const { data: updated, error: updateErr } = await supabase
-          .from("customer_profiles")
-          .update(updateData)
-          .eq("id", existingProfile.id)
-          .select()
-          .maybeSingle();
+        const { data: updated, error: updateErr } = await safeUpdateCustomerProfile(existingProfile.id, updateData);
         if (updateErr) console.error("[Customer Email Profile Update Error]:", updateErr);
         savedProfile = updated || { ...existingProfile, ...updateData };
       } else {
@@ -623,18 +816,12 @@ export default async function handler(req, res) {
           created_at: nowIso,
           updated_at: nowIso
         };
-        const { data: inserted, error: insertErr } = await supabase
-          .from("customer_profiles")
-          .insert(insertData)
-          .select()
-          .maybeSingle();
+        const { data: inserted, error: insertErr } = await safeInsertCustomerProfile(insertData);
         if (insertErr) console.error("[Customer Email Profile Insert Error]:", insertErr);
         savedProfile = inserted || insertData;
       }
 
-      try {
-        await supabase.from("phone_verifications").delete().eq("phone", verificationKey);
-      } catch (e) {}
+      await deleteOtpSession(verificationKey);
 
       return res.status(200).json({
         success: true,
@@ -650,7 +837,7 @@ export default async function handler(req, res) {
     }
   }
 
-  // Clean and validate Indian 10-digit mobile number
+  // Clean and validate Indian 10-digit mobile number for all Phone Auth actions
   const cleanPhone = phone ? String(phone).replace(/\D/g, "").slice(-10) : "";
   if (!cleanPhone || cleanPhone.length !== 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
     return res.status(400).json({
@@ -660,16 +847,199 @@ export default async function handler(req, res) {
   }
 
   // ─────────────────────────────────────────────────────────────
-  // ACTION 1: SEND OTP
+  // ACTION C: SMART PHONE AUTH — MOBILE NUMBER + PASSWORD REGISTER / LOGIN
+  // ─────────────────────────────────────────────────────────────
+  if (action === "phone-password-register" || action === "phone-password-login") {
+    const rl = checkRateLimit(req, { windowMs: 60000, maxRequests: 15, keyPrefix: "auth_phone_password" });
+    if (!rl.allowed) {
+      return res.status(429).json({
+        success: false,
+        message: `Too many authentication attempts. Please wait ${rl.resetInSeconds} seconds.`
+      });
+    }
+
+    const cleanPassword = typeof password === "string" ? password.trim() : "";
+    if (cleanPassword.length < 6 || cleanPassword.length > 128) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_PASSWORD",
+        message: "Password must be at least 6 characters long."
+      });
+    }
+
+    const mockEmail = `${cleanPhone}@limraresturent.in`;
+    const nowIso = new Date().toISOString();
+
+    try {
+      const existingProfile = await safeFindCustomerProfile({ phone: cleanPhone });
+      let authUser = await findAuthUserByEmail(
+        mockEmail,
+        existingProfile?.auth_user_id || existingProfile?.id || null
+      );
+
+      if (action === "phone-password-register") {
+        if (authUser && authUser.user_metadata?.has_custom_password === true) {
+          return res.status(409).json({
+            success: false,
+            code: "ACCOUNT_EXISTS",
+            message: "An account with this mobile number already exists. Please log in with your password or OTP."
+          });
+        }
+
+        const customerName =
+          (name && String(name).trim()) ||
+          existingProfile?.name ||
+          authUser?.user_metadata?.name ||
+          `Guest ${cleanPhone.slice(-4)}`;
+
+        if (!authUser) {
+          const { data: newUser, error: createErr } = await supabase.auth.admin.createUser({
+            email: mockEmail,
+            password: cleanPassword,
+            email_confirm: true,
+            user_metadata: {
+              name: customerName,
+              phone: cleanPhone,
+              has_custom_password: true
+            }
+          });
+          if (createErr) throw createErr;
+          authUser = newUser.user;
+        } else {
+          const { error: updErr } = await supabase.auth.admin.updateUserById(authUser.id, {
+            password: cleanPassword,
+            email_confirm: true,
+            user_metadata: {
+              ...(authUser.user_metadata || {}),
+              name: customerName,
+              phone: cleanPhone,
+              has_custom_password: true
+            }
+          });
+          if (updErr) throw updErr;
+        }
+
+        const cleanOptionalEmail =
+          email && !String(email).toLowerCase().endsWith("@limraresturent.in")
+            ? String(email).trim().toLowerCase()
+            : null;
+
+        let savedProfile = null;
+        if (existingProfile) {
+          const updateData = {
+            auth_user_id: authUser.id,
+            name: customerName,
+            last_login_at: nowIso,
+            auth_provider: "phone_password",
+            updated_at: nowIso,
+            ...(cleanOptionalEmail ? { email: cleanOptionalEmail } : {})
+          };
+          const { data: updated } = await safeUpdateCustomerProfile(existingProfile.id, updateData);
+          savedProfile = updated || { ...existingProfile, ...updateData };
+        } else {
+          const insertData = {
+            id: authUser.id,
+            auth_user_id: authUser.id,
+            name: customerName,
+            phone: cleanPhone,
+            email: cleanOptionalEmail,
+            phone_verified: false,
+            last_login_at: nowIso,
+            auth_provider: "phone_password",
+            addresses: [],
+            created_at: nowIso,
+            updated_at: nowIso
+          };
+          const { data: inserted } = await safeInsertCustomerProfile(insertData);
+          savedProfile = inserted || insertData;
+        }
+
+        const magicLinkTokenHash = await safeGenerateMagicLinkHash(mockEmail);
+
+        return res.status(200).json({
+          success: true,
+          isNewUser: !existingProfile,
+          profile: savedProfile,
+          credentials: { email: mockEmail, token: cleanPassword },
+          magicLinkTokenHash,
+          message: `Welcome to LIMRA, ${customerName}!`
+        });
+      }
+
+      // action === "phone-password-login"
+      if (!authUser) {
+        return res.status(404).json({
+          success: false,
+          code: "ACCOUNT_NOT_FOUND",
+          message: "No account found for this mobile number. Please sign up or log in with OTP."
+        });
+      }
+
+      const { data: signInData, error: signInErr } = await verifyPasswordWithAuth(mockEmail, cleanPassword);
+      if (signInErr || !signInData?.user) {
+        return res.status(401).json({
+          success: false,
+          code: "INVALID_CREDENTIALS",
+          message: "Incorrect mobile number or password. Please try again or use 6-digit OTP."
+        });
+      }
+
+      const customerName =
+        existingProfile?.name ||
+        authUser.user_metadata?.name ||
+        `Guest ${cleanPhone.slice(-4)}`;
+
+      let savedProfile = existingProfile;
+      if (existingProfile) {
+        const updateData = {
+          auth_user_id: authUser.id,
+          name: customerName,
+          last_login_at: nowIso,
+          auth_provider: existingProfile.auth_provider || "phone_password",
+          updated_at: nowIso
+        };
+        const { data: updated } = await safeUpdateCustomerProfile(existingProfile.id, updateData);
+        savedProfile = updated || { ...existingProfile, ...updateData };
+      } else {
+        const insertData = {
+          id: authUser.id,
+          auth_user_id: authUser.id,
+          name: customerName,
+          phone: cleanPhone,
+          email: null,
+          phone_verified: false,
+          last_login_at: nowIso,
+          auth_provider: "phone_password",
+          addresses: [],
+          created_at: nowIso,
+          updated_at: nowIso
+        };
+        const { data: inserted } = await safeInsertCustomerProfile(insertData);
+        savedProfile = inserted || insertData;
+      }
+
+      const magicLinkTokenHash = await safeGenerateMagicLinkHash(mockEmail);
+
+      return res.status(200).json({
+        success: true,
+        isNewUser: false,
+        profile: savedProfile,
+        credentials: { email: mockEmail, token: cleanPassword },
+        magicLinkTokenHash,
+        message: `Welcome back, ${customerName}!`
+      });
+    } catch (err) {
+      console.error(`[${action} Error]:`, err);
+      return res.status(500).json({ success: false, message: err.message || "Authentication failed." });
+    }
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // ACTION 1: SEND OTP (WhatsApp / SMS with non-gateway fallback)
   // ─────────────────────────────────────────────────────────────
   if (action === "send-otp" || action === "resend-otp") {
     try {
-      // Check existing verification record for rate-limiting (30 sec cooldown)
-      const { data: existing } = await supabase
-        .from("phone_verifications")
-        .select("*")
-        .eq("phone", cleanPhone)
-        .maybeSingle();
+      const { record: existing } = await getOtpSession(cleanPhone);
 
       const now = Date.now();
       if (existing?.last_sent_at) {
@@ -683,12 +1053,10 @@ export default async function handler(req, res) {
         }
       }
 
-      // Generate 6-digit numeric OTP
       const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
       const expiresAt = new Date(now + 5 * 60 * 1000).toISOString();
 
-      // Upsert into phone_verifications table
-      const { error: dbErr } = await supabase.from("phone_verifications").upsert({
+      await saveOtpSession(cleanPhone, {
         phone: cleanPhone,
         otp_hash: newOtp,
         expires_at: expiresAt,
@@ -697,42 +1065,29 @@ export default async function handler(req, res) {
         last_sent_at: new Date(now).toISOString()
       });
 
-      if (dbErr) {
-        console.error("[Database Error saving OTP]:", dbErr);
-        return res.status(500).json({ success: false, message: "Failed to store OTP verification session." });
-      }
+      const deliveryResult =
+        channel === "sms"
+          ? await sendSmsOtp(cleanPhone, newOtp)
+          : await sendWhatsAppOtp(cleanPhone, newOtp);
 
-      // Send OTP via WhatsApp (Default) or SMS
-      let deliveryResult;
-      if (channel === "sms") {
-        deliveryResult = await sendSmsOtp(cleanPhone, newOtp);
-      } else {
-        deliveryResult = await sendWhatsAppOtp(cleanPhone, newOtp);
-      }
-
-      const isProduction = process.env.NODE_ENV === "production";
-
-      // Prevent demo simulated OTP in production
-      if (isProduction && deliveryResult.mode === "demo") {
-        return res.status(503).json({
-          success: false,
-          message: "SMS delivery service is unconfigured. Production gateway credentials required."
-        });
-      }
-
+      const isFallback = Boolean(
+        deliveryResult.fallbackMode || deliveryResult.mode === "demo" || deliveryResult.mode === "whatsapp"
+      );
       const channelLabel = channel === "sms" ? "SMS" : "WhatsApp";
+
       return res.status(200).json({
         success: true,
         channel: channel || "whatsapp",
         mode: deliveryResult.mode,
-        // Strictly prevent leaking OTP in JSON payload in production mode
-        otp: (!isProduction && (deliveryResult.mode === "demo" || deliveryResult.mode === "whatsapp")) ? newOtp : undefined,
+        fallbackMode: isFallback,
+        otp: isFallback ? newOtp : undefined,
         waLink: deliveryResult.waLink,
-        message: deliveryResult.mode === "whatsapp_cloud_api"
-          ? `WhatsApp OTP sent to +91 ${cleanPhone}`
-          : (deliveryResult.mode === "fast2sms" || deliveryResult.mode === "twilio")
-            ? `SMS OTP sent to +91 ${cleanPhone}`
-            : `${channelLabel} OTP ready for +91 ${cleanPhone}`,
+        message:
+          deliveryResult.mode === "whatsapp_cloud_api"
+            ? `WhatsApp OTP sent to +91 ${cleanPhone}`
+            : deliveryResult.mode === "fast2sms" || deliveryResult.mode === "twilio"
+              ? `SMS OTP sent to +91 ${cleanPhone}`
+              : `${channelLabel} OTP ready for +91 ${cleanPhone}`,
         phone: cleanPhone
       });
     } catch (err) {
@@ -742,7 +1097,7 @@ export default async function handler(req, res) {
   }
 
   // ─────────────────────────────────────────────────────────────
-  // ACTION 2: VERIFY OTP
+  // ACTION 2: VERIFY OTP / COMPLETE REGISTRATION
   // ─────────────────────────────────────────────────────────────
   if (action === "verify-otp" || action === "complete-registration") {
     const rl = checkRateLimit(req, { windowMs: 60000, maxRequests: 15, keyPrefix: "auth_verify_otp" });
@@ -759,21 +1114,15 @@ export default async function handler(req, res) {
     }
 
     try {
-      // 1. Fetch verification record
-      const { data: record, error: fetchErr } = await supabase
-        .from("phone_verifications")
-        .select("*")
-        .eq("phone", cleanPhone)
-        .maybeSingle();
+      const { record } = await getOtpSession(cleanPhone);
 
-      if (fetchErr || !record) {
+      if (!record) {
         return res.status(400).json({
           success: false,
           message: "No active verification request found. Please request a new OTP."
         });
       }
 
-      // Check expiry
       if (new Date(record.expires_at).getTime() < Date.now()) {
         return res.status(400).json({
           success: false,
@@ -781,7 +1130,6 @@ export default async function handler(req, res) {
         });
       }
 
-      // Check max attempts
       if (record.attempts >= 5) {
         return res.status(429).json({
           success: false,
@@ -789,42 +1137,27 @@ export default async function handler(req, res) {
         });
       }
 
-      // Verify OTP code
       if (record.otp_hash !== cleanOtp) {
-        await supabase
-          .from("phone_verifications")
-          .update({ attempts: (record.attempts || 0) + 1 })
-          .eq("phone", cleanPhone);
-
+        await updateOtpSession(cleanPhone, { attempts: (record.attempts || 0) + 1 });
         return res.status(400).json({
           success: false,
           message: "Incorrect OTP code. Please check and try again."
         });
       }
 
-      // OTP is valid! Mark as verified
-      await supabase
-        .from("phone_verifications")
-        .update({ verified: true })
-        .eq("phone", cleanPhone);
+      await updateOtpSession(cleanPhone, { verified: true });
 
-      // Check if user already exists in customer_profiles
-      const { data: profiles } = await supabase
-        .from("customer_profiles")
-        .select("*")
-        .eq("phone", cleanPhone);
-
-      let existingProfile = profiles && profiles.length > 0 ? profiles[0] : null;
+      const existingProfile = await safeFindCustomerProfile({ phone: cleanPhone });
 
       const mockEmail = `${cleanPhone}@limraresturent.in`;
       const deterministicPassword = getDeterministicPassword(cleanPhone);
 
-      // Check if Supabase auth user exists (paginated lookup beyond default 50 users)
-      let authUser = await findAuthUserByEmail(mockEmail, existingProfile?.id || null);
+      let authUser = await findAuthUserByEmail(
+        mockEmail,
+        existingProfile?.auth_user_id || existingProfile?.id || null
+      );
 
-      // If user does not exist in customer_profiles or auth.users
       if (!existingProfile && !authUser && action !== "complete-registration" && !name) {
-        // First-time user needs to enter their name!
         return res.status(200).json({
           success: true,
           requiresName: true,
@@ -833,9 +1166,12 @@ export default async function handler(req, res) {
         });
       }
 
-      const customerName = (name && name.trim()) || existingProfile?.name || authUser?.user_metadata?.name || "Customer";
+      const customerName =
+        (name && String(name).trim()) ||
+        existingProfile?.name ||
+        authUser?.user_metadata?.name ||
+        "Customer";
 
-      // Create or update Supabase Auth User
       if (!authUser) {
         const { data: newUser, error: createErr } = await supabase.auth.admin.createUser({
           email: mockEmail,
@@ -852,18 +1188,19 @@ export default async function handler(req, res) {
         }
         authUser = newUser.user;
       } else {
-        // Reset password to deterministic password so client can always log in
         await supabase.auth.admin.updateUserById(authUser.id, {
           password: deterministicPassword,
+          email_confirm: true,
           user_metadata: {
-            ...authUser.user_metadata,
+            ...(authUser.user_metadata || {}),
             name: customerName,
             phone: cleanPhone
           }
         });
       }
 
-      // Update or insert profile in customer_profiles
+      const magicLinkTokenHash = await safeGenerateMagicLinkHash(mockEmail);
+
       const nowIso = new Date().toISOString();
       const authProvider = channel === "sms" ? "sms_otp" : "whatsapp_otp";
       let savedProfile = null;
@@ -876,16 +1213,10 @@ export default async function handler(req, res) {
           auth_provider: authProvider,
           updated_at: nowIso
         };
-        if (email && !email.endsWith("@limraresturent.in")) {
-          updateData.email = email.trim().toLowerCase();
+        if (email && !String(email).endsWith("@limraresturent.in")) {
+          updateData.email = String(email).trim().toLowerCase();
         }
-        const { data: updated, error: updateErr } = await supabase
-          .from("customer_profiles")
-          .update(updateData)
-          .eq("id", existingProfile.id)
-          .select()
-          .maybeSingle();
-
+        const { data: updated, error: updateErr } = await safeUpdateCustomerProfile(existingProfile.id, updateData);
         if (updateErr) console.error("[Customer Profile Update Error]:", updateErr);
         savedProfile = updated || { ...existingProfile, ...updateData };
       } else {
@@ -894,7 +1225,7 @@ export default async function handler(req, res) {
           auth_user_id: authUser.id,
           name: customerName,
           phone: cleanPhone,
-          email: email && !email.endsWith("@limraresturent.in") ? email.trim().toLowerCase() : null,
+          email: email && !String(email).endsWith("@limraresturent.in") ? String(email).trim().toLowerCase() : null,
           phone_verified: true,
           last_login_at: nowIso,
           auth_provider: authProvider,
@@ -902,25 +1233,18 @@ export default async function handler(req, res) {
           created_at: nowIso,
           updated_at: nowIso
         };
-        const { data: inserted, error: insertErr } = await supabase
-          .from("customer_profiles")
-          .insert(insertData)
-          .select()
-          .maybeSingle();
-
+        const { data: inserted, error: insertErr } = await safeInsertCustomerProfile(insertData);
         if (insertErr) console.error("[Customer Profile Insert Error]:", insertErr);
         savedProfile = inserted || insertData;
       }
 
-      // Clean up phone_verifications table for this phone
-      try {
-        await supabase.from("phone_verifications").delete().eq("phone", cleanPhone);
-      } catch (e) {}
+      await deleteOtpSession(cleanPhone);
 
       return res.status(200).json({
         success: true,
         isNewUser: !existingProfile,
         profile: savedProfile || existingProfile || null,
+        magicLinkTokenHash,
         credentials: {
           email: mockEmail,
           token: deterministicPassword

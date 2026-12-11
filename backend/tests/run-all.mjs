@@ -97,7 +97,13 @@ const TEST_STEPS = [
   { name: "53. Phase 4 Master Admin Controls & Dedicated Role Portals (Cashier/Waiter/Delivery/Kitchen/Stock)", cmd: "node --test backend/tests/phase4-master-access-role-portals.test.mjs" },
   { name: "54. Phase 5 Multi-Platform Packaging (PWA / Electron / Android) & Printer Sync", cmd: "node --test backend/tests/phase5-multiplatform-packaging.test.mjs" },
   { name: "55. Phase 6 Full E2E QA, Waiter/Kitchen Actions, Packaged API Base & Regression Suite", cmd: "node --test backend/tests/phase6-e2e-qa-regression.test.mjs" },
-  { name: "56. PGRST204 Fallback, Sync-Before-Settle & Offline Queue Recovery", cmd: "node --test backend/tests/pgrst204-sync-settle.test.mjs" }
+  { name: "56. PGRST204 Fallback, Sync-Before-Settle & Offline Queue Recovery", cmd: "node --test backend/tests/pgrst204-sync-settle.test.mjs" },
+  { name: "57. QA Architecture Verification — 5 Portals & Customer Website", cmd: "node --test backend/tests/architecture-5-portals-verification.test.mjs" },
+  { name: "58. Alerts Email Engine, POS Heartbeat & Unaccepted Order Watchdog", cmd: "node --test backend/tests/alerts-email-and-watchdog.test.mjs" },
+  { name: "59. Automated Low-Stock Email Trigger, Cooldown & Daily Digest", cmd: "node --test backend/tests/low-stock-email-trigger.test.mjs" },
+  { name: "60. 16 Granular Cashier RBAC Toggles, Guardrails & Live Realtime Sync", cmd: "node --test backend/tests/cashier-granular-rbac-live.test.mjs" },
+  { name: "61. Smart Phone Auth (OTP + Password) & Delivery Accept + Live Rider GPS", cmd: "node --test backend/tests/smart-phone-auth-and-delivery-gps.test.mjs" },
+  { name: "62. Distance Delivery Pricing (₹10/km + Late-Night IST) & Admin Website Media", cmd: "node --test backend/tests/delivery-pricing-and-website-media.test.mjs" }
 ];
 
 let allPassed = true;

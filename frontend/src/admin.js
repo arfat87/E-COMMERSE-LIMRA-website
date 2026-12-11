@@ -51,6 +51,13 @@ import * as enterpriseRbac from './pos/rbac-pin-timecards.js';
 import * as enterpriseSettings from './pos/enterprise-settings.js';
 import * as enterpriseShiftsReports from './pos/shifts-reports.js';
 import * as enterpriseStock from './stock/stock-enterprise.js';
+import { renderRegisteredCustomersPortal } from './pos/customer-data-portal.js';
+import {
+  renderAlertsCenterPanel,
+  initHeaderStoreOnlineToggle,
+  startAdminPosHeartbeat
+} from './pos/alerts-center.js';
+import { renderWebsiteDeliverySettingsPanel } from './pos/website-delivery-settings.js';
 import {
   getOrderSource,
   isExternalOrder,
@@ -1180,9 +1187,9 @@ function redirectToLogin() {
 let currentAdminUser = null;
 
 const ROLE_WORKSPACE_PERMISSIONS = {
-  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'settings'],
-  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'settings'],
-  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'settings'],
+  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'settings'],
+  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'settings'],
+  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'settings'],
   cashier: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'customers'],
   kitchen: ['kitchen'],
   waiter: ['tables', 'kitchen'],
@@ -1246,8 +1253,8 @@ function applyStaffRoleUIRestrictions() {
   const allowedWorkspaces = ROLE_WORKSPACE_PERMISSIONS[role] || ROLE_WORKSPACE_PERMISSIONS.cashier;
 
   // 1. Hide/show workspace buttons in sidebar
-  document.querySelectorAll('#sidebar .adm-nav .adm-nav-item[data-panel]').forEach(btn => {
-    const panel = btn.dataset.panel;
+  document.querySelectorAll('#sidebar .adm-nav .adm-nav-item[data-panel], #nav-alerts-center-btn, #nav-website-delivery-btn').forEach(btn => {
+    const panel = btn.dataset.panel || btn.dataset.targetPanel;
     const isAllowed = hasStaffPermission(panel);
     btn.classList.toggle('adm-role-restricted', !isAllowed);
     btn.style.display = isAllowed ? '' : 'none';
@@ -1268,7 +1275,15 @@ function applyStaffRoleUIRestrictions() {
 }
 
 async function checkAdminAccess() {
-  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
+  const isLocalHost = typeof window !== 'undefined' && (
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === '0.0.0.0'
+  );
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && (
+    import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true' ||
+    (import.meta.env?.DEV === true && isLocalHost && import.meta.env?.VITE_DEV_AUTO_LOGIN !== 'false')
+  );
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
 
@@ -1276,12 +1291,13 @@ async function checkAdminAccess() {
 
   if (currentUser) {
     const cleanEmail = (currentUser.email || '').toLowerCase().trim();
-    if (currentUser.id) {
+    const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(currentUser.id || '').trim());
+    if (isUuid) {
       try {
         const { data: byId } = await insforge.database
           .from('admin_users')
           .select('*')
-          .eq('user_id', currentUser.id)
+          .eq('user_id', String(currentUser.id).trim())
           .maybeSingle();
         if (byId) foundAdminRow = byId;
       } catch (e) {}
@@ -1292,7 +1308,7 @@ async function checkAdminAccess() {
         const { data: byEmail } = await insforge.database
           .from('admin_users')
           .select('*')
-          .eq('email', cleanEmail)
+          .ilike('email', cleanEmail)
           .maybeSingle();
         if (byEmail) foundAdminRow = byEmail;
       } catch (e) {}
@@ -1335,10 +1351,31 @@ async function checkAdminAccess() {
       email: currentUser?.email || 'salim@limra.com',
       phone: '+91 99887 76655',
       shift: '10:00 AM - 08:00 PM',
-      status: 'on_duty'
+      status: 'on_duty',
+      isDevBypassSession: true
     };
     window.currentAdminUser = currentAdminUser;
     applyStaffRoleUIRestrictions();
+    if (typeof document !== 'undefined') {
+      const existingBanner = document.getElementById('adm-dev-auth-notice');
+      if (!existingBanner) {
+        const banner = document.createElement('div');
+        banner.id = 'adm-dev-auth-notice';
+        banner.style.cssText = 'position:sticky;top:0;z-index:900;display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:10px 16px;background:#fef3c7;color:#92400e;border-bottom:1px solid #f59e0b;font-size:0.82rem;font-weight:600;';
+        const who = currentUser?.email
+          ? `Signed in browser session (${escapeHtml(currentUser.email)}) is a customer/non-staff account — protected Admin APIs will return 403 until you sign in with an Admin account.`
+          : 'Local Dev Auto-Login preview is active without a staff Supabase session — sign in with an Admin account to use live API endpoints.';
+        banner.innerHTML = `
+          <span>⚠️ ${who}</span>
+          <a href="/admin-login.html" class="adm-btn adm-btn-primary adm-btn-sm" style="font-size:0.78rem;text-decoration:none;white-space:nowrap;">Sign in at /admin-login.html</a>
+        `;
+        const mainWrap = document.querySelector('.adm-main') || document.body;
+        mainWrap.insertBefore(banner, mainWrap.firstChild);
+      }
+      if (currentUser?.email) {
+        showAdminToast(`Signed in as non-admin (${currentUser.email}). Please sign in at /admin-login.html with an Admin account.`, 'warning');
+      }
+    }
     return true;
   }
 
@@ -2315,6 +2352,153 @@ function getBookingsByDayOfWeek() {
 
 // ── Dashboard ───────────────────────────────────────────
 
+const ADMIN_SALES_VIS_KEY = 'limra_admin_sales_visibility';
+
+function getAdminSalesVisibility() {
+  const fallback = { showTotalSale: true, daysLimit: 0 };
+  if (typeof localStorage === 'undefined') return fallback;
+  try {
+    const raw = localStorage.getItem(ADMIN_SALES_VIS_KEY);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    const daysRaw = Math.floor(Number(parsed?.daysLimit ?? 0));
+    const daysLimit = Number.isFinite(daysRaw) ? (daysRaw <= 0 ? 0 : Math.min(365, daysRaw)) : 0;
+    return {
+      showTotalSale: parsed?.showTotalSale !== false,
+      daysLimit
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+function saveAdminSalesVisibility(patch = {}) {
+  const next = { ...getAdminSalesVisibility(), ...patch };
+  const daysRaw = Math.floor(Number(next.daysLimit ?? 0));
+  next.daysLimit = Number.isFinite(daysRaw) ? (daysRaw <= 0 ? 0 : Math.min(365, daysRaw)) : 0;
+  next.showTotalSale = next.showTotalSale !== false;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(ADMIN_SALES_VIS_KEY, JSON.stringify(next));
+    }
+  } catch {}
+  syncAdminSalesVisibilityUI(next);
+  renderStats?.();
+  applySalesReportVisibilityMask(next);
+  return next;
+}
+
+function getSalesWindowStartDateStr(daysLimit, now = new Date()) {
+  if (!daysLimit || daysLimit <= 0) return null;
+  const d = new Date(now);
+  d.setDate(d.getDate() - (daysLimit - 1));
+  return getLocalDateString(d);
+}
+
+function syncAdminSalesVisibilityUI(vis = getAdminSalesVisibility()) {
+  if (typeof document === 'undefined') return;
+  const toggleBtn = $('adm-toggle-show-total-sale');
+  const toggleLbl = $('adm-toggle-show-total-sale-label');
+  const limitSel = $('adm-sales-days-limit');
+  const customInp = $('adm-sales-days-custom');
+  const badge = $('adm-sales-limit-badge');
+
+  if (toggleBtn) {
+    toggleBtn.dataset.visible = vis.showTotalSale ? 'true' : 'false';
+    toggleBtn.setAttribute('aria-pressed', vis.showTotalSale ? 'true' : 'false');
+    toggleBtn.classList.toggle('is-hidden-mode', !vis.showTotalSale);
+  }
+  if (toggleLbl) {
+    toggleLbl.textContent = vis.showTotalSale ? 'Total Sale: ON' : 'Total Sale: OFF';
+  }
+  if (limitSel) {
+    const presets = new Set([0, 1, 3, 7, 15, 30]);
+    if (presets.has(vis.daysLimit)) {
+      limitSel.value = String(vis.daysLimit);
+      if (customInp) customInp.classList.add('adm-hidden');
+    } else {
+      limitSel.value = 'custom';
+      if (customInp) {
+        customInp.value = String(vis.daysLimit);
+        customInp.classList.remove('adm-hidden');
+      }
+    }
+  }
+  if (badge) {
+    if (vis.daysLimit === 0) badge.textContent = 'All Days';
+    else if (vis.daysLimit === 1) badge.textContent = 'Today (1 Day)';
+    else badge.textContent = `Showing last ${vis.daysLimit} days`;
+  }
+}
+
+function applySalesReportVisibilityMask(vis = getAdminSalesVisibility()) {
+  if (typeof document === 'undefined') return;
+  const panel = $('panel-daily-sales-report');
+  if (!panel) return;
+  const hide = !vis.showTotalSale;
+  panel.querySelectorAll('.sr-kpi-val, [data-sale-amount], #sr-kpi-revenue, #sr-kpi-net-sales, #sr-kpi-cash, #sr-kpi-upi, #sr-kpi-card, #sr-kpi-aov').forEach((el) => {
+    const text = String(el.textContent || '');
+    if (hide) {
+      if (!el.dataset.origVal && (text.includes('₹') || el.hasAttribute('data-sale-amount'))) {
+        el.dataset.origVal = text;
+      }
+      if (el.dataset.origVal) {
+        el.textContent = '••••';
+        el.classList.add('adm-sale-masked');
+      }
+    } else if (el.dataset.origVal) {
+      el.textContent = el.dataset.origVal;
+      delete el.dataset.origVal;
+      el.classList.remove('adm-sale-masked');
+    }
+  });
+}
+
+function initAdminSalesVisibilityControls() {
+  const vis = getAdminSalesVisibility();
+  syncAdminSalesVisibilityUI(vis);
+
+  const toggleBtn = $('adm-toggle-show-total-sale');
+  if (toggleBtn && !toggleBtn.dataset.bound) {
+    toggleBtn.dataset.bound = 'true';
+    toggleBtn.addEventListener('click', () => {
+      const cur = getAdminSalesVisibility();
+      saveAdminSalesVisibility({ showTotalSale: !cur.showTotalSale });
+    });
+  }
+
+  const limitSel = $('adm-sales-days-limit');
+  const customInp = $('adm-sales-days-custom');
+  if (limitSel && !limitSel.dataset.bound) {
+    limitSel.dataset.bound = 'true';
+    limitSel.addEventListener('change', () => {
+      if (limitSel.value === 'custom') {
+        if (customInp) {
+          customInp.classList.remove('adm-hidden');
+          const n = Math.max(1, Math.min(365, Math.floor(Number(customInp.value || 10) || 10)));
+          customInp.value = String(n);
+          saveAdminSalesVisibility({ daysLimit: n });
+        }
+      } else {
+        if (customInp) customInp.classList.add('adm-hidden');
+        saveAdminSalesVisibility({ daysLimit: Math.max(0, Math.floor(Number(limitSel.value) || 0)) });
+      }
+    });
+  }
+
+  if (customInp && !customInp.dataset.bound) {
+    customInp.dataset.bound = 'true';
+    customInp.addEventListener('change', () => {
+      const n = Math.max(1, Math.min(365, Math.floor(Number(customInp.value || 1) || 1)));
+      customInp.value = String(n);
+      saveAdminSalesVisibility({ daysLimit: n });
+    });
+  }
+}
+
+window.getAdminSalesVisibility = getAdminSalesVisibility;
+window.saveAdminSalesVisibility = saveAdminSalesVisibility;
+
 function renderStats() {
   const now = new Date();
   const todayStr = getLocalDateString(now);
@@ -2361,6 +2545,9 @@ function renderStats() {
   let heldOrdersCount = 0;
   let heldTotalAmount = 0;
 
+  const salesVis = getAdminSalesVisibility();
+  const salesCutoffStr = getSalesWindowStartDateStr(salesVis.daysLimit);
+
   // Single-pass O(N) aggregation across orders
   for (let i = 0; i < orders.length; i++) {
     const o = orders[i];
@@ -2371,6 +2558,12 @@ function renderStats() {
     const orderDateStr = getLocalDateString(o.created_at);
     const isToday = (orderDateStr === todayStr);
     const isYesterday = (orderDateStr === yesterdayStr);
+    const inSalesWindow =
+      salesVis.daysLimit === 0
+        ? true
+        : salesVis.daysLimit === 1
+        ? isToday
+        : Boolean(salesCutoffStr && orderDateStr >= salesCutoffStr && orderDateStr <= todayStr);
 
     // All-time stats
     if (o.status === 'pending') allPending++;
@@ -2389,8 +2582,8 @@ function renderStats() {
     }
     if (!isCancelled) allRevenue += orderTotal;
 
-    // Today's stats
-    if (isToday) {
+    // Windowed Sales KPI stats (Today / Last N Days / All Days)
+    if (inSalesWindow) {
       todayTotalOrders++;
       const meta = parseNotesMetadata(o.notes, o);
       const isTableOrder = (meta.type === 'table' || o.order_type === 'table');
@@ -2469,27 +2662,45 @@ function renderStats() {
     }
   }
 
-  // --- RENDER CARD 1: Today's Net Sales ---
-  if ($('kpi-today-net-sales')) $('kpi-today-net-sales').textContent = fmtMoney(todayPaidRev);
-  if ($('kpi-today-sales-sub')) $('kpi-today-sales-sub').textContent = `₹${todayPaidRev.toFixed(2)} Paid · ₹${todayPendingRev.toFixed(2)} Unpaid`;
+  // --- RENDER CARD 1: Net Sales (Respects Show/Hide Total Sale & Day-Limit) ---
+  const showTotalSale = salesVis.showTotalSale;
+  const setMoneyKpi = (id, text) => {
+    const el = $(id);
+    if (!el) return;
+    el.textContent = showTotalSale ? text : '••••';
+    el.classList.toggle('adm-sale-masked', !showTotalSale);
+  };
+  setMoneyKpi('kpi-today-net-sales', fmtMoney(todayPaidRev));
+  setMoneyKpi('kpi-today-sales-sub', `₹${todayPaidRev.toFixed(2)} Paid · ₹${todayPendingRev.toFixed(2)} Unpaid`);
   if ($('kpi-today-orders-count')) $('kpi-today-orders-count').textContent = `${todayPaidCount} Orders completed`;
   if ($('kpi-today-benchmark')) {
-    if (yesterdayPaidRev > 0) {
-      $('kpi-today-benchmark').textContent = `vs Yesterday: ${fmtMoney(yesterdayPaidRev)}`;
-    } else if (todayPaidCount > 0) {
-      $('kpi-today-benchmark').textContent = `Avg: ${fmtMoney(todayPaidRev / todayPaidCount)}`;
+    if (!showTotalSale) {
+      $('kpi-today-benchmark').textContent = 'Revenue hidden';
+      $('kpi-today-benchmark').classList.add('adm-sale-masked');
     } else {
-      $('kpi-today-benchmark').textContent = 'Shift started';
+      $('kpi-today-benchmark').classList.remove('adm-sale-masked');
+      if (salesVis.daysLimit === 0) {
+        $('kpi-today-benchmark').textContent = todayPaidCount > 0 ? `All Days · Avg ${fmtMoney(todayPaidRev / todayPaidCount)}` : 'All Days';
+      } else if (salesVis.daysLimit > 1) {
+        $('kpi-today-benchmark').textContent = `Last ${salesVis.daysLimit} Days`;
+      } else if (yesterdayPaidRev > 0) {
+        $('kpi-today-benchmark').textContent = `vs Yesterday: ${fmtMoney(yesterdayPaidRev)}`;
+      } else if (todayPaidCount > 0) {
+        $('kpi-today-benchmark').textContent = `Avg: ${fmtMoney(todayPaidRev / todayPaidCount)}`;
+      } else {
+        $('kpi-today-benchmark').textContent = 'Shift started';
+      }
     }
   }
 
   // --- RENDER CARD 2: Payment Collections ---
-  if ($('kpi-total-collected')) $('kpi-total-collected').textContent = fmtMoney(todayPaidRev);
-  if ($('kpi-cash-collected')) $('kpi-cash-collected').textContent = fmtMoney(cashCollected);
-  if ($('kpi-upi-collected')) $('kpi-upi-collected').textContent = fmtMoney(upiCollected);
-  if ($('kpi-card-collected')) $('kpi-card-collected').textContent = fmtMoney(cardCollected);
+  setMoneyKpi('kpi-total-collected', fmtMoney(todayPaidRev));
+  setMoneyKpi('kpi-cash-collected', fmtMoney(cashCollected));
+  setMoneyKpi('kpi-upi-collected', fmtMoney(upiCollected));
+  setMoneyKpi('kpi-card-collected', fmtMoney(cardCollected));
   if ($('kpi-collected-txns')) $('kpi-collected-txns').textContent = `${settledTxnCount} Settlements`;
-  if ($('kpi-payments-unpaid')) $('kpi-payments-unpaid').textContent = `₹${todayPendingRev.toFixed(2)} Unpaid`;
+  setMoneyKpi('kpi-payments-unpaid', `₹${todayPendingRev.toFixed(2)} Unpaid`);
+  syncAdminSalesVisibilityUI(salesVis);
 
   // --- RENDER CARD 3: Dining Table Status ---
   const activeTablesCount = occupiedTables + billedTables;
@@ -4205,12 +4416,12 @@ function renderDashboardDateFilter() {
         return `
           <tr class="dash-date-order-row" data-order-id="${order.id}" style="cursor: pointer;">
             <td><strong>#${order.order_number}</strong></td>
-            <td><strong>${escapeHtml(order.customer_name)}</strong> <br/><span class="adm-info-muted" style="font-size: 11px;">${order.customer_phone}</span></td>
-            <td><span class="adm-badge" style="font-size: 11px;">${typeText}</span></td>
+            <td><strong>${escapeHtml(order.customer_name)}</strong> <br/><span class="adm-info-muted" style="font-size: 0.75rem;">${order.customer_phone}</span></td>
+            <td><span class="adm-badge" style="font-size: 0.75rem;">${typeText}</span></td>
             <td><strong style="color: var(--adm-green);">${fmtMoney(getEffectiveOrderTotal(order))}</strong></td>
             <td>${statusPill(order.status, parsedMeta.type === 'table')}</td>
             <td>${paymentStatusPill(order.payment_status || 'unpaid')}</td>
-            <td>${dateStr} <br/><span class="adm-info-muted" style="font-size: 11px;">${timeStr}</span></td>
+            <td>${dateStr} <br/><span class="adm-info-muted" style="font-size: 0.75rem;">${timeStr}</span></td>
           </tr>
         `;
       }).join('');
@@ -4635,7 +4846,7 @@ function renderDashboardMapMarkers() {
         <p style="margin: 0 0 3px 0;"><b>Status:</b> ${statusPill(order.status)}</p>
         <p style="margin: 0 0 3px 0;"><b>Amount:</b> ${fmtMoney(order.total_amount)}</p>
         <p style="margin: 0 0 8px 0;"><b>Phone:</b> <a href="tel:${order.customer_phone}">${order.customer_phone}</a></p>
-        <button class="adm-btn adm-btn-primary adm-btn-sm" style="width: 100%; font-size: 10px; padding: 4px 6px; border-radius: 6px; cursor: pointer; text-align: center; display: block;" onclick="window.adminOpenOrder('${order.id}')">View Details</button>
+        <button class="adm-btn adm-btn-primary adm-btn-sm" style="width: 100%; font-size: 0.75rem; padding: 4px 6px; border-radius: 6px; cursor: pointer; text-align: center; display: block;" onclick="window.adminOpenOrder('${order.id}')">View Details</button>
       </div>
     `;
 
@@ -7626,6 +7837,19 @@ function renderCustomers() {
     totalLTV,
     repeatRate
   } = computeCustomerHubData();
+
+  // 0. Hydrate In-Admin Registered Web & App Customers Portal
+  const customersListEl = $('customers-list');
+  let portalHost = $('adm-registered-customers-portal');
+  if (!portalHost && customersListEl && customersListEl.parentNode) {
+    portalHost = document.createElement('div');
+    portalHost.id = 'adm-registered-customers-portal';
+    portalHost.style.marginBottom = '20px';
+    customersListEl.parentNode.insertBefore(portalHost, customersListEl);
+  }
+  if (portalHost) {
+    renderRegisteredCustomersPortal(portalHost);
+  }
 
   // 1. Update KPI Cards
   if ($('cust-kpi-total-guests')) $('cust-kpi-total-guests').textContent = `${totalGuests}`;
@@ -14180,7 +14404,7 @@ function updateSidebarBadges() {
   updateKitchenBadges();
 }
 
-export function switchPanel(panelId, pushHistory = true) {
+export function switchPanel(panelId, pushHistory = true, skipEnterpriseAutoRender = false) {
   if (panelId === 'printer') {
     switchPanel('settings', pushHistory);
     switchSettingsSubtab('printer');
@@ -14211,6 +14435,8 @@ export function switchPanel(panelId, pushHistory = true) {
     'customer-analysis': 'daily-sales-report',
     'analytics': 'daily-sales-report',
     'settings': 'settings',
+    'alerts-center': 'settings',
+    'website-delivery': 'settings',
     'customers': 'customers',
     'staff-manager': 'staff-manager',
     'bookings': 'settings',
@@ -14247,6 +14473,8 @@ export function switchPanel(panelId, pushHistory = true) {
     'customer-analysis': 'Customer Analytics',
     'analytics': 'Analytics',
     'settings': 'Settings',
+    'alerts-center': 'Alerts & Notifications',
+    'website-delivery': 'Website Photos & Delivery',
     'bookings': 'Table Bookings',
     'printer': 'Printer Settings',
     'profile': 'Profile',
@@ -14281,6 +14509,9 @@ export function switchPanel(panelId, pushHistory = true) {
   document.querySelector(`#panel-${panelId}`)?.classList.add('active');
   document.querySelectorAll('.adm-nav-item').forEach(n => n.classList.remove('active'));
   document.querySelector(`.adm-nav-item[data-panel="${activeWorkspace}"]`)?.classList.add('active');
+  if (!skipEnterpriseAutoRender && !panelId.startsWith('enterprise-') && panelId !== 'alerts-center' && panelId !== 'website-delivery') {
+    document.querySelectorAll('.adm-accordion-subitem.active').forEach(b => b.classList.remove('active'));
+  }
 
   // Highlight active subnav tab across consolidated workspace bars
   document.querySelectorAll('.adm-workspace-subnav-btn').forEach(btn => {
@@ -14296,7 +14527,8 @@ export function switchPanel(panelId, pushHistory = true) {
   if (panelId === 'stock') initStockSummarySection();
   if (panelId === 'daily-sales-report') {
     initSalesReportHub();
-    loadSalesReportData();
+    const srRes = loadSalesReportData();
+    Promise.resolve(srRes).finally(() => applySalesReportVisibilityMask());
   }
 
   if (panelId === 'customers') renderCustomers();
@@ -14316,19 +14548,47 @@ export function switchPanel(panelId, pushHistory = true) {
   if (panelId === 'hold-orders') renderHoldOrdersPanel();
   if (panelId === 'closed-orders') renderClosedOrdersPanel();
   if (panelId === 'settings') initSettingsPanel();
+  if (panelId === 'alerts-center') {
+    const alertsSubBtn = $('nav-alerts-center-btn');
+    if (alertsSubBtn) {
+      document.querySelectorAll('.adm-accordion-subitem').forEach(b => b.classList.toggle('active', b === alertsSubBtn));
+      const grp = alertsSubBtn.closest('.adm-accordion-group');
+      const trig = grp?.querySelector('.adm-accordion-trigger');
+      const kids = grp?.querySelector('.adm-accordion-children');
+      if (trig) trig.setAttribute('aria-expanded', 'true');
+      grp?.classList.add('expanded');
+      if (kids) kids.style.display = 'flex';
+    }
+    renderAlertsCenterPanel();
+  }
+  if (panelId === 'website-delivery') {
+    const wdSubBtn = $('nav-website-delivery-btn');
+    if (wdSubBtn) {
+      document.querySelectorAll('.adm-accordion-subitem').forEach(b => b.classList.toggle('active', b === wdSubBtn));
+      const grp = wdSubBtn.closest('.adm-accordion-group');
+      const trig = grp?.querySelector('.adm-accordion-trigger');
+      const kids = grp?.querySelector('.adm-accordion-children');
+      if (trig) trig.setAttribute('aria-expanded', 'true');
+      grp?.classList.add('expanded');
+      if (kids) kids.style.display = 'flex';
+    }
+    renderWebsiteDeliverySettingsPanel();
+  }
   if (panelId === 'orders') {
     renderOrdersTable();
     renderBillingTotalBills();
   }
   if (panelId === 'online-orders') renderOnlineOrdersPanel();
-  if (panelId === 'enterprise-reports') enterpriseShiftsReports.renderEnterpriseReportsPanel?.('sales-summary');
-  if (panelId === 'enterprise-shifts') enterpriseShiftsReports.renderEnterpriseShiftsPanel?.();
-  if (panelId === 'enterprise-items') enterpriseCatalog.renderEnterpriseItemsPanel?.('list');
-  if (panelId === 'enterprise-employees') enterpriseRbac.renderEnterpriseEmployeesPanel?.('list');
-  if (panelId === 'enterprise-integrations') enterpriseSettings.renderEnterpriseIntegrationsPanel?.('apps');
-  if (panelId === 'enterprise-settings') enterpriseSettings.renderEnterpriseSettingsPanel?.('features');
-  if (panelId === 'enterprise-help') enterpriseSettings.renderEnterpriseHelpPanel?.('center');
-  if (panelId === 'customer-display') enterpriseSettings.renderCustomerDisplayPanel?.();
+  if (!skipEnterpriseAutoRender) {
+    if (panelId === 'enterprise-reports') enterpriseShiftsReports.renderEnterpriseReportsPanel?.('sales-summary');
+    if (panelId === 'enterprise-shifts') enterpriseShiftsReports.renderEnterpriseShiftsPanel?.();
+    if (panelId === 'enterprise-items') enterpriseCatalog.renderEnterpriseItemsPanel?.('list');
+    if (panelId === 'enterprise-employees') enterpriseRbac.renderEnterpriseEmployeesPanel?.('list');
+    if (panelId === 'enterprise-integrations') enterpriseSettings.renderEnterpriseIntegrationsPanel?.('apps');
+    if (panelId === 'enterprise-settings') enterpriseSettings.renderEnterpriseSettingsPanel?.('features');
+    if (panelId === 'enterprise-help') enterpriseSettings.renderEnterpriseHelpPanel?.('center');
+    if (panelId === 'customer-display') enterpriseSettings.renderCustomerDisplayPanel?.();
+  }
   if (panelId === 'order-detail') {
     const wasAlreadyMounted = posBillingMounted;
     renderOrderDetailPicker();
@@ -14352,7 +14612,7 @@ export function switchPanel(panelId, pushHistory = true) {
   }
 
   if (window.innerWidth < 1024) {
-    $('sidebar').classList.remove('open');
+    $('sidebar')?.classList.remove('open');
     hide($('sidebar-overlay'));
   }
 }
@@ -16206,7 +16466,15 @@ function cleanAuthParams() {
 }
 
 async function initAuth() {
-  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
+  const isLocalHost = typeof window !== 'undefined' && (
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1' ||
+    window.location.hostname === '0.0.0.0'
+  );
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && (
+    import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true' ||
+    (import.meta.env?.DEV === true && isLocalHost && import.meta.env?.VITE_DEV_AUTO_LOGIN !== 'false')
+  );
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
 
@@ -16359,6 +16627,11 @@ function initDashboardUI() {
   // Enterprise Accordion Drawer Navigation + Multi-Module Sub-Routing
   document.querySelectorAll('.adm-accordion-trigger').forEach(trigger => {
     trigger.addEventListener('click', () => {
+      const sidebarEl = $('sidebar');
+      if (sidebarEl && sidebarEl.classList.contains('collapsed') && trigger.dataset.panel) {
+        switchPanel(trigger.dataset.panel);
+        return;
+      }
       const group = trigger.closest('.adm-accordion-group');
       const childMenu = group?.querySelector('.adm-accordion-children');
       const expanded = trigger.getAttribute('aria-expanded') === 'true';
@@ -16389,7 +16662,9 @@ function initDashboardUI() {
       }
     });
 
-    if (mod === 'pos') {
+    if (mod === 'dashboard') {
+      switchPanel('dashboard', false);
+    } else if (mod === 'pos') {
       switchPanel('order-detail', false);
     } else if (mod === 'orders') {
       switchPanel(sub === 'all' ? 'orders' : 'online-orders', false);
@@ -16397,37 +16672,50 @@ function initDashboardUI() {
       switchPanel('tables', false);
     } else if (mod === 'reports') {
       if (sub === 'shifts') {
-        switchPanel('enterprise-shifts', false);
+        switchPanel('enterprise-shifts', false, true);
         await enterpriseShiftsReports.renderEnterpriseShiftsPanel();
       } else {
-        switchPanel('enterprise-reports', false);
+        switchPanel('enterprise-reports', false, true);
         await enterpriseShiftsReports.renderEnterpriseReportsPanel(sub || 'sales-summary');
       }
     } else if (mod === 'items') {
       if (sub === 'legacy') return switchPanel('foods', false);
-      switchPanel('enterprise-items', false);
+      switchPanel('enterprise-items', false, true);
       await enterpriseCatalog.renderEnterpriseItemsPanel(sub || 'list');
     } else if (mod === 'inventory') {
       switchPanel('stock', false);
       await enterpriseStock.renderEnterpriseInventoryPanel(sub || 'purchase-orders');
     } else if (mod === 'employees') {
       if (sub === 'waiters') return switchPanel('staff-manager', false);
-      switchPanel('enterprise-employees', false);
-      await enterpriseRbac.renderEnterpriseEmployeesPanel(sub || 'list');
+      switchPanel('enterprise-employees', false, true);
+      if (sub === 'fleet') {
+        await enterpriseRbac.renderEnterpriseEmployeesPanel('master-access');
+        setTimeout(() => {
+          document.getElementById('ma-fleet-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 60);
+      } else {
+        await enterpriseRbac.renderEnterpriseEmployeesPanel(sub || 'list');
+      }
     } else if (mod === 'customers') {
       switchPanel('customers', false);
     } else if (mod === 'integrations') {
-      switchPanel('enterprise-integrations', false);
+      switchPanel('enterprise-integrations', false, true);
       await enterpriseSettings.renderEnterpriseIntegrationsPanel(sub || 'apps');
+    } else if (mod === 'alerts' || mod === 'alerts-center') {
+      switchPanel('alerts-center', false);
+    } else if (mod === 'website-delivery') {
+      switchPanel('website-delivery', false);
     } else if (mod === 'settings') {
       if (sub === 'legacy') return switchPanel('settings', false);
-      switchPanel('enterprise-settings', false);
+      if (sub === 'alerts') return switchPanel('alerts-center', false);
+      if (sub === 'website-delivery') return switchPanel('website-delivery', false);
+      switchPanel('enterprise-settings', false, true);
       await enterpriseSettings.renderEnterpriseSettingsPanel(sub || 'features');
     } else if (mod === 'help') {
-      switchPanel('enterprise-help', false);
+      switchPanel('enterprise-help', false, true);
       enterpriseSettings.renderEnterpriseHelpPanel(sub || 'center');
     } else if (mod === 'customer-display') {
-      switchPanel('customer-display', false);
+      switchPanel('customer-display', false, true);
       enterpriseSettings.renderCustomerDisplayPanel();
     }
   }
@@ -16471,6 +16759,9 @@ function initDashboardUI() {
     renderPosPaymentTypes?.();
     renderPosSavedDiscountsDropdown?.();
     updatePosCartUI?.(true);
+    initHeaderStoreOnlineToggle().catch(() => {});
+    initAdminSalesVisibilityControls();
+    startAdminPosHeartbeat({ portal: 'admin', getStoreId: () => posState.getActiveStoreId() });
   }).catch(() => {});
 
   // Client-side panel routing with browser back/forward support (popstate)
@@ -17028,9 +17319,17 @@ function initPrintQueueUI() {
     }
 
     const failedJobs = jobs.filter(j => j.status === 'failed');
+    const pendingJobs = jobs.filter(j => j.status === 'pending' || j.status === 'printing');
     const failedCount = failedJobs.length;
+    const activeQueueCount = failedCount + pendingJobs.length;
 
-    // 1. Badge in header
+    // 1. Header Queue button stays hidden unless pending/failed print jobs > 0
+    if (btnOpenQueue) {
+      btnOpenQueue.classList.toggle('adm-hidden', activeQueueCount === 0);
+      btnOpenQueue.setAttribute('aria-hidden', activeQueueCount === 0 ? 'true' : 'false');
+    }
+
+    // 1b. Badge in header
     if (badgeEl) {
       if (failedCount > 0) {
         badgeEl.textContent = failedCount;

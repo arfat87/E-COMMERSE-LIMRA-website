@@ -1,11 +1,53 @@
 /**
- * LIMRA Restaurant PWA Service Worker (v2.3)
+ * LIMRA Restaurant PWA Service Worker (v2.5)
  * Provides full offline shell + Vite bundle precaching, network-first navigation with query fallback,
- * stale-while-revalidate for static/src assets, and warm runtime asset caching.
- * Strictly bypasses API requests, Razorpay, Supabase, and dynamic database endpoints.
+ * stale-while-revalidate for static assets with MIME compatibility guards, and warm runtime asset caching.
+ * Strictly bypasses API requests, Razorpay, Supabase, Vite dev/HMR modules, and dynamic database endpoints.
  */
 
-const CACHE_NAME = 'limra-pwa-v2.4';
+const CACHE_NAME = 'limra-pwa-v2.5';
+
+function isViteDevRequest(url) {
+  const pathname = url?.pathname || '';
+  const search = url?.search || '';
+  if (
+    pathname.startsWith('/@vite/') ||
+    pathname.startsWith('/@fs/') ||
+    pathname.startsWith('/@id/') ||
+    pathname.startsWith('/__vite') ||
+    pathname.startsWith('/node_modules/')
+  ) {
+    return true;
+  }
+  if (/[?&](import|direct|t=|html-proxy|worker|url|raw)(=|&|$)/.test(search)) {
+    return true;
+  }
+  if (self.location?.port === '5173' && pathname.startsWith('/src/')) {
+    return true;
+  }
+  return false;
+}
+
+function isResponseCompatibleWithRequest(req, res) {
+  if (!res || res.status !== 200) return false;
+  const contentType = (res.headers?.get?.('content-type') || '').toLowerCase();
+  if (req?.destination === 'style') {
+    if (
+      contentType &&
+      (contentType.includes('javascript') ||
+        contentType.includes('ecmascript') ||
+        contentType.includes('text/html'))
+    ) {
+      return false;
+    }
+  }
+  if (req?.destination === 'script') {
+    if (contentType && (contentType.includes('text/css') || contentType.includes('text/html'))) {
+      return false;
+    }
+  }
+  return true;
+}
 
 const STATIC_PRECACHE = [
   '/',
@@ -73,7 +115,11 @@ self.addEventListener('message', (event) => {
         .filter((u) => {
           try {
             const parsed = new URL(u, self.location.origin);
-            return parsed.origin === self.location.origin && !parsed.pathname.startsWith('/api/');
+            return (
+              parsed.origin === self.location.origin &&
+              !parsed.pathname.startsWith('/api/') &&
+              !isViteDevRequest(parsed)
+            );
           } catch {
             return false;
           }
@@ -115,14 +161,15 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // 2. Never cache or intercept API, Supabase, Razorpay, or external dynamic endpoints
+  // 2. Never cache or intercept API, Supabase, Razorpay, external dynamic endpoints, or Vite dev/HMR requests
   if (
     url.pathname.startsWith('/api/') ||
     url.hostname.includes('supabase.co') ||
     url.hostname.includes('razorpay.com') ||
     url.hostname.includes('google.com') ||
     url.hostname.includes('googleapis.com') ||
-    url.pathname.includes('/auth/')
+    url.pathname.includes('/auth/') ||
+    isViteDevRequest(url)
   ) {
     return;
   }
@@ -186,13 +233,13 @@ self.addEventListener('fetch', (event) => {
   if (isStatic) {
     event.respondWith(
       (async () => {
-        const cached =
-          (await caches.match(req)) ||
-          (await caches.match(req, { ignoreSearch: true }));
+        const exactCached = await caches.match(req);
+        const fallbackCached = exactCached || (await caches.match(req, { ignoreSearch: true }));
+        const cached = isResponseCompatibleWithRequest(req, fallbackCached) ? fallbackCached : null;
 
         const fetchPromise = fetch(req)
           .then((networkRes) => {
-            if (networkRes && networkRes.status === 200) {
+            if (isResponseCompatibleWithRequest(req, networkRes)) {
               const copy = networkRes.clone();
               caches.open(CACHE_NAME).then((cache) => cache.put(req, copy));
             }

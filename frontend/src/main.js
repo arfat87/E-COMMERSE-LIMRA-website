@@ -6,11 +6,12 @@ import { sendEmailNotification, generateOrderPlacedHtml } from './lib/email-serv
 import { NotificationService } from './lib/notifications.js';
 import { initLanguageSystem, applyTranslations, t, getLanguage, setLanguage } from './lib/i18n.js';
 import { resolveApiUrl } from './lib/api-base.js';
-import { initSalesReportHub } from './sales-report/sales-report.js';
 import {
   LIMRA_COORDS,
   ACTIVE_LOCATION_STORAGE_KEY,
   USER_PROFILE_CACHE_KEY,
+  DEFAULT_DELIVERY_PRICING,
+  DEFAULT_WEBSITE_MEDIA,
   normalizeAuthMethod,
   validateCustomerLoginInput,
   normalizeAddressBook,
@@ -18,13 +19,21 @@ import {
   deleteAddressFromBook,
   setDefaultAddressInBook,
   normalizeCustomerPrivacyPrefs,
+  normalizeDeliveryPricingConfig,
+  normalizeWebsiteMedia,
+  isLateNightIst,
+  parseValidGpsPair,
+  computeDistanceDeliveryFee,
   matchDeliveryAreaFromText,
   formatHeaderLocationSummary,
+  validateDeliveryZoneSelection,
   loadGoogleMapsSdk,
+  mountInteractivePinMap,
   searchLocationSuggestions,
   resolvePlaceCoordinates,
   reverseGeocodeCoordinates,
   fetchPublicMapsConfig,
+  fetchPublicStoreOnlineStatus,
   syncCustomerSessionOnServer,
   fetchCustomerProfileFromServer,
   saveCustomerProfileToServer
@@ -32,6 +41,165 @@ import {
 
 let activeCombos = [];
 let activeCustomDishes = [];
+let storeAcceptingOnlineOrders = true;
+let liveDeliveryPricing = normalizeDeliveryPricingConfig(DEFAULT_DELIVERY_PRICING);
+let liveWebsiteMedia = normalizeWebsiteMedia(DEFAULT_WEBSITE_MEDIA);
+let pendingMandatoryCheckout = false;
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function showCartToast(message, type = 'success') {
+  if (typeof showToast === 'function') {
+    showToast(message, type);
+  }
+}
+
+function applyWebsiteMediaToDom(mediaObj) {
+  liveWebsiteMedia = normalizeWebsiteMedia(mediaObj);
+  if (typeof document === 'undefined') return;
+
+  document.querySelectorAll('img[data-website-media]').forEach((img) => {
+    const key = img.getAttribute('data-website-media');
+    const url = key ? liveWebsiteMedia[key] : '';
+    if (url) img.src = url;
+  });
+
+  document.querySelectorAll('[data-website-media-bg]').forEach((el) => {
+    const key = el.getAttribute('data-website-media-bg');
+    const url = key ? liveWebsiteMedia[key] : '';
+    if (url) el.style.backgroundImage = `url('${url.replace(/'/g, "\\'")}')`;
+  });
+
+  const headlineEl = document.getElementById('hero-headline-text');
+  if (headlineEl && liveWebsiteMedia.hero_headline) {
+    headlineEl.textContent = liveWebsiteMedia.hero_headline;
+  }
+  const taglineEl = document.getElementById('hero-tagline-text');
+  if (taglineEl && liveWebsiteMedia.hero_tagline) {
+    taglineEl.textContent = liveWebsiteMedia.hero_tagline;
+  }
+}
+
+function updateCustomerWelcomeStrip() {
+  const strip = document.getElementById('customer-welcome-strip');
+  const heading = document.getElementById('customer-welcome-heading');
+  const sub = document.getElementById('customer-welcome-sub');
+  if (!strip) return;
+
+  const firstName = String(userProfile?.name || currentUser?.user_metadata?.full_name || '').trim().split(/\s+/)[0];
+  if (currentUser && firstName) {
+    strip.classList.remove('hidden');
+    if (heading) heading.textContent = `Hungry, ${firstName}? Order fresh Dum Biryani & Kebabs in 2 taps!`;
+    const activeLocText = userProfile?.delivery_area
+      ? `Delivering to ${userProfile.delivery_area} · ₹${liveDeliveryPricing.per_km_rate}/km live GPS delivery`
+      : `Hot from our tandoor & handi · ₹${liveDeliveryPricing.per_km_rate}/km transparent GPS delivery`;
+    if (sub) sub.textContent = activeLocText;
+  } else {
+    strip.classList.remove('hidden');
+    if (heading) heading.textContent = 'Craving Authentic Dum Biryani & Tandoori? Order Hot in 2 Taps!';
+    if (sub) sub.textContent = `Fresh from LIMRA Kitchen, Egra · Transparent ₹${liveDeliveryPricing.per_km_rate}/km GPS delivery`;
+  }
+}
+
+function renderChefsCravingsStrip() {
+  const strip = document.getElementById('chefs-cravings-strip');
+  if (!strip) return;
+  const all = getAllCombinedMenuItems().filter((m) => m.available !== false);
+  const featured = all.filter((m) => m.featured);
+  const picks = (featured.length >= 6 ? featured : [...featured, ...all.filter((m) => !m.featured)]).slice(0, 8);
+  if (picks.length === 0) return;
+
+  strip.innerHTML = picks.map((item) => {
+    const imgSrc = item.image || categoryImages[item.category] || '/images/food_biryani.png';
+    const isVeg = item.veg === true || item.type === 'veg';
+    const cartItem = cart.find((c) => String(c.id) === String(item.id));
+    const qty = cartItem ? cartItem.qty : 0;
+    return `
+      <div class="snap-start shrink-0 w-40 sm:w-44 rounded-2xl border border-stone-200 bg-white overflow-hidden shadow-xs hover:shadow-md transition-all flex flex-col cursor-pointer" data-craving-card="${escapeHtml(String(item.id))}">
+        <div class="relative h-24 w-full bg-stone-100 overflow-hidden">
+          <img src="${escapeHtml(imgSrc)}" alt="${escapeHtml(item.name)}" class="w-full h-full object-cover" loading="lazy" onerror="this.src='/images/food_biryani.png'" />
+          <span class="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-full text-[9px] font-black bg-stone-900/85 text-amber-300 border border-amber-400/40">⭐ Bestseller</span>
+        </div>
+        <div class="p-2.5 flex-1 flex flex-col justify-between gap-1.5">
+          <div class="flex items-start gap-1">
+            <span class="inline-flex items-center justify-center w-3.5 h-3.5 rounded-[3px] border shrink-0 mt-0.5" style="border-color:${isVeg ? '#15803d' : '#dc2626'};background:#fff;"><span class="w-1.5 h-1.5 rounded-full" style="background:${isVeg ? '#15803d' : '#dc2626'}"></span></span>
+            <h3 class="text-[11px] font-extrabold text-stone-900 leading-tight line-clamp-2">${escapeHtml(item.name)}</h3>
+          </div>
+          <div class="flex items-center justify-between gap-1 pt-0.5">
+            <span class="text-xs font-black text-stone-900" style="font-variant-numeric:tabular-nums">₹${item.price}</span>
+            <button type="button" class="craving-add-btn px-2.5 py-1 rounded-lg text-[10px] font-extrabold text-white shadow-2xs active:scale-95 transition-transform cursor-pointer" data-craving-add="${escapeHtml(String(item.id))}" style="background:var(--brand-primary, #c8860a)">
+              ${qty > 0 ? `✓ ${qty} IN CART` : '+ ADD'}
+            </button>
+          </div>
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  strip.querySelectorAll('.craving-add-btn').forEach((btn) => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      addToCart(btn.dataset.cravingAdd);
+      renderChefsCravingsStrip();
+    });
+  });
+  strip.querySelectorAll('[data-craving-card]').forEach((card) => {
+    card.addEventListener('click', () => {
+      openProductDetailModal(card.dataset.cravingCard);
+    });
+  });
+}
+
+function applyStoreOnlineStatusUI(isAccepting) {
+  storeAcceptingOnlineOrders = isAccepting !== false;
+  const banner = document.getElementById('store-online-status-banner');
+  const statusPill = document.getElementById('store-live-status-pill');
+  const cartNotice = document.getElementById('cart-store-closed-notice');
+  const placeBtn = document.getElementById('place-order-btn');
+
+  if (banner) {
+    banner.classList.toggle('hidden', storeAcceptingOnlineOrders);
+  }
+  if (statusPill) {
+    if (storeAcceptingOnlineOrders) {
+      statusPill.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200/80 font-bold shrink-0 shadow-2xs';
+      statusPill.innerHTML = '<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span><span>🟢 Open · 20-30 Min Delivery</span>';
+    } else {
+      statusPill.className = 'inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-red-50 text-red-700 border border-red-200 font-bold shrink-0 shadow-2xs';
+      statusPill.innerHTML = '<span class="w-2 h-2 rounded-full bg-red-500"></span><span>🔴 Online Orders Paused</span>';
+    }
+  }
+  if (cartNotice) {
+    cartNotice.classList.toggle('hidden', storeAcceptingOnlineOrders);
+  }
+  if (placeBtn) {
+    if (!storeAcceptingOnlineOrders) {
+      placeBtn.disabled = true;
+      placeBtn.style.opacity = '0.6';
+      placeBtn.style.cursor = 'not-allowed';
+      placeBtn.innerHTML = '🔴 Online Ordering Temporarily Paused';
+    } else {
+      placeBtn.disabled = false;
+      placeBtn.style.opacity = '';
+      placeBtn.style.cursor = '';
+    }
+  }
+}
+
+async function refreshStoreOnlineStatus() {
+  const status = await fetchPublicStoreOnlineStatus();
+  applyStoreOnlineStatusUI(status?.store_accepting_online_orders !== false);
+  if (storeAcceptingOnlineOrders && typeof updateCartUI === 'function') {
+    updateCartUI();
+  }
+}
 
 export function getAllCombinedMenuItems() {
   const formattedCombos = (activeCombos || []).filter(c => c.available !== false).map(c => ({
@@ -164,11 +332,17 @@ function updateLocationBadge(verified) {
 
 function isDeliveryAvailable() {
   const now = new Date();
-  const hours = now.getHours();
-  const minutes = now.getMinutes();
-  const timeVal = hours * 60 + minutes;
-  // Delivery open from 1:00 PM (13:00) to 10:30 PM (22:30)
-  return timeVal >= (13 * 60) && timeVal <= (22 * 60 + 30);
+  const istMs = now.getTime() + 330 * 60 * 1000;
+  const istDate = new Date(istMs);
+  const timeVal = istDate.getUTCHours() * 60 + istDate.getUTCMinutes();
+  // Standard daytime delivery hours: 10:00 AM – 11:00 PM IST
+  const inStandardHours = timeVal >= (10 * 60) && timeVal <= (23 * 60);
+  if (inStandardHours) return true;
+  // Also allow delivery during Admin-enabled Late-Night Delivery window (e.g. 22:00–05:00 IST)
+  if (liveDeliveryPricing?.late_night_enabled) {
+    return isLateNightIst(now, liveDeliveryPricing.late_night_start_hour, liveDeliveryPricing.late_night_end_hour);
+  }
+  return false;
 }
 
 // ═══════════════════════════════════════
@@ -200,13 +374,82 @@ let mapSelectedLat = null;
 let mapSelectedLng = null;
 let mapSelectedAddress = '';
 
+function getCurrentDeliveryCoords() {
+  const latRaw = document.getElementById('order-latitude')?.value;
+  const lngRaw = document.getElementById('order-longitude')?.value;
+  const fromInputs = parseValidGpsPair(latRaw, lngRaw);
+  if (fromInputs) return fromInputs;
+  const fromMap = parseValidGpsPair(mapSelectedLat, mapSelectedLng);
+  if (fromMap) return fromMap;
+  return { latitude: null, longitude: null };
+}
+
+function getRawCartSubtotal() {
+  return (Array.isArray(cart) ? cart : []).reduce((sum, entry) => {
+    const unitPrice = Number(entry?.price ?? entry?.item?.price ?? 0) || 0;
+    const qty = Number(entry?.qty ?? entry?.quantity ?? 1) || 0;
+    return sum + unitPrice * qty;
+  }, 0);
+}
+
+function getDeliveryFeeBreakdown(overrideOpts = {}) {
+  if (!isDelivery) {
+    return {
+      distanceKm: 0,
+      baseFee: 0,
+      distanceFee: 0,
+      isLateNight: false,
+      lateNightFee: 0,
+      totalDeliveryFee: 0,
+      freeDeliveryApplied: false,
+      withinRange: true,
+      maxDistanceKm: liveDeliveryPricing.max_delivery_distance_km,
+      perKmRate: liveDeliveryPricing.per_km_rate,
+      breakdownLabel: 'Self Pickup (₹0 Delivery)'
+    };
+  }
+  const coords = getCurrentDeliveryCoords();
+  const rawLat = overrideOpts.latitude !== undefined ? overrideOpts.latitude : coords.latitude;
+  const rawLng = overrideOpts.longitude !== undefined ? overrideOpts.longitude : coords.longitude;
+  const validGps = parseValidGpsPair(rawLat, rawLng);
+  const km = overrideOpts.distanceKm !== undefined ? overrideOpts.distanceKm : (parseFloat(deliveryKm) || 0);
+  const subtotal = overrideOpts.subtotal !== undefined ? overrideOpts.subtotal : getRawCartSubtotal();
+
+  if (validGps || km > 0) {
+    return computeDistanceDeliveryFee({
+      latitude: validGps ? validGps.latitude : null,
+      longitude: validGps ? validGps.longitude : null,
+      distanceKm: km > 0 ? km : null,
+      subtotal,
+      config: liveDeliveryPricing
+    });
+  }
+
+  // Fallback before GPS is pinned (flat area preview + late-night check)
+  const baseCalc = computeDistanceDeliveryFee({
+    distanceKm: 0,
+    subtotal,
+    config: liveDeliveryPricing
+  });
+  const flatAreaFee = selectedDeliveryArea && selectedDeliveryArea !== 'custom'
+    ? Number(AREA_DELIVERY_CHARGES[selectedDeliveryArea] || 0)
+    : 0;
+  const totalFee = flatAreaFee > 0 ? flatAreaFee + baseCalc.lateNightFee : baseCalc.totalDeliveryFee;
+  return {
+    ...baseCalc,
+    distanceFee: flatAreaFee,
+    totalDeliveryFee: totalFee,
+    breakdownLabel: flatAreaFee > 0
+      ? `Area est. ₹${flatAreaFee}${baseCalc.lateNightFee > 0 ? ` + 🌙 Late Night ₹${baseCalc.lateNightFee}` : ''} (Pin GPS for exact ₹${liveDeliveryPricing.per_km_rate}/km)`
+      : baseCalc.breakdownLabel
+  };
+}
+
 function getDeliveryCharge() {
   if (!isDelivery) return 0;
-  if (selectedDeliveryArea && selectedDeliveryArea !== 'custom') {
-    return AREA_DELIVERY_CHARGES[selectedDeliveryArea] || 0;
-  }
-  const km = Math.max(0, parseFloat(deliveryKm) || 0);
-  return Math.round(km * DELIVERY_RATE);
+  const calc = getDeliveryFeeBreakdown();
+  if (!calc.withinRange) return 0;
+  return calc.totalDeliveryFee;
 }
 
 function updateProfileDeliveryFeeDisplay(area) {
@@ -302,7 +545,7 @@ function saveCart() {
 }
 
 function getCartSubtotal() {
-  return getCartBillingDetails().subtotal;
+  return Math.round(getRawCartSubtotal() * 100) / 100;
 }
 
 function getCartTotal() {
@@ -578,6 +821,57 @@ function updateCartUI() {
     delRow3.style.display = isDelivery ? '' : 'none';
   }
 
+  // Live Distance & Late-Night Fee Breakdown in Cart Drawer
+  const feeCalc = getDeliveryFeeBreakdown();
+  const delLabel3 = document.getElementById('cart-delivery-label-3');
+  if (delLabel3) {
+    if (!feeCalc.withinRange) {
+      delLabel3.textContent = '🛵 Out of Delivery Zone';
+    } else if (feeCalc.distanceKm > 0) {
+      delLabel3.textContent = `🛵 Delivery (${feeCalc.distanceKm.toFixed(1)} km × ₹${feeCalc.perKmRate}/km)`;
+    } else {
+      delLabel3.textContent = '🛵 Delivery Charge';
+    }
+  }
+  if (del3) {
+    del3.textContent = feeCalc.withinRange ? (Number(feeCalc.distanceFee) || 0).toFixed(2) : '0.00';
+  }
+  const lateNightRow3 = document.getElementById('cart-late-night-row-3');
+  const lateNightVal3 = document.getElementById('cart-late-night-charge-3');
+  if (lateNightRow3 && lateNightVal3) {
+    if (isDelivery && feeCalc.withinRange && feeCalc.lateNightFee > 0) {
+      lateNightVal3.textContent = Number(feeCalc.lateNightFee).toFixed(2);
+      lateNightRow3.classList.remove('hidden');
+    } else {
+      lateNightRow3.classList.add('hidden');
+    }
+  }
+  const breakdownBox = document.getElementById('cart-delivery-breakdown-box');
+  const breakdownText = document.getElementById('cart-delivery-breakdown-text');
+  const lateBadge = document.getElementById('cart-late-night-badge');
+  const outRangeBox = document.getElementById('cart-out-of-range-box');
+  const outRangeMsg = document.getElementById('cart-out-of-range-msg');
+  if (breakdownBox) {
+    if (isDelivery && (feeCalc.distanceKm > 0 || feeCalc.isLateNight || !feeCalc.withinRange)) {
+      breakdownBox.classList.remove('hidden');
+      if (breakdownText) {
+        breakdownText.textContent = !feeCalc.withinRange
+          ? `Out of Delivery Zone (Max ${feeCalc.maxDistanceKm} km — Switch to Self-Pickup)`
+          : feeCalc.breakdownLabel;
+      }
+      if (lateBadge) {
+        lateBadge.textContent = `🌙 Late Night +₹${feeCalc.lateNightFee}`;
+        lateBadge.classList.toggle('hidden', !feeCalc.withinRange || !feeCalc.isLateNight || feeCalc.lateNightFee <= 0);
+      }
+      if (outRangeBox && outRangeMsg) {
+        outRangeBox.classList.toggle('hidden', feeCalc.withinRange);
+        outRangeMsg.textContent = `⚠️ ${feeCalc.distanceKm.toFixed(1)} km — Out of Delivery Zone (Max ${feeCalc.maxDistanceKm} km — Switch to Self-Pickup)`;
+      }
+    } else {
+      breakdownBox.classList.add('hidden');
+    }
+  }
+
   // Step 5 Confirmation Breakdown
   const confSub = document.getElementById('confirm-subtotal');
   if (confSub) confSub.textContent = (Number(subtotal) || 0).toFixed(2);
@@ -595,7 +889,20 @@ function updateCartUI() {
 
   // Dynamic Place Order Button Text
   const placeBtn = document.getElementById('place-order-btn');
-  if (placeBtn && !placeBtn.disabled) {
+  if (placeBtn && !storeAcceptingOnlineOrders) {
+    placeBtn.disabled = true;
+    placeBtn.style.opacity = '0.6';
+    placeBtn.style.cursor = 'not-allowed';
+    placeBtn.innerHTML = '🔴 Online Ordering Temporarily Paused';
+  } else if (placeBtn && isDelivery && !feeCalc.withinRange) {
+    placeBtn.disabled = true;
+    placeBtn.style.opacity = '0.65';
+    placeBtn.style.cursor = 'not-allowed';
+    placeBtn.innerHTML = `⚠️ Outside ${feeCalc.maxDistanceKm} km Delivery Range — Switch to Pickup`;
+  } else if (placeBtn) {
+    placeBtn.disabled = false;
+    placeBtn.style.opacity = '';
+    placeBtn.style.cursor = '';
     const payMode = getSelectedPaymentMethod();
     const isOnline = payMode.toLowerCase().includes('online') || payMode.toLowerCase().includes('razorpay');
     if (isOnline) {
@@ -630,6 +937,7 @@ function updateCartUI() {
       renderCardActionButton(actionWrap, itemId, qty, isAvail);
     }
   });
+  renderChefsCravingsStrip();
 }
 
 function renderCartItems() {
@@ -730,8 +1038,7 @@ function createMenuCard(item) {
 
   const isAvailable = item.available !== false;
   if (!isAvailable) {
-    card.style.opacity = '0.65';
-    card.style.filter = 'grayscale(20%)';
+    card.classList.add('menu-card-sold-out');
   }
 
   // Badges
@@ -740,26 +1047,35 @@ function createMenuCard(item) {
     ? `<span class="card-discount-badge">${item.discount}% OFF</span>`
     : '';
   const bestsellerRibbon = isCombo
-    ? `<span class="bestseller-ribbon" style="background:linear-gradient(135deg, #f59e0b, #d97706); color:#0f172a; font-weight:800;">🍱 Combo Pack</span>`
-    : (item.featured ? `<span class="bestseller-ribbon">⭐ Bestseller</span>` : '');
+    ? `<span class="bestseller-ribbon" style="background:linear-gradient(135deg, #c8860a, #a16207); color:#ffffff; font-weight:800;">🍱 Combo Pack</span>`
+    : (item.featured ? `<span class="bestseller-ribbon" style="background:linear-gradient(135deg, #1c1917, #3e2712); color:#fde68a; border:1px solid rgba(200,134,10,0.45); font-weight:800;">⭐ Bestseller</span>` : '');
 
-  // Veg/Non-veg indicator
+  const soldOutOverlay = !isAvailable
+    ? `<div class="absolute inset-0 z-10 flex items-center justify-center bg-stone-950/55 backdrop-blur-[1px]">
+         <span class="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-white/95 text-red-700 border border-red-200 shadow-sm">
+           Currently Unavailable
+         </span>
+       </div>`
+    : '';
+
+  // Crisp FSSAI Veg/Non-Veg indicator
   const isVeg = item.veg === true || item.type === 'veg';
   const vegDot = isCombo
-    ? `<span class="text-sm mr-1 shrink-0">🍱</span>`
-    : `<div class="food-type-icon ${isVeg ? '' : 'non-veg'}" title="${isVeg ? 'Veg' : 'Non-Veg'}" style="flex-shrink:0;margin-right:3px"></div>`;
+    ? `<span class="text-sm mr-1 shrink-0" title="Combo Meal">🍱</span>`
+    : `<span class="food-type-icon ${isVeg ? 'veg' : 'non-veg'} inline-flex items-center justify-center w-4 h-4 rounded-[4px] border-2 shrink-0 mt-0.5 mr-1" style="border-color:${isVeg ? '#15803d' : '#dc2626'}; background:#ffffff;" title="${isVeg ? 'Pure Veg (FSSAI)' : 'Non-Veg (FSSAI)'}" aria-label="${isVeg ? 'Vegetarian' : 'Non-Vegetarian'}"><span class="w-2 h-2 rounded-full" style="background:${isVeg ? '#15803d' : '#dc2626'};"></span></span>`;
 
   // Price display
   const mrpLine = item.mrp && parseFloat(item.mrp) > parseFloat(item.price)
-    ? `<span class="menu-card-price-old">₹${item.mrp}</span>`
+    ? `<span class="menu-card-price-old" style="font-variant-numeric:tabular-nums">₹${item.mrp}</span>`
     : '';
 
   card.innerHTML = `
-    <div class="menu-card-img-wrap">
+    <div class="menu-card-img-wrap relative overflow-hidden">
       <div class="w-full bg-neutral-100 animate-pulse" style="aspect-ratio:4/3;border-radius:0">
-        <img src="${imgSrc}" alt="${item.name} — LIMRA Restaurant" class="card-img" loading="lazy" width="400" height="300"
+        <img src="${imgSrc}" alt="${item.name} — LIMRA Restaurant" class="card-img ${!isAvailable ? 'grayscale opacity-75' : ''}" loading="lazy" width="400" height="300"
           onload="this.parentElement.classList.remove('animate-pulse','bg-neutral-100')" onerror="this.src='/images/food_biryani.png'; this.parentElement.classList.remove('animate-pulse','bg-neutral-100');" />
       </div>
+      ${soldOutOverlay}
       ${bestsellerRibbon}
       ${discountBadge}
     </div>
@@ -771,7 +1087,7 @@ function createMenuCard(item) {
       ${item.description ? `<p class="menu-card-desc">${item.description}</p>` : ''}
       <div class="menu-card-footer">
         <div class="flex items-baseline flex-wrap gap-1">
-          <span class="menu-card-price">₹${item.price}</span>
+          <span class="menu-card-price" style="font-variant-numeric:tabular-nums">₹${item.price}</span>
           ${mrpLine}
         </div>
         <div class="menu-card-action-wrap"></div>
@@ -1093,6 +1409,50 @@ function openCart() {
   document.body.style.overflow = 'hidden';
 
   updateCheckoutAuthBanner();
+  refreshStoreOnlineStatus();
+
+  const hydrateVerifiedCoordsIntoCheckout = (loc) => {
+    if (!loc || typeof loc !== 'object') return false;
+    const validGps = parseValidGpsPair(loc.latitude, loc.longitude);
+    if (!validGps) return false;
+    const lat = validGps.latitude;
+    const lng = validGps.longitude;
+
+    const latEl = document.getElementById('order-latitude');
+    const lngEl = document.getElementById('order-longitude');
+    const verEl = document.getElementById('order-location-verified');
+    const distEl = document.getElementById('order-distance');
+    const addrEl = document.getElementById('order-address');
+    const landmarkEl = document.getElementById('order-landmark');
+    const notesEl = document.getElementById('order-delivery-notes');
+    const areaEl = document.getElementById('order-delivery-area');
+
+    if (latEl && !latEl.value) latEl.value = String(lat);
+    if (lngEl && !lngEl.value) lngEl.value = String(lng);
+    if (verEl) verEl.value = 'true';
+    mapSelectedLat = lat;
+    mapSelectedLng = lng;
+
+    const computedFee = computeDistanceDeliveryFee({
+      latitude: lat,
+      longitude: lng,
+      subtotal: getCartSubtotal(),
+      config: liveDeliveryPricing
+    });
+    deliveryKm = computedFee.distanceKm;
+    if (distEl) distEl.value = deliveryKm.toFixed(1);
+
+    const line = loc.address_line || loc.address || '';
+    if (addrEl && !addrEl.value.trim() && line) addrEl.value = line;
+    if (landmarkEl && !landmarkEl.value.trim() && loc.landmark) landmarkEl.value = loc.landmark;
+    if (notesEl && !notesEl.value.trim() && loc.delivery_notes) notesEl.value = loc.delivery_notes;
+    if (areaEl && !areaEl.value && loc.delivery_area) {
+      areaEl.value = loc.delivery_area;
+      selectedDeliveryArea = loc.delivery_area;
+    }
+    updateLocationBadge(true);
+    return true;
+  };
 
   if (currentUser && userProfile) {
     const nameEl = document.getElementById('order-customer-name');
@@ -1112,46 +1472,58 @@ function openCart() {
     if (emailEl && !emailEl.value.trim() && userProfile.email) {
       emailEl.value = userProfile.email;
     }
-    if (addrEl && !addrEl.value.trim() && userProfile.address) {
-      addrEl.value = userProfile.address;
-      if (typeof triggerAddressGeocoding === 'function') {
-        triggerAddressGeocoding();
+
+    const book = normalizeAddressBook(userProfile);
+    const defaultAddr = book.find((a) => a.is_default) || book[0] || null;
+    const hydratedFromDefault = hydrateVerifiedCoordsIntoCheckout(defaultAddr) || hydrateVerifiedCoordsIntoCheckout(userProfile);
+
+    if (!hydratedFromDefault) {
+      if (addrEl && !addrEl.value.trim() && userProfile.address) {
+        addrEl.value = userProfile.address;
+      }
+      if (landmarkEl && !landmarkEl.value.trim() && userProfile.landmark) {
+        landmarkEl.value = userProfile.landmark;
+      }
+      if (notesEl && !notesEl.value.trim() && userProfile.delivery_notes) {
+        notesEl.value = userProfile.delivery_notes;
+      }
+      if (areaEl && userProfile.delivery_area) {
+        areaEl.value = userProfile.delivery_area;
+        selectedDeliveryArea = userProfile.delivery_area;
       }
     }
-    if (landmarkEl && !landmarkEl.value.trim() && userProfile.landmark) {
-      landmarkEl.value = userProfile.landmark;
-    }
-    if (notesEl && !notesEl.value.trim() && userProfile.delivery_notes) {
-      notesEl.value = userProfile.delivery_notes;
-    }
-    if (areaEl && userProfile.delivery_area) {
-      areaEl.value = userProfile.delivery_area;
-      selectedDeliveryArea = userProfile.delivery_area;
-      updateLocationBadge(true);
-      updateCartUI();
-    }
+    updateCartUI();
   } else if (!currentUser) {
     try {
+      const activeLocRaw = localStorage.getItem(ACTIVE_LOCATION_STORAGE_KEY);
+      if (activeLocRaw) {
+        hydrateVerifiedCoordsIntoCheckout(JSON.parse(activeLocRaw));
+      }
       const raw = localStorage.getItem('limra-customer-details');
       if (raw) {
         const guestData = JSON.parse(raw);
         const nameEl = document.getElementById('order-customer-name');
         const phoneEl = document.getElementById('order-customer-phone');
+        const emailEl = document.getElementById('order-customer-email');
         const addrEl = document.getElementById('order-address');
         const landmarkEl = document.getElementById('order-landmark');
         const areaEl = document.getElementById('order-delivery-area');
 
         if (nameEl && !nameEl.value.trim() && guestData.name) nameEl.value = guestData.name;
         if (phoneEl && !phoneEl.value.trim() && guestData.phone) phoneEl.value = guestData.phone;
-        if (addrEl && !addrEl.value.trim() && guestData.address) addrEl.value = guestData.address;
-        if (landmarkEl && !landmarkEl.value.trim() && guestData.landmark) landmarkEl.value = guestData.landmark;
-        if (areaEl && guestData.delivery_area) {
-          areaEl.value = guestData.delivery_area;
-          selectedDeliveryArea = guestData.delivery_area;
-          updateLocationBadge(true);
-          updateCartUI();
+        if (emailEl && !emailEl.value.trim() && guestData.email) emailEl.value = guestData.email;
+        const hydratedGuest = hydrateVerifiedCoordsIntoCheckout(guestData);
+        if (!hydratedGuest) {
+          if (addrEl && !addrEl.value.trim() && guestData.address) addrEl.value = guestData.address;
+          if (landmarkEl && !landmarkEl.value.trim() && guestData.landmark) landmarkEl.value = guestData.landmark;
+          if (areaEl && (guestData.delivery_area || guestData.selectedDeliveryArea)) {
+            const gArea = guestData.delivery_area || guestData.selectedDeliveryArea;
+            areaEl.value = gArea;
+            selectedDeliveryArea = gArea;
+          }
         }
       }
+      updateCartUI();
     } catch (e) {}
   }
 }
@@ -2070,21 +2442,25 @@ function initSearchableDeliveryArea() {
   });
   observer.observe(select, { attributes: true, childList: true, characterData: true, subtree: true });
   
-  // Also track value property programmatic writes
-  const originalValueSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set;
-  Object.defineProperty(select, 'value', {
-    set: function(val) {
-      originalValueSetter.call(this, val);
-      const selectedOpt = this.options[this.selectedIndex];
-      const label = document.getElementById('searchable-area-trigger-label');
-      if (label && selectedOpt) {
-        label.textContent = selectedOpt.text;
+  // Also track value property programmatic writes (guard against re-definition on reload)
+  if (!select.dataset.valueHooked) {
+    select.dataset.valueHooked = 'true';
+    const nativeDescriptor = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+    Object.defineProperty(select, 'value', {
+      configurable: true,
+      set: function(val) {
+        nativeDescriptor.set.call(this, val);
+        const selectedOpt = this.options[this.selectedIndex];
+        const label = document.getElementById('searchable-area-trigger-label');
+        if (label && selectedOpt) {
+          label.textContent = selectedOpt.text;
+        }
+      },
+      get: function() {
+        return nativeDescriptor.get.call(this);
       }
-    },
-    get: function() {
-      return Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').get.call(this);
-    }
-  });
+    });
+  }
 
   // Initial populate
   populateOptions();
@@ -2103,15 +2479,19 @@ async function loadDeliveryAreas() {
         AREA_DELIVERY_CHARGES[item.name.toLowerCase()] = Number(item.delivery_fee ?? item.charge ?? 0);
       });
       
-      // Update index.html dropdown options
+      // Update index.html dropdown options while preserving any active/cached selection
       const select = document.getElementById('order-delivery-area');
       if (select) {
+        const curOrderVal = select.value || selectedDeliveryArea || '';
         select.innerHTML = '<option value="">-- Select Area / Village --</option>' + 
           data.map(item => `<option value="${item.name.toLowerCase()}">${item.name} (₹${item.delivery_fee ?? item.charge} Delivery)</option>`).join('') +
           '<option value="custom">Other / Custom Location (₹10/km)</option>';
         
         // Initialize custom searchable select wrapper
         initSearchableDeliveryArea();
+        if (curOrderVal) {
+          select.value = curOrderVal;
+        }
       }
 
       // Also update profile-delivery-area dropdown options
@@ -2126,6 +2506,12 @@ async function loadDeliveryAreas() {
           updateProfileDeliveryFeeDisplay(curVal);
         }
       }
+
+      updateHeaderLocationDisplay();
+      if (typeof renderBlinkitLocationModalLists === 'function') {
+        renderBlinkitLocationModalLists();
+      }
+      updateCartUI();
     }
   } catch (err) {
     console.warn('[Website] Failed to load delivery areas from database:', err);
@@ -2243,8 +2629,12 @@ document.addEventListener('DOMContentLoaded', () => {
   // 2. Render static menu immediately with zero delay (0ms perceived load time!)
   renderMenuGrid('menu-grid', 'all');
   renderMenuGrid('order-grid', 'all');
+  renderChefsCravingsStrip();
+  updateCustomerWelcomeStrip();
 
   // 3. Hydrate live updates in the background without blocking the UI
+  refreshStoreOnlineStatus();
+  setInterval(refreshStoreOnlineStatus, 60000);
   Promise.allSettled([
     loadDeliveryAreas(),
     loadCombos(),
@@ -2253,6 +2643,7 @@ document.addEventListener('DOMContentLoaded', () => {
   ]).then(() => {
     renderMenuGrid('menu-grid', currentMenuCategory || 'all');
     renderMenuGrid('order-grid', currentMenuCategory || 'all');
+    renderChefsCravingsStrip();
   });
 
   // Food Search
@@ -2301,10 +2692,13 @@ document.addEventListener('DOMContentLoaded', () => {
     return R * c;
   }
 
-  function openMapModal() {
+  function openMapModal({ mandatory = false } = {}) {
     const modal = document.getElementById('delivery-map-modal');
     const content = document.getElementById('delivery-map-modal-content');
     if (!modal || !content) return;
+    pendingMandatoryCheckout = Boolean(mandatory);
+    const hintEl = document.getElementById('map-mandatory-hint');
+    if (hintEl) hintEl.classList.toggle('hidden', !mandatory);
     modal.classList.remove('opacity-0', 'pointer-events-none');
     content.classList.remove('scale-95');
     content.classList.add('scale-100');
@@ -2320,102 +2714,97 @@ document.addEventListener('DOMContentLoaded', () => {
     content.classList.add('scale-95');
   }
 
-  function initDeliveryMap() {
+  let dualDeliveryMapCtrl = null;
+  let deliveryMapUiBound = false;
+
+  async function initDeliveryMap() {
     if (!isDelivery) return;
     const mapContainer = document.getElementById('delivery-map');
     if (!mapContainer) return;
 
-    if (typeof L === 'undefined') {
-      setTimeout(initDeliveryMap, 300);
-      return;
+    const limraCoords = [LIMRA_COORDS.lat, LIMRA_COORDS.lng];
+    const existingLat = parseFloat(document.getElementById('order-latitude')?.value);
+    const existingLng = parseFloat(document.getElementById('order-longitude')?.value);
+    const hasExisting = Number.isFinite(existingLat) && Number.isFinite(existingLng);
+
+    if (!dualDeliveryMapCtrl) {
+      const apiKey = getActiveGoogleMapsKey();
+      if (!apiKey && typeof L === 'undefined') {
+        setTimeout(initDeliveryMap, 300);
+        return;
+      }
+
+      dualDeliveryMapCtrl = await mountInteractivePinMap(mapContainer, {
+        lat: hasExisting ? existingLat : limraCoords[0],
+        lng: hasExisting ? existingLng : limraCoords[1],
+        zoom: hasExisting ? 16 : 14,
+        apiKey,
+        hasInitialPin: hasExisting,
+        onPinChange: async (pos) => {
+          await updatePinnedLocation(pos);
+        }
+      });
+
+      if (!dualDeliveryMapCtrl) {
+        setTimeout(initDeliveryMap, 300);
+        return;
+      }
+
+      const engineBadge = document.getElementById('delivery-map-engine-badge');
+      if (engineBadge) {
+        engineBadge.textContent = dualDeliveryMapCtrl.engine === 'google_maps' ? 'Google Maps' : 'Leaflet Map';
+      }
     }
 
-    const limraCoords = [21.8603074, 87.4793798];
-
-    if (!deliveryMap) {
-      deliveryMap = L.map('delivery-map').setView(limraCoords, 14);
-      
-      streetLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 19,
-        attribution: '© OpenStreetMap contributors'
-      }).addTo(deliveryMap);
-
-      satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-        maxZoom: 19,
-        attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'
-      });
-
-      const restaurantIcon = L.icon({
-        iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-gold.png',
-        shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
-        iconSize: [25, 41],
-        iconAnchor: [12, 41],
-        popupAnchor: [1, -34],
-        shadowSize: [41, 41]
-      });
-
-      L.marker(limraCoords, { icon: restaurantIcon }).addTo(deliveryMap)
-        .bindPopup('<b>LIMRA Restaurant</b><br>Egra, Purba Medinipur')
-        .openPopup();
-
-      deliveryMap.on('click', async (e) => {
-        await updatePinnedLocation(e.latlng);
-      });
+    if (!deliveryMapUiBound) {
+      deliveryMapUiBound = true;
 
       // UI Overlays - Layer Switcher
       const layerBtn = document.getElementById('map-layer-toggle-btn');
       if (layerBtn) {
         layerBtn.addEventListener('click', () => {
-          if (currentMapLayer === 'street') {
-            deliveryMap.removeLayer(streetLayer);
-            satelliteLayer.addTo(deliveryMap);
-            currentMapLayer = 'satellite';
-            layerBtn.innerHTML = '🗺️';
-          } else {
-            deliveryMap.removeLayer(satelliteLayer);
-            streetLayer.addTo(deliveryMap);
-            currentMapLayer = 'street';
-            layerBtn.innerHTML = '🛰️';
-          }
+          const nextLayer = dualDeliveryMapCtrl?.toggleLayer?.();
+          currentMapLayer = nextLayer || (currentMapLayer === 'street' ? 'satellite' : 'street');
+          layerBtn.innerHTML = currentMapLayer === 'satellite' ? '🗺️' : '🛰️';
         });
       }
 
-      // UI Overlays - Locate Self
-      const locateSelfBtn = document.getElementById('map-locate-self-btn');
-      if (locateSelfBtn) {
-        locateSelfBtn.addEventListener('click', () => {
-          const statusEl = document.getElementById('distance-calc-status');
-          if (statusEl) {
-            statusEl.innerHTML = `⌛ Detecting your current GPS location...`;
-            statusEl.style.color = '#e2b13c';
-          }
+      const detectAndPinCurrentLocation = () => {
+        const statusEl = document.getElementById('distance-calc-status');
+        if (statusEl) {
+          statusEl.innerHTML = `⌛ Detecting your current GPS location...`;
+          statusEl.style.color = '#c8860a';
+        }
 
-          if (!navigator.geolocation) {
-            alert('Geolocation is not supported by your browser.');
-            if (statusEl) statusEl.innerHTML = `❌ Geolocation not supported`;
-            return;
-          }
+        if (!navigator.geolocation) {
+          showToast('Geolocation is not supported by your browser.', 'error');
+          if (statusEl) statusEl.innerHTML = `❌ Geolocation not supported`;
+          return;
+        }
 
-          navigator.geolocation.getCurrentPosition(
-            async (position) => {
-              const latlng = { lat: position.coords.latitude, lng: position.coords.longitude };
-              deliveryMap.setView(latlng, 16);
-              await updatePinnedLocation(latlng);
-            },
-            (error) => {
-              console.warn('GPS detection failed:', error);
-              alert('Could not detect your current location. Please check your browser permissions or manually tap the map to pin.');
-              if (statusEl) {
-                statusEl.innerHTML = `❌ Detection failed`;
-                statusEl.style.color = '#ef4444';
-              }
-            },
-            { enableHighAccuracy: true, timeout: 8000 }
-          );
-        });
-      }
+        navigator.geolocation.getCurrentPosition(
+          async (position) => {
+            const latlng = { lat: position.coords.latitude, lng: position.coords.longitude };
+            dualDeliveryMapCtrl?.setPin?.(latlng.lat, latlng.lng, 16, false);
+            await updatePinnedLocation(latlng);
+          },
+          (error) => {
+            console.warn('GPS detection failed:', error);
+            showToast('Could not detect your current location. Please check permissions or tap the map.', 'warning');
+            if (statusEl) {
+              statusEl.innerHTML = `❌ Detection failed`;
+              statusEl.style.color = '#dc2626';
+            }
+          },
+          { enableHighAccuracy: true, timeout: 10000 }
+        );
+      };
 
-      // Search Autocomplete
+      // UI Overlays - Locate Self & Prominent Header CTA
+      document.getElementById('map-locate-self-btn')?.addEventListener('click', detectAndPinCurrentLocation);
+      document.getElementById('map-use-current-location-bar-btn')?.addEventListener('click', detectAndPinCurrentLocation);
+
+      // Search Autocomplete (Google Places + Zones + Nominatim via searchLocationSuggestions)
       const searchInput = document.getElementById('map-search-input');
       const suggestionsBox = document.getElementById('map-search-suggestions');
       const clearSearchBtn = document.getElementById('map-clear-search-btn');
@@ -2437,34 +2826,41 @@ document.addEventListener('DOMContentLoaded', () => {
 
           searchTimeout = setTimeout(async () => {
             try {
-              // Focus query around Egra area by adding context to search if local
-              const query = val.toLowerCase().includes('egra') ? val : `${val}, Egra, Purba Medinipur`;
-              const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${encodeURIComponent(query)}`);
-              const data = await res.json();
-              
-              if (data && data.length > 0) {
-                suggestionsBox.innerHTML = data.map(item => `
-                  <div class="px-3 py-2 text-xs hover:bg-slate-50 cursor-pointer border-b border-slate-100 last:border-0 suggestion-item" 
-                       data-lat="${item.lat}" data-lng="${item.lon}" data-name="${escapeHtml(item.display_name)}">
-                    📍 ${escapeHtml(item.display_name)}
+              const items = await searchLocationSuggestions(val, {
+                apiKey: getActiveGoogleMapsKey(),
+                deliveryAreas: getAvailableDeliveryAreasList()
+              });
+
+              if (items && items.length > 0) {
+                suggestionsBox.innerHTML = items.map((item, idx) => `
+                  <div class="px-3 py-2 text-xs hover:bg-amber-50/70 cursor-pointer border-b border-stone-100 last:border-0 suggestion-item" data-sugg-idx="${idx}">
+                    📍 <strong>${escapeHtml(item.title || '')}</strong>
+                    <div class="text-[10px] text-stone-500 truncate">${escapeHtml(item.subtitle || item.address_line || '')}</div>
                   </div>
                 `).join('');
-                
+
                 suggestionsBox.classList.remove('hidden');
 
-                // Attach click listeners
                 suggestionsBox.querySelectorAll('.suggestion-item').forEach(el => {
                   el.addEventListener('click', async () => {
-                    const lat = parseFloat(el.getAttribute('data-lat'));
-                    const lng = parseFloat(el.getAttribute('data-lng'));
-                    const name = el.getAttribute('data-name');
-                    
-                    searchInput.value = name;
+                    const idx = Number(el.getAttribute('data-sugg-idx'));
+                    const chosen = items[idx];
+                    if (!chosen) return;
+                    searchInput.value = chosen.address_line || chosen.title || '';
                     suggestionsBox.classList.add('hidden');
-                    
-                    const latlng = { lat, lng };
-                    deliveryMap.setView(latlng, 16);
-                    await updatePinnedLocation(latlng);
+
+                    const resolved = await resolvePlaceCoordinates(chosen, {
+                      apiKey: getActiveGoogleMapsKey(),
+                      deliveryAreas: getAvailableDeliveryAreasList()
+                    });
+                    if (resolved && Number.isFinite(Number(resolved.latitude)) && Number.isFinite(Number(resolved.longitude))) {
+                      const latlng = { lat: Number(resolved.latitude), lng: Number(resolved.longitude) };
+                      dualDeliveryMapCtrl?.setPin?.(latlng.lat, latlng.lng, 16, false);
+                      await updatePinnedLocation(latlng);
+                    } else if (resolved?.address_line) {
+                      mapSelectedAddress = resolved.address_line;
+                      document.getElementById('map-selected-address').textContent = resolved.address_line;
+                    }
                   });
                 });
               } else {
@@ -2477,7 +2873,6 @@ document.addEventListener('DOMContentLoaded', () => {
           }, 300);
         });
 
-        // Hide suggestions when clicking outside
         document.addEventListener('click', (e) => {
           if (!e.target.closest('#map-search-input') && !e.target.closest('#map-search-suggestions')) {
             suggestionsBox.classList.add('hidden');
@@ -2496,8 +2891,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     // Prefill modal inputs if already confirmed
-    const existingLat = parseFloat(document.getElementById('order-latitude')?.value);
-    const existingLng = parseFloat(document.getElementById('order-longitude')?.value);
     const existingLandmark = document.getElementById('order-landmark')?.value;
     const existingNotes = document.getElementById('order-delivery-notes')?.value;
 
@@ -2509,38 +2902,22 @@ document.addEventListener('DOMContentLoaded', () => {
     }
 
     setTimeout(() => {
-      if (deliveryMap) {
-        deliveryMap.invalidateSize();
-        if (existingLat && existingLng) {
+      if (dualDeliveryMapCtrl) {
+        dualDeliveryMapCtrl.invalidateSize();
+        if (hasExisting) {
           const latlng = { lat: existingLat, lng: existingLng };
-          deliveryMap.setView(latlng, 16);
+          dualDeliveryMapCtrl.setPin(latlng.lat, latlng.lng, 16, false);
           updatePinnedLocation(latlng);
         } else {
-          deliveryMap.setView(limraCoords, 14);
+          dualDeliveryMapCtrl.setView(limraCoords[0], limraCoords[1], 14);
         }
       }
     }, 150);
   }
 
   async function updatePinnedLocation(latlng) {
-    const limraCoords = [21.8603074, 87.4793798];
-    const clientIcon = L.icon({
-      iconUrl: 'https://raw.githubusercontent.com/pointhi/leaflet-color-markers/master/img/marker-icon-2x-red.png',
-      shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/0.7.7/images/marker-shadow.png',
-      iconSize: [25, 41],
-      iconAnchor: [12, 41],
-      popupAnchor: [1, -34],
-      shadowSize: [41, 41]
-    });
-
-    if (!deliveryMarker) {
-      deliveryMarker = L.marker(latlng, { icon: clientIcon, draggable: true }).addTo(deliveryMap);
-      deliveryMarker.on('dragend', async () => {
-        await updatePinnedLocation(deliveryMarker.getLatLng());
-      });
-    } else {
-      deliveryMarker.setLatLng(latlng);
-    }
+    const limraCoords = [LIMRA_COORDS.lat, LIMRA_COORDS.lng];
+    dualDeliveryMapCtrl?.setPin?.(latlng.lat, latlng.lng, null, false);
 
     // Save selected coords in temporary state
     mapSelectedLat = latlng.lat;
@@ -2559,8 +2936,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
     const statusEl = document.getElementById('distance-calc-status');
     if (statusEl) {
-      statusEl.innerHTML = `⌛ Reverse geocoding location details...`;
-      statusEl.style.color = '#e2b13c';
+      statusEl.innerHTML = `⌛ Extracting address from GPS coordinates...`;
+      statusEl.style.color = '#c8860a';
     }
 
     try {
@@ -2568,25 +2945,70 @@ document.addEventListener('DOMContentLoaded', () => {
         apiKey: getActiveGoogleMapsKey(),
         deliveryAreas: getAvailableDeliveryAreasList()
       });
-      if (geoData && geoData.display_name) {
-        mapSelectedAddress = geoData.display_name;
-        document.getElementById('map-selected-address').textContent = geoData.display_name;
+      if (geoData && (geoData.formattedAddress || geoData.display_name)) {
+        mapSelectedAddress = geoData.formattedAddress || geoData.display_name;
+        document.getElementById('map-selected-address').textContent = mapSelectedAddress;
+        const fetchedInput = document.getElementById('map-fetched-address-input');
+        if (fetchedInput) fetchedInput.value = mapSelectedAddress;
         document.getElementById('map-selected-area').textContent = geoData.area || '—';
         document.getElementById('map-selected-city').textContent = geoData.city || '—';
         document.getElementById('map-selected-state').textContent = geoData.state || '—';
         document.getElementById('map-selected-zip').textContent = geoData.zip || '—';
 
+        const landmarkInput = document.getElementById('map-selected-landmark');
+        if (landmarkInput && !landmarkInput.value.trim() && geoData.landmark) {
+          landmarkInput.value = geoData.landmark;
+        }
+        if (geoData.delivery_area && geoData.delivery_area !== 'custom') {
+          selectedDeliveryArea = geoData.delivery_area;
+        }
+
+        // Live Distance (₹10/km) + Late-Night Fee Breakdown inside Location Modal
+        const mapFeeCalc = computeDistanceDeliveryFee({
+          latitude: latlng.lat,
+          longitude: latlng.lng,
+          subtotal: getCartSubtotal(),
+          config: liveDeliveryPricing
+        });
+        const mapFeeBox = document.getElementById('map-delivery-fee-breakdown');
+        const mapFeeLbl = document.getElementById('map-fee-breakdown-label');
+        const mapFeeTot = document.getElementById('map-fee-total-pill');
+        const mapLatePill = document.getElementById('map-late-night-pill');
+        const mapOutBox = document.getElementById('map-out-of-range-alert');
+        const mapOutTxt = document.getElementById('map-out-of-range-text');
+        const confirmBtn = document.getElementById('confirm-map-location-btn');
+
+        if (mapFeeBox) {
+          mapFeeBox.classList.remove('hidden');
+          if (mapFeeLbl) mapFeeLbl.textContent = mapFeeCalc.breakdownLabel;
+          if (mapFeeTot) mapFeeTot.textContent = mapFeeCalc.withinRange ? `Total: ₹${mapFeeCalc.totalDeliveryFee}` : 'Out of Range';
+          if (mapLatePill) {
+            mapLatePill.textContent = `🌙 Late-Night Surcharge: +₹${mapFeeCalc.lateNightFee}`;
+            mapLatePill.classList.toggle('hidden', !mapFeeCalc.isLateNight || mapFeeCalc.lateNightFee <= 0);
+          }
+          if (mapOutBox && mapOutTxt) {
+            mapOutBox.classList.toggle('hidden', mapFeeCalc.withinRange);
+            mapOutTxt.textContent = `⚠️ ${mapFeeCalc.distanceKm.toFixed(1)} km exceeds max ${mapFeeCalc.maxDistanceKm} km range.`;
+          }
+        }
+        if (confirmBtn) {
+          confirmBtn.disabled = !mapFeeCalc.withinRange;
+          confirmBtn.style.opacity = mapFeeCalc.withinRange ? '' : '0.55';
+        }
+
         if (statusEl) {
           const providerTag = geoData.provider === 'google_maps' ? 'Google Maps' : 'GPS Pin';
-          statusEl.innerHTML = `🟢 ${providerTag} pinned (Distance: ${deliveryKm.toFixed(1)} km)`;
-          statusEl.style.color = '#10b981';
+          statusEl.innerHTML = mapFeeCalc.withinRange
+            ? `🟢 ${providerTag} verified (${mapFeeCalc.distanceKm.toFixed(1)} km · Delivery ₹${mapFeeCalc.totalDeliveryFee})`
+            : `🔴 Out of delivery range (${mapFeeCalc.distanceKm.toFixed(1)} km > ${mapFeeCalc.maxDistanceKm} km)`;
+          statusEl.style.color = mapFeeCalc.withinRange ? '#15803d' : '#dc2626';
         }
       }
     } catch (e) {
       console.warn('Reverse geocode failed:', e);
       if (statusEl) {
         statusEl.innerHTML = `⚠️ Geocoding failed, coordinates saved.`;
-        statusEl.style.color = '#f59e0b';
+        statusEl.style.color = '#d97706';
       }
     }
   }
@@ -2721,8 +3143,10 @@ document.addEventListener('DOMContentLoaded', () => {
     const hoursBadge = document.getElementById('delivery-hours-badge');
     if (hoursBadge) {
       if (deliveryOpen) {
-        hoursBadge.textContent = 'Hours: 1:00 PM - 10:30 PM';
-        hoursBadge.className = 'text-[10px] font-semibold text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded';
+        hoursBadge.textContent = liveDeliveryPricing?.late_night_enabled
+          ? `10 AM – 11 PM · Late Night +₹${liveDeliveryPricing.late_night_surcharge}`
+          : 'Hours: 10:00 AM - 11:00 PM';
+        hoursBadge.className = 'text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded';
         hoursBadge.style.border = '1px solid rgba(16,185,129,0.15)';
       } else {
         hoursBadge.textContent = 'Closed (Pickup Only)';
@@ -2733,28 +3157,111 @@ document.addEventListener('DOMContentLoaded', () => {
 
     btnDeliver.addEventListener('click', () => {
       if (!isDeliveryAvailable()) {
-        alert('Sorry, delivery is only available between 1:00 PM and 10:30 PM. Please select Self Pickup.');
+        showToast('Delivery is currently outside service hours. Please select Self Pickup.', 'warning');
         return;
       }
       setDeliveryMode(true);
     });
     btnPickup.addEventListener('click',  () => setDeliveryMode(false));
 
-    if (openMapBtn) openMapBtn.addEventListener('click', openMapModal);
+    if (openMapBtn) openMapBtn.addEventListener('click', () => openMapModal({ mandatory: false }));
     if (closeMapBtn) closeMapBtn.addEventListener('click', closeMapModal);
+
+    // Readonly Map-fetched address field in Cart Drawer opens "Add Your Location" modal on tap
+    document.getElementById('order-address')?.addEventListener('click', () => {
+      if (isDelivery) openMapModal({ mandatory: false });
+    });
+
+    // Out-of-range "Switch to Self-Pickup" buttons in Cart Drawer & Location Modal
+    document.getElementById('cart-switch-pickup-btn')?.addEventListener('click', () => {
+      setDeliveryMode(false);
+      showToast('Switched to Self-Pickup (₹0 Delivery Fee)!', 'success');
+    });
+    document.getElementById('map-switch-pickup-btn')?.addEventListener('click', () => {
+      closeMapModal();
+      setDeliveryMode(false);
+      showToast('Switched to Self-Pickup (₹0 Delivery Fee)!', 'success');
+    });
+    document.getElementById('welcome-set-location-btn')?.addEventListener('click', () => {
+      setDeliveryMode(true);
+      openMapModal({ mandatory: false });
+    });
+
+    // 1-Tap Checkout "Use My Current Location" -> Auto-Extract Address & Save GPS Pin
+    const checkoutUseGpsBtn = document.getElementById('checkout-use-gps-btn');
+    if (checkoutUseGpsBtn) {
+      checkoutUseGpsBtn.addEventListener('click', () => {
+        if (!navigator.geolocation) {
+          showToast('Geolocation is not supported on this browser.', 'error');
+          return;
+        }
+        checkoutUseGpsBtn.disabled = true;
+        checkoutUseGpsBtn.innerHTML = '<span>⏳</span> Detecting GPS &amp; extracting address...';
+        navigator.geolocation.getCurrentPosition(
+          async (position) => {
+            try {
+              const lat = position.coords.latitude;
+              const lng = position.coords.longitude;
+              const geo = await reverseGeocodeCoordinates(lat, lng, {
+                apiKey: getActiveGoogleMapsKey(),
+                deliveryAreas: getAvailableDeliveryAreasList()
+              });
+              const extractedAddr = geo.formattedAddress || geo.display_name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+              const landmarkVal = geo.landmark || document.getElementById('order-landmark')?.value?.trim() || '';
+              applyActiveCustomerLocation({
+                address_line: extractedAddr,
+                delivery_area: geo.delivery_area || 'custom',
+                landmark: landmarkVal,
+                latitude: lat,
+                longitude: lng,
+                distanceKm: geo.distanceKm,
+                minOrder: geo.minOrder,
+                estimatedTime: geo.estimatedTime,
+                location_verified: true
+              }, { closeModal: false });
+              showToast('📍 Current location pinned & address auto-filled!', 'success');
+            } catch (err) {
+              showToast('GPS captured, please verify your street address.', 'info');
+            } finally {
+              checkoutUseGpsBtn.disabled = false;
+              checkoutUseGpsBtn.innerHTML = '<span>📍</span> Use My Current Location (Auto-Fill Address)';
+            }
+          },
+          () => {
+            checkoutUseGpsBtn.disabled = false;
+            checkoutUseGpsBtn.innerHTML = '<span>📍</span> Use My Current Location (Auto-Fill Address)';
+            showToast('Location permission denied. Please pin on map or type your address.', 'warning');
+          },
+          { enableHighAccuracy: true, timeout: 10000 }
+        );
+      });
+    }
     
     if (confirmMapBtn) {
-      confirmMapBtn.addEventListener('click', () => {
+      confirmMapBtn.addEventListener('click', async () => {
         if (!mapSelectedLat || !mapSelectedLng) {
-          alert('Please pin a location on the map first.');
+          showToast('Please fetch your current location or tap the map to drop a pin first.', 'warning');
           return;
         }
 
-        // Write values to checkout inputs
+        const feeCalc = computeDistanceDeliveryFee({
+          latitude: mapSelectedLat,
+          longitude: mapSelectedLng,
+          subtotal: getCartSubtotal(),
+          config: liveDeliveryPricing
+        });
+        if (!feeCalc.withinRange) {
+          showToast(`Location is ${feeCalc.distanceKm.toFixed(1)} km away (max ${feeCalc.maxDistanceKm} km). Please switch to Self-Pickup.`, 'warning');
+          return;
+        }
+
+        const resolvedAddr = mapSelectedAddress || document.getElementById('map-fetched-address-input')?.value?.trim() || `${mapSelectedLat.toFixed(5)}, ${mapSelectedLng.toFixed(5)}`;
+
+        // Write values to readonly checkout inputs
         const addressInput = document.getElementById('order-address');
-        if (addressInput && mapSelectedAddress) {
-          addressInput.value = mapSelectedAddress;
-          geocodeResolvedAddress = mapSelectedAddress;
+        if (addressInput) {
+          addressInput.value = resolvedAddr;
+          geocodeResolvedAddress = resolvedAddr;
         }
 
         const latInput = document.getElementById('order-latitude');
@@ -2780,18 +3287,62 @@ document.addEventListener('DOMContentLoaded', () => {
           verifiedInput.value = 'true';
         }
 
-        updateLocationBadge(true);
-        applyActiveCustomerLocation({
-          address_line: mapSelectedAddress || document.getElementById('order-address')?.value?.trim() || '',
-          delivery_area: selectedDeliveryArea || matchDeliveryAreaFromText(mapSelectedAddress, getAvailableDeliveryAreasList()).areaKey,
+        const resolvedArea = selectedDeliveryArea || matchDeliveryAreaFromText(resolvedAddr, getAvailableDeliveryAreasList()).areaKey || 'custom';
+        const verifiedEntry = {
+          id: userProfile?.default_address_id || 'primary-address',
+          label: 'Home',
+          address_line: resolvedAddr,
+          address: resolvedAddr,
+          delivery_area: resolvedArea,
           landmark: landmarkInput?.value?.trim() || '',
+          delivery_notes: notesInput?.value?.trim() || '',
           latitude: mapSelectedLat,
           longitude: mapSelectedLng,
-          distanceKm: deliveryKm,
-          location_verified: true
-        }, { closeModal: false });
+          distanceKm: feeCalc.distanceKm,
+          location_verified: true,
+          is_default: true
+        };
+
+        updateLocationBadge(true);
+        applyActiveCustomerLocation(verifiedEntry, { closeModal: false });
         updateCartUI();
         closeMapModal();
+
+        // Auto-save verified GPS location as default in logged-in customer's Address Book
+        if (currentUser && userProfile?.privacy_prefs?.save_addresses !== false) {
+          try {
+            const nextBook = upsertAddressInBook(userProfile?.addresses || [], verifiedEntry);
+            const defAddr = nextBook.find((a) => a.is_default) || nextBook[0];
+            userProfile = {
+              ...userProfile,
+              addresses: nextBook,
+              default_address_id: defAddr?.id || null,
+              address: defAddr?.address_line || resolvedAddr,
+              delivery_area: defAddr?.delivery_area || resolvedArea,
+              landmark: defAddr?.landmark || verifiedEntry.landmark,
+              delivery_notes: defAddr?.delivery_notes || verifiedEntry.delivery_notes,
+              latitude: mapSelectedLat,
+              longitude: mapSelectedLng,
+              location_verified: true
+            };
+            try { localStorage.setItem(USER_PROFILE_CACHE_KEY, JSON.stringify(userProfile)); } catch {}
+            const token = await getSessionAccessToken();
+            if (token) {
+              void saveCustomerProfileToServer(token, {
+                addresses: nextBook,
+                default_address_id: defAddr?.id || null
+              }).catch(() => {});
+            }
+            renderSavedAddressesList();
+          } catch {}
+        }
+
+        if (pendingMandatoryCheckout) {
+          pendingMandatoryCheckout = false;
+          showToast(`📍 Location verified (${feeCalc.distanceKm.toFixed(1)} km · ₹${feeCalc.totalDeliveryFee} delivery)! Tap Place Order to confirm.`, 'success', 4200);
+        } else {
+          showToast(`📍 Verified location saved (${feeCalc.distanceKm.toFixed(1)} km · Delivery ₹${feeCalc.totalDeliveryFee})`, 'success');
+        }
       });
     }
 
@@ -2846,6 +3397,19 @@ document.addEventListener('DOMContentLoaded', () => {
       if (btnDeliver) btnDeliver.style.cssText = 'border-color:var(--color-accent); background:var(--color-accent); color:#fff';
       if (btnPickup) btnPickup.style.cssText  = 'border-color:var(--color-border); color:var(--color-text-muted); background:transparent';
       if (addrBlock) addrBlock.style.display  = '';
+      // Restore distance from verified GPS coordinates if previously cleared by switching to Self-Pickup
+      const coords = getCurrentDeliveryCoords();
+      if (coords.latitude !== null && coords.longitude !== null) {
+        const restored = computeDistanceDeliveryFee({
+          latitude: coords.latitude,
+          longitude: coords.longitude,
+          subtotal: getCartSubtotal(),
+          config: liveDeliveryPricing
+        });
+        deliveryKm = restored.distanceKm;
+        const distInput = document.getElementById('order-distance');
+        if (distInput) distInput.value = deliveryKm.toFixed(1);
+      }
     } else {
       if (btnDeliver) {
         if (!isDeliveryAvailable()) {
@@ -3126,7 +3690,18 @@ document.addEventListener('DOMContentLoaded', () => {
           if (details.distance !== undefined) {
             deliveryKm = details.distance;
             const distInput = document.getElementById('order-distance');
-            if (distInput) distInput.value = details.distance.toFixed(1);
+            if (distInput) distInput.value = Number(details.distance || 0).toFixed(1);
+          }
+          if (Number.isFinite(Number(details.latitude)) && Number.isFinite(Number(details.longitude))) {
+            const latEl = document.getElementById('order-latitude');
+            const lngEl = document.getElementById('order-longitude');
+            const verEl = document.getElementById('order-location-verified');
+            if (latEl) latEl.value = String(details.latitude);
+            if (lngEl) lngEl.value = String(details.longitude);
+            if (verEl) verEl.value = 'true';
+            mapSelectedLat = Number(details.latitude);
+            mapSelectedLng = Number(details.longitude);
+            updateLocationBadge(true);
           }
           updateCartUI();
           alert('Saved details loaded successfully!');
@@ -3376,19 +3951,19 @@ document.addEventListener('DOMContentLoaded', () => {
       if (currentStatus === 'cancelled') {
         circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-red-500 bg-red-50 text-red-600 text-[10px] font-bold step-circle z-10';
         circle.innerHTML = '✕';
-        title.className = 'text-xs font-bold text-red-500 step-title';
+        title.className = 'text-xs font-bold text-red-600 step-title';
       } else if (idx < currentIndex) {
-        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-emerald-600 bg-emerald-600 text-white text-[10px] font-bold step-circle z-10';
+        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-emerald-700 bg-emerald-700 text-white text-[10px] font-bold step-circle z-10';
         circle.innerHTML = '✓';
-        title.className = 'text-xs font-bold text-emerald-700 step-title';
+        title.className = 'text-xs font-bold text-emerald-800 step-title';
       } else if (idx === currentIndex) {
-        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-emerald-500 bg-white text-emerald-600 text-[10px] font-bold step-circle active-step animate-pulse z-10';
+        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-amber-600 bg-amber-50 text-amber-800 text-[10px] font-black step-circle active-step animate-pulse z-10';
         circle.innerHTML = (idx + 1).toString();
-        title.className = 'text-xs font-bold text-emerald-700 step-title';
+        title.className = 'text-xs font-extrabold text-amber-800 step-title';
       } else {
-        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-slate-200 bg-white text-slate-400 text-[10px] font-bold step-circle z-10';
+        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-stone-300 bg-white text-stone-400 text-[10px] font-bold step-circle z-10';
         circle.innerHTML = (idx + 1).toString();
-        title.className = 'text-xs font-bold text-slate-400 step-title';
+        title.className = 'text-xs font-bold text-stone-400 step-title';
       }
     });
 
@@ -3398,7 +3973,7 @@ document.addEventListener('DOMContentLoaded', () => {
         progressLine.style.background = '#fecaca';
       } else {
         const percent = currentIndex >= 0 ? (currentIndex / 4) * 100 : 0;
-        progressLine.style.background = `linear-gradient(to bottom, #10b981 ${percent}%, #e2e8f0 ${percent}%)`;
+        progressLine.style.background = `linear-gradient(to bottom, #c8860a ${percent}%, #e7e0d6 ${percent}%)`;
       }
     }
 
@@ -3458,20 +4033,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (repBtn) {
       repBtn.onclick = () => {
         const itms = state.orderData?.items || state.orderData?.order_items || [];
-        if (itms.length > 0) {
-          cart = itms.map(it => ({
-            id: it.menu_item_id || 'reorder-' + (it.item_name || it.name),
-            name: it.item_name || it.name,
-            price: Number(it.unit_price || (it.line_total / (it.quantity || 1)) || 0),
-            qty: Number(it.quantity || it.qty || 1)
-          }));
-          updateCartUI();
-          unsubscribeFromOrderUpdates();
-          openCart();
-          showToast('Items added to cart! Proceed to checkout.', 'success');
-        } else {
-          openCart();
-        }
+        unsubscribeFromOrderUpdates();
+        reorderItemsToCart(itms);
       };
     }
 
@@ -3581,9 +4144,13 @@ document.addEventListener('DOMContentLoaded', () => {
 
   // Place order (saved to admin dashboard)
   document.getElementById('place-order-btn').addEventListener('click', async () => {
+    if (!storeAcceptingOnlineOrders) {
+      showToast('LIMRA Kitchen is currently paused for online orders. Please check back soon or call 097390 83418.', 'warning', 4500);
+      return;
+    }
     if (cart.length === 0) { alert('Your cart is empty! Add some items first.'); return; }
     if (isDelivery && !isDeliveryAvailable()) {
-      alert('Sorry, delivery is only available between 1:00 PM and 10:30 PM. Please select Self Pickup.');
+      showToast('Delivery is currently outside service hours. Please select Self Pickup.', 'warning', 4500);
       return;
     }
     const name    = document.getElementById('order-customer-name').value.trim();
@@ -3620,37 +4187,55 @@ document.addEventListener('DOMContentLoaded', () => {
       return;
     }
     
-    // Bounds check and sanitize coordinates for delivery to prevent layout or map injection errors
+    // Mandatory Map-Fetched GPS Location Gate on Delivery Orders + Distance Range Validation
     let validatedLat = null;
     let validatedLng = null;
+    let deliveryFeeBreakdown = getDeliveryFeeBreakdown({ latitude: lat, longitude: lng, distanceKm: km, subtotal });
+
     if (isDelivery) {
-      if (!address) {
-        alert('Please enter your delivery address.');
+      const hasValidCoords = lat !== null && !isNaN(lat) && lng !== null && !isNaN(lng);
+      if (!address || !hasValidCoords || !locationVerified) {
+        showToast('📍 Please fetch your current GPS location or pin it on the map to verify your delivery address & fee.', 'warning', 4500);
+        openMapModal({ mandatory: true });
         return;
       }
-      if (lat !== null && !isNaN(lat) && lng !== null && !isNaN(lng)) {
-        if (lat < 21.0 || lat > 23.0 || lng < 86.5 || lng > 88.5) {
-          alert('Invalid delivery coordinates. Pinned location must be within Egra region (Lat: 21.0 - 23.0, Lng: 86.5 - 88.5).');
-          return;
-        }
-        validatedLat = parseFloat(lat.toFixed(6));
-        validatedLng = parseFloat(lng.toFixed(6));
+      if (lat < 21.0 || lat > 23.0 || lng < 86.5 || lng > 88.5) {
+        showToast('Pinned location must be within the Egra service region. Please re-pin on the map.', 'error');
+        openMapModal({ mandatory: true });
+        return;
+      }
+      validatedLat = parseFloat(lat.toFixed(6));
+      validatedLng = parseFloat(lng.toFixed(6));
+      deliveryFeeBreakdown = computeDistanceDeliveryFee({
+        latitude: validatedLat,
+        longitude: validatedLng,
+        subtotal,
+        config: liveDeliveryPricing
+      });
+      if (!deliveryFeeBreakdown.withinRange) {
+        showToast(`Sorry, your location is ${deliveryFeeBreakdown.distanceKm.toFixed(1)} km away (max ${deliveryFeeBreakdown.maxDistanceKm} km). Please switch to Self-Pickup!`, 'warning', 5000);
+        return;
       }
     }
 
+    const effectiveKm = isDelivery ? deliveryFeeBreakdown.distanceKm : 0;
+    const effectiveLateNightFee = isDelivery ? deliveryFeeBreakdown.lateNightFee : 0;
     const emailNote = email ? `[EMAIL: ${email}]` : '';
     const paymentNote = payment ? `[PAYMENT: ${payment}]` : '';
-    const deliveryNote = isDelivery
-      ? `[DELIVERY] Address: ${address} | Selected Area: ${selectedDeliveryArea ? (selectedDeliveryArea.charAt(0).toUpperCase() + selectedDeliveryArea.slice(1)) : 'Custom'} | Distance: ${km.toFixed(1)} km | Delivery charge: ₹${charge}`
-      : '[SELF PICKUP]';
     const finalTaxes = getTaxesAmount();
-    const finalCharge = isDelivery ? getDeliveryCharge(km) : 0;
+    const finalCharge = isDelivery ? deliveryFeeBreakdown.totalDeliveryFee : 0;
     const finalDiscount = getCouponDiscountAmount();
+    const deliveryNote = isDelivery
+      ? `[DELIVERY] Address: ${address} | Selected Area: ${selectedDeliveryArea ? (selectedDeliveryArea.charAt(0).toUpperCase() + selectedDeliveryArea.slice(1)) : 'GPS Pin'} | Distance: ${effectiveKm.toFixed(1)} km | Delivery charge: ₹${finalCharge}${effectiveLateNightFee > 0 ? ` (incl. Late Night ₹${effectiveLateNightFee})` : ''}`
+      : '[SELF PICKUP]';
 
     const taxNote = `[CGST: 2.5%] [SGST: 2.5%]`;
     const discountNote = finalDiscount > 0 ? `[DISCOUNT_PCT: ${appliedCoupon ? appliedCoupon.discount_pct : 0}%] [DISCOUNT_AMT: ${finalDiscount}]` : '';
     const feeNote = finalCharge > 0 ? `[DELIVERY_FEE: ${finalCharge}]` : '';
-    const combinedNotes = [deliveryNote, emailNote, paymentNote, taxNote, discountNote, feeNote, notes].filter(Boolean).join(' | ');
+    const distTagNote = isDelivery && effectiveKm > 0 ? `[DISTANCE_KM: ${effectiveKm.toFixed(1)}]` : '';
+    const lateTagNote = isDelivery && effectiveLateNightFee > 0 ? `[LATE_NIGHT_FEE: ${effectiveLateNightFee}]` : '';
+    const gpsTagNote = isDelivery && validatedLat !== null && validatedLng !== null ? `[GPS: ${validatedLat},${validatedLng}]` : '';
+    const combinedNotes = [deliveryNote, emailNote, paymentNote, taxNote, discountNote, feeNote, distTagNote, lateTagNote, gpsTagNote, notes].filter(Boolean).join(' | ');
 
     const btn = document.getElementById('place-order-btn');
     const statusEl = document.getElementById('order-status-msg');
@@ -3684,7 +4269,7 @@ document.addEventListener('DOMContentLoaded', () => {
           ? `[PAYMENT: Online (Razorpay) - PAID (Txn: ${utrVal})]`
           : `[PAYMENT: ${payment} - UNPAID]`;
 
-        const updatedCombinedNotes = [deliveryNote, emailNote, paymentNote, taxNote, discountNote, feeNote, notes].filter(Boolean).join(' | ');
+        const updatedCombinedNotes = [deliveryNote, emailNote, paymentNote, taxNote, discountNote, feeNote, distTagNote, lateTagNote, gpsTagNote, notes].filter(Boolean).join(' | ');
 
         const order = await saveOrder({
           customerName: name,
@@ -3695,7 +4280,10 @@ document.addEventListener('DOMContentLoaded', () => {
           longitude: validatedLng,
           landmark: landmark,
           deliveryNotes: deliveryNotes,
-          locationVerified: locationVerified,
+          locationVerified: isDelivery ? true : locationVerified,
+          distance_km: effectiveKm,
+          delivery_fee: finalCharge,
+          late_night_fee: effectiveLateNightFee,
           orderType: isDelivery ? 'delivery' : 'pickup',
           paymentMethod: finalPaymentMethod,
           paymentStatus: finalPaymentStatus,
@@ -3784,15 +4372,19 @@ document.addEventListener('DOMContentLoaded', () => {
         }
         statusEl.classList.remove('hidden');
 
-        // Save customer details to localStorage for future orders
+        // Save customer details to localStorage for future orders (including verified GPS pin!)
         const savedDetails = {
           name,
           phone,
           email,
           address,
           landmark,
+          delivery_notes: deliveryNotes,
+          latitude: validatedLat,
+          longitude: validatedLng,
+          location_verified: Boolean(isDelivery && validatedLat !== null && validatedLng !== null),
           isDelivery,
-          distance: km,
+          distance: effectiveKm,
           selectedDeliveryArea
         };
         localStorage.setItem('limra-customer-details', JSON.stringify(savedDetails));
@@ -4010,6 +4602,15 @@ document.addEventListener('DOMContentLoaded', () => {
               customerPhone: phone,
               amount: amountInPaise,
               currency: 'INR',
+              orderType: isDelivery ? 'delivery' : 'pickup',
+              latitude: validatedLat,
+              longitude: validatedLng,
+              distanceKm: effectiveKm,
+              deliveryFee: finalCharge,
+              delivery_fee: finalCharge,
+              lateNightFee: effectiveLateNightFee,
+              late_night_fee: effectiveLateNightFee,
+              couponCode: appliedCoupon?.code || null,
               receipt: 'rec_' + Date.now().toString().substring(5)
             })
           });
@@ -4228,7 +4829,6 @@ document.addEventListener('DOMContentLoaded', () => {
   initBlinkitLocationGate();
   initAuthPanel();
   initCustomerNotifications();
-  initSalesReportHub();
 
   // Sync Party Booking Budget Range Slider dynamically
   const slider = document.getElementById('party-budget-slider');
@@ -4321,7 +4921,16 @@ window.closeMenuLightbox = function(e) {
 };
 
 document.addEventListener('keydown', function(e) {
-  if (e.key === 'Escape') window.closeMenuPhoto();
+  if (e.key !== 'Escape') return;
+  window.closeMenuPhoto();
+  const blinkitModal = document.getElementById('blinkit-location-modal');
+  if (blinkitModal && !blinkitModal.classList.contains('pointer-events-none')) {
+    closeBlinkitLocationModal();
+  }
+  const authDrawer = document.getElementById('auth-drawer');
+  if (authDrawer && authDrawer.classList.contains('open') && typeof closeAuthDrawer === 'function') {
+    closeAuthDrawer();
+  }
 });
 
 // ═══════════════════════════════════════
@@ -4333,6 +4942,73 @@ let publicMapsConfig = {
   restaurantCoords: LIMRA_COORDS,
   deliveryAreas: []
 };
+let pendingBlinkitLocation = null;
+
+function reorderItemsToCart(rawItems) {
+  const orderItems = Array.isArray(rawItems) ? rawItems : [];
+  if (orderItems.length === 0) {
+    if (typeof closeAuthDrawer === 'function') closeAuthDrawer();
+    openCart();
+    return;
+  }
+
+  const combinedMenu = getAllCombinedMenuItems();
+  const newCart = [];
+  let unavailableCount = 0;
+
+  orderItems.forEach((it) => {
+    const qty = Math.max(1, Number(it.quantity || it.qty || 1));
+    const rawId = it.menu_item_id || it.id || '';
+    const rawName = String(it.item_name || it.name || '').replace(/^🍱\s*\[COMBO\]\s*/i, '').trim();
+    const matched = combinedMenu.find((m) =>
+      (rawId && String(m.id) === String(rawId)) ||
+      (rawName && String(m.name || '').trim().toLowerCase() === rawName.toLowerCase())
+    );
+
+    if (matched) {
+      if (matched.available === false) {
+        unavailableCount++;
+        return;
+      }
+      const existing = newCart.find((c) => String(c.id) === String(matched.id));
+      if (existing) {
+        existing.qty += qty;
+      } else {
+        newCart.push({
+          id: matched.id,
+          name: matched.name,
+          price: Number(matched.price || 0),
+          qty,
+          gst_applicable: matched.gst_applicable !== false
+        });
+      }
+    } else if (rawName) {
+      const unitPrice = Number(it.unit_price ?? it.price ?? (it.line_total ? Number(it.line_total) / qty : 0)) || 0;
+      newCart.push({
+        id: rawId || `reorder-${rawName.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`,
+        name: rawName,
+        price: unitPrice,
+        qty,
+        gst_applicable: it.gst_applicable !== false
+      });
+    }
+  });
+
+  if (newCart.length === 0) {
+    showToast('Those dishes are currently unavailable on the menu.', 'error');
+    return;
+  }
+
+  antigravityCartStore.state = { items: newCart };
+  updateCartUI();
+  if (typeof closeAuthDrawer === 'function') closeAuthDrawer();
+  openCart();
+  if (unavailableCount > 0) {
+    showToast(`Added ${newCart.length} item(s) to cart (${unavailableCount} unavailable skipped).`, 'info');
+  } else {
+    showToast(`Added ${newCart.length} item(s) to cart! Proceed to checkout.`, 'success');
+  }
+}
 
 function getActiveGoogleMapsKey() {
   const envKey = (typeof import.meta !== 'undefined' && import.meta.env?.VITE_GOOGLE_MAPS_API_KEY) || '';
@@ -4387,6 +5063,12 @@ function applyActiveCustomerLocation(locObj, options = {}) {
     ? matchDeliveryAreaFromText(locObj.delivery_area, zones)
     : matchDeliveryAreaFromText(locObj.address_line || locObj.address || '', zones);
 
+  const validGps = parseValidGpsPair(locObj.latitude, locObj.longitude);
+  const latNum = validGps ? validGps.latitude : null;
+  const lngNum = validGps ? validGps.longitude : null;
+  const computedDist = locObj.distanceKm || (validGps ? computeHaversineKmSafe(latNum, lngNum) : 0);
+
+  const hasVerifiedGpsCoords = Boolean(validGps);
   const normalizedLoc = {
     id: locObj.id || null,
     label: locObj.label || 'Other',
@@ -4394,10 +5076,13 @@ function applyActiveCustomerLocation(locObj, options = {}) {
     address: String(locObj.address_line || locObj.address || matched.areaLabel || '').trim(),
     delivery_area: locObj.delivery_area || matched.areaKey || 'custom',
     landmark: String(locObj.landmark || '').trim(),
-    latitude: locObj.latitude ?? null,
-    longitude: locObj.longitude ?? null,
-    distanceKm: locObj.distanceKm || (locObj.latitude && locObj.longitude ? computeHaversineKmSafe(locObj.latitude, locObj.longitude) : 0),
-    location_verified: Boolean(locObj.location_verified !== false)
+    delivery_notes: String(locObj.delivery_notes || '').trim(),
+    latitude: latNum,
+    longitude: lngNum,
+    distanceKm: computedDist,
+    minOrder: Number(locObj.minOrder ?? matched.minOrder ?? 0),
+    estimatedTime: String(locObj.estimatedTime || matched.estimatedTime || '20-35 min'),
+    location_verified: Boolean(hasVerifiedGpsCoords && locObj.location_verified !== false)
   };
 
   try {
@@ -4420,24 +5105,28 @@ function applyActiveCustomerLocation(locObj, options = {}) {
     addrInput.value = normalizedLoc.address_line;
   }
   const landmarkEl = document.getElementById('order-landmark');
-  if (landmarkEl && normalizedLoc.landmark) {
-    landmarkEl.value = normalizedLoc.landmark;
+  if (landmarkEl) {
+    landmarkEl.value = normalizedLoc.landmark || '';
+  }
+  const deliveryNotesEl = document.getElementById('order-delivery-notes');
+  if (deliveryNotesEl && locObj.delivery_notes !== undefined) {
+    deliveryNotesEl.value = String(locObj.delivery_notes || '').trim();
   }
   const latEl = document.getElementById('order-latitude');
   const lngEl = document.getElementById('order-longitude');
-  if (latEl && normalizedLoc.latitude !== null) {
-    latEl.value = normalizedLoc.latitude;
-    mapSelectedLat = Number(normalizedLoc.latitude);
+  if (latEl) {
+    latEl.value = latNum !== null ? String(latNum) : '';
   }
-  if (lngEl && normalizedLoc.longitude !== null) {
-    lngEl.value = normalizedLoc.longitude;
-    mapSelectedLng = Number(normalizedLoc.longitude);
+  if (lngEl) {
+    lngEl.value = lngNum !== null ? String(lngNum) : '';
   }
-  if (normalizedLoc.distanceKm > 0) {
-    deliveryKm = Number(normalizedLoc.distanceKm);
-    const distInput = document.getElementById('order-distance');
-    if (distInput) distInput.value = deliveryKm.toFixed(1);
-  }
+  mapSelectedLat = latNum;
+  mapSelectedLng = lngNum;
+
+  deliveryKm = normalizedLoc.distanceKm > 0 ? Number(normalizedLoc.distanceKm) : 0;
+  const distInput = document.getElementById('order-distance');
+  if (distInput) distInput.value = deliveryKm > 0 ? deliveryKm.toFixed(1) : '0';
+
   const verifiedEl = document.getElementById('order-location-verified');
   if (verifiedEl) verifiedEl.value = normalizedLoc.location_verified ? 'true' : 'false';
 
@@ -4454,24 +5143,139 @@ function computeHaversineKmSafe(lat, lng) {
   return Math.min(50, Math.max(0.1, haversineDistance(LIMRA_COORDS.lat, LIMRA_COORDS.lng, Number(lat), Number(lng))));
 }
 
+function renderBlinkitPreviewCard(locObj) {
+  const card = document.getElementById('blinkit-preview-card');
+  if (!card) return;
+  if (!locObj || (!locObj.delivery_area && !locObj.address_line && !locObj.address)) {
+    card.classList.add('hidden');
+    return;
+  }
+
+  const zones = getAvailableDeliveryAreasList();
+  const matched = locObj.delivery_area && locObj.delivery_area !== 'custom'
+    ? matchDeliveryAreaFromText(locObj.delivery_area, zones)
+    : matchDeliveryAreaFromText(locObj.address_line || locObj.address || '', zones);
+
+  const areaEl = document.getElementById('blinkit-preview-area');
+  const addrEl = document.getElementById('blinkit-preview-address');
+  const coordsEl = document.getElementById('blinkit-preview-coords');
+  const feeEl = document.getElementById('blinkit-preview-fee');
+  const minEl = document.getElementById('blinkit-preview-min-order');
+  const etaEl = document.getElementById('blinkit-preview-eta');
+  const landmarkInput = document.getElementById('blinkit-preview-landmark');
+
+  const isCustomZone = matched.isCustom || String(locObj.delivery_area || '').toLowerCase() === 'custom';
+  const areaTitle = !isCustomZone ? matched.areaLabel : 'Custom / GPS Zone';
+  const previewGps = parseValidGpsPair(locObj.latitude, locObj.longitude);
+  const distKm = locObj.distanceKm || (previewGps ? computeHaversineKmSafe(previewGps.latitude, previewGps.longitude) : 0);
+  const liveCalc = previewGps || distKm > 0
+    ? computeDistanceDeliveryFee({
+        latitude: previewGps ? previewGps.latitude : null,
+        longitude: previewGps ? previewGps.longitude : null,
+        distanceKm: distKm || null,
+        subtotal: getCartSubtotal(),
+        config: liveDeliveryPricing
+      })
+    : null;
+  const feeValue = liveCalc
+    ? (!liveCalc.withinRange
+      ? `Out of Delivery Zone (Max ${liveCalc.maxDistanceKm} km)`
+      : `₹${liveCalc.totalDeliveryFee}${liveCalc.distanceKm > 0 ? ` (${liveCalc.distanceKm.toFixed(1)} km${liveCalc.lateNightFee > 0 ? ' + 🌙' : ''})` : ''}`)
+    : (!isCustomZone && matched.deliveryFee !== null
+      ? `₹${matched.deliveryFee}`
+      : `₹${liveDeliveryPricing.per_km_rate} / km`);
+  const minOrderVal = Number(locObj.minOrder ?? matched.minOrder ?? 0);
+  const etaVal = locObj.estimatedTime || matched.estimatedTime || '20-35 min';
+
+  if (areaEl) areaEl.textContent = areaTitle;
+  if (addrEl) addrEl.textContent = locObj.address_line || locObj.address || areaTitle;
+  if (coordsEl) {
+    if (locObj.latitude !== null && locObj.latitude !== undefined && locObj.longitude !== null && locObj.longitude !== undefined) {
+      coordsEl.textContent = `📍 GPS ${Number(locObj.latitude).toFixed(4)}, ${Number(locObj.longitude).toFixed(4)}`;
+      coordsEl.classList.remove('hidden');
+    } else {
+      coordsEl.classList.add('hidden');
+    }
+  }
+  if (feeEl) feeEl.textContent = feeValue;
+  if (minEl) minEl.textContent = minOrderVal > 0 ? `₹${minOrderVal}` : 'No Min';
+  if (etaEl) etaEl.textContent = etaVal;
+  if (landmarkInput) landmarkInput.value = locObj.landmark || '';
+
+  const zoneWarnEl = document.getElementById('blinkit-preview-zone-warning');
+  if (zoneWarnEl) {
+    if (liveCalc && !liveCalc.withinRange) {
+      zoneWarnEl.textContent = `⚠️ ${liveCalc.distanceKm.toFixed(1)} km exceeds our max ${liveCalc.maxDistanceKm} km delivery radius. You can switch to Self-Pickup!`;
+      zoneWarnEl.classList.remove('hidden');
+    } else if (liveCalc && liveCalc.isLateNight && liveCalc.lateNightFee > 0) {
+      zoneWarnEl.textContent = `🌙 ${liveCalc.breakdownLabel}`;
+      zoneWarnEl.classList.remove('hidden');
+    } else {
+      const validation = validateDeliveryZoneSelection({ ...locObj, distanceKm: distKm }, zones, liveDeliveryPricing.max_delivery_distance_km);
+      if (validation.outOfZone) {
+        zoneWarnEl.textContent = `⚠️ ${validation.message}`;
+        zoneWarnEl.classList.remove('hidden');
+      } else {
+        zoneWarnEl.textContent = '';
+        zoneWarnEl.classList.add('hidden');
+      }
+    }
+  }
+
+  card.classList.remove('hidden');
+}
+
+function setPendingBlinkitLocation(locObj) {
+  if (!locObj) return;
+  const zones = getAvailableDeliveryAreasList();
+  const matched = locObj.delivery_area && locObj.delivery_area !== 'custom'
+    ? matchDeliveryAreaFromText(locObj.delivery_area, zones)
+    : matchDeliveryAreaFromText(locObj.address_line || locObj.address || '', zones);
+
+  pendingBlinkitLocation = {
+    ...locObj,
+    delivery_area: locObj.delivery_area || matched.areaKey || 'custom',
+    minOrder: locObj.minOrder ?? matched.minOrder ?? 0,
+    estimatedTime: locObj.estimatedTime || matched.estimatedTime || '20-35 min',
+    location_verified: true
+  };
+  renderBlinkitPreviewCard(pendingBlinkitLocation);
+}
+
 function openBlinkitLocationModal() {
   const modal = document.getElementById('blinkit-location-modal');
   const card = document.getElementById('blinkit-location-card');
   if (!modal || !card) return;
   renderBlinkitLocationModalLists();
+
+  let currentLoc = null;
+  try {
+    currentLoc = JSON.parse(localStorage.getItem(ACTIVE_LOCATION_STORAGE_KEY) || 'null');
+  } catch (e) {}
+  if (currentLoc) {
+    pendingBlinkitLocation = currentLoc;
+    renderBlinkitPreviewCard(currentLoc);
+  } else {
+    pendingBlinkitLocation = null;
+    renderBlinkitPreviewCard(null);
+  }
+
   const apiKey = getActiveGoogleMapsKey();
   if (apiKey) {
     loadGoogleMapsSdk(apiKey).catch(() => {});
   }
+  modal.setAttribute('aria-hidden', 'false');
   modal.classList.remove('opacity-0', 'pointer-events-none');
   card.classList.remove('scale-95');
   card.classList.add('scale-100');
+  setTimeout(() => document.getElementById('blinkit-location-search')?.focus(), 120);
 }
 
 function closeBlinkitLocationModal() {
   const modal = document.getElementById('blinkit-location-modal');
   const card = document.getElementById('blinkit-location-card');
   if (!modal || !card) return;
+  modal.setAttribute('aria-hidden', 'true');
   modal.classList.add('opacity-0', 'pointer-events-none');
   card.classList.remove('scale-100');
   card.classList.add('scale-95');
@@ -4500,7 +5304,7 @@ function renderBlinkitLocationModalLists() {
         const icon = addr.label === 'Work' ? '🏢' : (addr.label === 'Home' ? '🏠' : '📍');
         const areaText = addr.delivery_area ? addr.delivery_area.toUpperCase() : 'GPS';
         return `
-          <button type="button" class="blinkit-saved-addr-pick w-full text-left p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 transition-all flex items-start justify-between gap-2" data-addr-id="${escapeHtml(addr.id)}">
+          <button type="button" class="blinkit-saved-addr-pick w-full text-left p-2.5 rounded-xl border border-slate-200 hover:border-emerald-500 hover:bg-emerald-50/40 transition-all flex items-start justify-between gap-2 cursor-pointer" data-addr-id="${escapeHtml(addr.id)}">
             <div class="min-w-0">
               <div class="flex items-center gap-1.5 text-xs font-extrabold text-slate-900">
                 <span>${icon}</span>
@@ -4510,7 +5314,7 @@ function renderBlinkitLocationModalLists() {
               </div>
               <p class="text-[11px] text-slate-500 truncate mt-0.5">${escapeHtml(addr.address_line || addr.address || addr.delivery_area)}</p>
             </div>
-            <span class="text-[11px] font-bold text-emerald-700 shrink-0">Select ➔</span>
+            <span class="text-[11px] font-bold text-emerald-700 shrink-0">Preview ➔</span>
           </button>
         `;
       }).join('');
@@ -4519,8 +5323,7 @@ function renderBlinkitLocationModalLists() {
         btn.addEventListener('click', () => {
           const picked = book.find((a) => String(a.id) === String(btn.dataset.addrId));
           if (picked) {
-            applyActiveCustomerLocation({ ...picked, location_verified: true });
-            showToast(`Delivering to ${picked.label} (${picked.delivery_area || 'Saved'})`, 'success');
+            setPendingBlinkitLocation({ ...picked, location_verified: true });
           }
         });
       });
@@ -4536,9 +5339,11 @@ function renderBlinkitLocationModalLists() {
     chipsEl.innerHTML = zones.map((z) => {
       const zName = String(z.name || '').trim();
       const fee = Number(z.delivery_fee ?? z.charge ?? 0);
+      const minOrder = Number(z.min_order ?? 0);
+      const eta = z.estimated_time || '20-35 min';
       const isSelected = selectedDeliveryArea && selectedDeliveryArea.toLowerCase() === zName.toLowerCase();
       return `
-        <button type="button" class="blinkit-zone-chip px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all ${isSelected ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-slate-50 hover:bg-emerald-50 text-slate-700 border-slate-200'}" data-zone-name="${escapeHtml(zName)}" data-zone-fee="${fee}">
+        <button type="button" class="blinkit-zone-chip px-2.5 py-1.5 rounded-xl text-[11px] font-bold border transition-all cursor-pointer ${isSelected ? 'bg-emerald-600 text-white border-emerald-600 shadow-xs' : 'bg-slate-50 hover:bg-emerald-50 text-slate-700 border-slate-200'}" data-zone-name="${escapeHtml(zName)}" data-zone-fee="${fee}" data-zone-min="${minOrder}" data-zone-eta="${escapeHtml(eta)}">
           📍 ${escapeHtml(zName)} <span class="opacity-80">(₹${fee})</span>
         </button>
       `;
@@ -4547,24 +5352,42 @@ function renderBlinkitLocationModalLists() {
     chipsEl.querySelectorAll('.blinkit-zone-chip').forEach((chip) => {
       chip.addEventListener('click', () => {
         const zName = chip.dataset.zoneName || '';
-        applyActiveCustomerLocation({
+        setPendingBlinkitLocation({
           label: 'Other',
           delivery_area: zName.toLowerCase(),
           address_line: `${zName}, Egra, Purba Medinipur`,
+          minOrder: Number(chip.dataset.zoneMin || 0),
+          estimatedTime: chip.dataset.zoneEta || '20-35 min',
+          latitude: null,
+          longitude: null,
           location_verified: true
         });
-        showToast(`Location set to ${zName} (Delivery ₹${chip.dataset.zoneFee || 0})`, 'success');
       });
     });
   }
 }
 
 async function initBlinkitLocationGate() {
-  updateHeaderLocationDisplay();
+  try {
+    const savedLoc = JSON.parse(localStorage.getItem(ACTIVE_LOCATION_STORAGE_KEY) || 'null');
+    if (savedLoc && (savedLoc.delivery_area || savedLoc.address_line || savedLoc.address)) {
+      applyActiveCustomerLocation(savedLoc, { closeModal: false });
+    } else {
+      updateHeaderLocationDisplay();
+    }
+  } catch (e) {
+    updateHeaderLocationDisplay();
+  }
 
   fetchPublicMapsConfig().then((cfg) => {
     if (cfg && typeof cfg === 'object') {
       publicMapsConfig = cfg;
+      if (cfg.deliveryPricing) {
+        liveDeliveryPricing = normalizeDeliveryPricingConfig(cfg.deliveryPricing);
+      }
+      if (cfg.websiteMedia) {
+        applyWebsiteMediaToDom(cfg.websiteMedia);
+      }
       if (Array.isArray(cfg.deliveryAreas)) {
         cfg.deliveryAreas.forEach((item) => {
           if (item?.name) {
@@ -4572,7 +5395,10 @@ async function initBlinkitLocationGate() {
           }
         });
       }
+      updateCustomerWelcomeStrip();
       updateHeaderLocationDisplay();
+      renderBlinkitLocationModalLists();
+      updateCartUI();
     }
   }).catch(() => {});
 
@@ -4584,11 +5410,32 @@ async function initBlinkitLocationGate() {
   const mapPinBtn = document.getElementById('blinkit-open-map-pin-btn');
   const searchInput = document.getElementById('blinkit-location-search');
   const suggestionsBox = document.getElementById('blinkit-location-suggestions');
+  const confirmLocBtn = document.getElementById('blinkit-confirm-location-btn');
 
   triggerBtn?.addEventListener('click', openBlinkitLocationModal);
   closeBtn?.addEventListener('click', closeBlinkitLocationModal);
   modal?.addEventListener('click', (e) => {
     if (e.target === modal) closeBlinkitLocationModal();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (suggestionsBox && searchInput && !suggestionsBox.contains(e.target) && e.target !== searchInput) {
+      suggestionsBox.classList.add('hidden');
+    }
+  });
+
+  confirmLocBtn?.addEventListener('click', () => {
+    if (!pendingBlinkitLocation) return;
+    const customLandmark = document.getElementById('blinkit-preview-landmark')?.value?.trim() || '';
+    const finalLoc = {
+      ...pendingBlinkitLocation,
+      landmark: customLandmark || pendingBlinkitLocation.landmark || '',
+      location_verified: true
+    };
+    applyActiveCustomerLocation(finalLoc);
+    const matchedZone = matchDeliveryAreaFromText(finalLoc.delivery_area || finalLoc.address_line || '', getAvailableDeliveryAreasList());
+    const areaDisplay = !matchedZone.isCustom ? matchedZone.areaLabel : (finalLoc.address_line || 'GPS Pin');
+    showToast(`Delivering to ${areaDisplay}!`, 'success');
   });
 
   mapPinBtn?.addEventListener('click', () => {
@@ -4601,6 +5448,7 @@ async function initBlinkitLocationGate() {
     if (!navigator.geolocation) {
       if (gpsStatus) {
         gpsStatus.textContent = 'Geolocation is not supported on this browser.';
+        gpsStatus.className = 'text-[11px] font-semibold text-red-600';
         gpsStatus.classList.remove('hidden');
       }
       return;
@@ -4625,16 +5473,18 @@ async function initBlinkitLocationGate() {
             gpsStatus.textContent = `Pinned: ${geo.display_name}`;
             gpsStatus.className = 'text-[11px] font-semibold text-emerald-700';
           }
-          applyActiveCustomerLocation({
+          setPendingBlinkitLocation({
             label: 'Home',
             address_line: geo.display_name,
             delivery_area: geo.delivery_area,
             latitude: lat,
             longitude: lng,
             distanceKm: geo.distanceKm,
+            minOrder: geo.minOrder ?? 0,
+            estimatedTime: geo.estimatedTime || '25-40 min',
             location_verified: true
           });
-          showToast('GPS location detected & applied!', 'success');
+          showToast('GPS location detected! Review delivery zone below & confirm.', 'info');
         } catch (err) {
           if (gpsStatus) {
             gpsStatus.textContent = 'Could not resolve GPS address. Try selecting a zone below.';
@@ -4681,7 +5531,7 @@ async function initBlinkitLocationGate() {
       }
 
       suggestionsBox.innerHTML = results.map((item, idx) => `
-        <button type="button" class="blinkit-search-pick w-full text-left px-3 py-2.5 hover:bg-emerald-50/50 transition-colors flex flex-col gap-0.5" data-sugg-idx="${idx}">
+        <button type="button" class="blinkit-search-pick w-full text-left px-3 py-2.5 hover:bg-emerald-50/50 transition-colors flex flex-col gap-0.5 cursor-pointer" data-sugg-idx="${idx}">
           <span class="text-xs font-bold text-slate-800">${escapeHtml(item.title)}</span>
           <span class="text-[10px] text-slate-500 truncate">${escapeHtml(item.subtitle || item.address_line)}</span>
         </button>
@@ -4698,16 +5548,17 @@ async function initBlinkitLocationGate() {
           });
           suggestionsBox.classList.add('hidden');
           searchInput.value = '';
-          applyActiveCustomerLocation({
+          setPendingBlinkitLocation({
             label: 'Other',
             address_line: resolved.address_line || resolved.title,
             delivery_area: resolved.delivery_area || 'custom',
-            latitude: resolved.latitude,
-            longitude: resolved.longitude,
+            latitude: resolved.latitude ?? null,
+            longitude: resolved.longitude ?? null,
             distanceKm: resolved.distanceKm || 0,
+            minOrder: resolved.minOrder ?? 0,
+            estimatedTime: resolved.estimatedTime || '20-35 min',
             location_verified: true
           });
-          showToast(`Location updated: ${resolved.title}`, 'success');
         });
       });
     }, 280);
@@ -4720,6 +5571,53 @@ async function initBlinkitLocationGate() {
 let currentUser = null;
 let userProfile = null;
 let switchAccountTabFn = null;
+
+let isAuthHydrating = false;
+
+function setInlineFeedback(elId, message = '', type = 'info') {
+  const el = document.getElementById(elId);
+  if (!el) return;
+  if (!message) {
+    el.textContent = '';
+    el.className = 'hidden text-xs font-semibold px-3 py-2 rounded-xl border';
+    return;
+  }
+  const styles = type === 'error'
+    ? 'bg-red-50 border-red-200 text-red-700'
+    : (type === 'success'
+      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+      : 'bg-amber-50 border-amber-200 text-amber-800');
+  el.textContent = message;
+  el.className = `text-xs font-semibold px-3 py-2 rounded-xl border ${styles}`;
+}
+
+function updateProfileAddressGpsBadge(lat, lng) {
+  const badge = document.getElementById('profile-address-gps-badge');
+  const latInput = document.getElementById('profile-address-lat');
+  const lngInput = document.getElementById('profile-address-lng');
+  const hasCoords = lat !== null && lat !== undefined && lat !== '' && lng !== null && lng !== undefined && lng !== '' && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+  if (latInput) latInput.value = hasCoords ? Number(lat).toFixed(7) : '';
+  if (lngInput) lngInput.value = hasCoords ? Number(lng).toFixed(7) : '';
+  if (!badge) return;
+  if (hasCoords) {
+    badge.className = 'text-[10px] font-bold px-2.5 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-center justify-between gap-2';
+    badge.innerHTML = `<span>📍 GPS Pin Attached (${Number(lat).toFixed(4)}, ${Number(lng).toFixed(4)})</span><span class="text-[9px] uppercase tracking-wider bg-emerald-100 px-1.5 py-0.5 rounded">Verified</span>`;
+  } else {
+    badge.className = 'text-[10px] font-semibold px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-slate-500 flex items-center justify-between gap-2';
+    badge.innerHTML = `<span>📌 No GPS coordinates attached yet</span><span class="text-[9px] text-slate-400">Optional</span>`;
+  }
+}
+
+function setActiveAddrTagPill(tag = 'Home') {
+  const hiddenTag = document.getElementById('profile-address-tag');
+  if (hiddenTag) hiddenTag.value = tag;
+  document.querySelectorAll('.addr-tag-pill').forEach((pill) => {
+    const active = pill.dataset.addrTag === tag;
+    pill.className = active
+      ? 'addr-tag-pill active py-1.5 px-2 rounded-lg text-[11px] font-bold border border-amber-600 bg-amber-50 text-amber-900'
+      : 'addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-stone-200 bg-white text-stone-600';
+  });
+}
 
 function renderSavedAddressesList() {
   const container = document.getElementById('profile-addresses-list');
@@ -4734,23 +5632,26 @@ function renderSavedAddressesList() {
   container.innerHTML = book.map((addr) => {
     const icon = addr.label === 'Work' ? '🏢' : (addr.label === 'Home' ? '🏠' : '📍');
     const areaDisplay = addr.delivery_area ? addr.delivery_area.toUpperCase() : 'CUSTOM GPS';
+    const hasGps = addr.latitude !== null && addr.latitude !== undefined && addr.longitude !== null && addr.longitude !== undefined;
     return `
-      <div class="p-2.5 rounded-xl border ${addr.is_default ? 'border-emerald-400 bg-emerald-50/40' : 'border-slate-200 bg-white'} space-y-1.5">
+      <div class="p-2.5 rounded-xl border ${addr.is_default ? 'border-amber-400 bg-amber-50/40' : 'border-stone-200 bg-white'} space-y-1.5">
         <div class="flex items-center justify-between gap-2">
-          <div class="flex items-center gap-1.5 min-w-0">
+          <div class="flex items-center gap-1.5 min-w-0 flex-wrap">
             <span class="text-xs">${icon}</span>
-            <span class="text-xs font-extrabold text-slate-900">${escapeHtml(addr.label)}</span>
-            <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-slate-100 text-slate-700">${escapeHtml(areaDisplay)}</span>
-            ${addr.is_default ? '<span class="text-[9px] font-extrabold text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded-full">★ DEFAULT</span>' : ''}
+            <span class="text-xs font-extrabold text-stone-900">${escapeHtml(addr.label)}</span>
+            <span class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-stone-100 text-stone-700">${escapeHtml(areaDisplay)}</span>
+            ${hasGps ? '<span class="text-[9px] font-bold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded-full">📍 GPS</span>' : ''}
+            ${addr.is_default ? '<span class="text-[9px] font-extrabold text-amber-900 bg-amber-100 px-1.5 py-0.5 rounded-full">★ DEFAULT</span>' : ''}
           </div>
-          <button type="button" class="btn-addr-deliver text-[10px] font-extrabold text-emerald-700 hover:underline shrink-0" data-addr-id="${escapeHtml(addr.id)}">Deliver Here</button>
+          <button type="button" class="btn-addr-deliver text-[10px] font-extrabold text-amber-800 hover:underline shrink-0 cursor-pointer" data-addr-id="${escapeHtml(addr.id)}">Deliver Here</button>
         </div>
-        <p class="text-[11px] text-slate-600 leading-snug">${escapeHtml(addr.address_line || addr.address || '—')}</p>
-        ${addr.landmark ? `<p class="text-[10px] text-slate-400">Landmark: ${escapeHtml(addr.landmark)}</p>` : ''}
+        <p class="text-[11px] text-stone-700 leading-snug">${escapeHtml(addr.address_line || addr.address || '—')}</p>
+        ${addr.landmark ? `<p class="text-[10px] text-stone-500">Landmark: ${escapeHtml(addr.landmark)}</p>` : ''}
+        ${addr.delivery_notes ? `<p class="text-[10px] text-stone-500">Notes: ${escapeHtml(addr.delivery_notes)}</p>` : ''}
         <div class="flex items-center gap-2 pt-1 border-t border-slate-100">
-          ${!addr.is_default ? `<button type="button" class="btn-addr-default text-[10px] font-bold text-slate-600 hover:text-emerald-700" data-addr-id="${escapeHtml(addr.id)}">Set Default</button>` : ''}
-          <button type="button" class="btn-addr-edit text-[10px] font-bold text-blue-600 hover:underline" data-addr-id="${escapeHtml(addr.id)}">Edit</button>
-          <button type="button" class="btn-addr-delete text-[10px] font-bold text-red-500 hover:underline ml-auto" data-addr-id="${escapeHtml(addr.id)}">Delete</button>
+          ${!addr.is_default ? `<button type="button" class="btn-addr-default text-[10px] font-bold text-slate-600 hover:text-emerald-700 cursor-pointer" data-addr-id="${escapeHtml(addr.id)}">Set Default</button>` : ''}
+          <button type="button" class="btn-addr-edit text-[10px] font-bold text-blue-600 hover:underline cursor-pointer" data-addr-id="${escapeHtml(addr.id)}">Edit</button>
+          <button type="button" class="btn-addr-delete text-[10px] font-bold text-red-500 hover:underline ml-auto cursor-pointer" data-addr-id="${escapeHtml(addr.id)}">Delete</button>
         </div>
       </div>
     `;
@@ -4771,21 +5672,18 @@ function renderSavedAddressesList() {
     btn.addEventListener('click', () => {
       const target = book.find((a) => String(a.id) === String(btn.dataset.addrId));
       if (!target) return;
+      setInlineFeedback('profile-address-feedback', '');
       if (document.getElementById('address-edit-id')) document.getElementById('address-edit-id').value = target.id;
-      if (document.getElementById('profile-address-tag')) document.getElementById('profile-address-tag').value = target.label || 'Home';
-      document.querySelectorAll('.addr-tag-pill').forEach((pill) => {
-        const active = pill.dataset.addrTag === (target.label || 'Home');
-        pill.className = active
-          ? 'addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-emerald-600 bg-emerald-50 text-emerald-800'
-          : 'addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-slate-200 bg-white text-slate-600';
-      });
+      setActiveAddrTagPill(target.label || 'Home');
       if (document.getElementById('profile-delivery-area')) {
         document.getElementById('profile-delivery-area').value = target.delivery_area || '';
         updateProfileDeliveryFeeDisplay(target.delivery_area || '');
       }
       if (document.getElementById('profile-address')) document.getElementById('profile-address').value = target.address_line || target.address || '';
       if (document.getElementById('profile-landmark')) document.getElementById('profile-landmark').value = target.landmark || '';
+      if (document.getElementById('profile-delivery-notes')) document.getElementById('profile-delivery-notes').value = target.delivery_notes || '';
       if (document.getElementById('profile-address-default')) document.getElementById('profile-address-default').checked = Boolean(target.is_default);
+      updateProfileAddressGpsBadge(target.latitude, target.longitude);
       if (document.getElementById('address-form-heading')) document.getElementById('address-form-heading').textContent = `Editing: ${target.label}`;
       document.getElementById('profile-address')?.focus();
     });
@@ -4808,8 +5706,11 @@ function renderSavedAddressesList() {
         default_address_id: defAddr?.id || null,
         address: defAddr?.address_line || '',
         delivery_area: defAddr?.delivery_area || '',
-        landmark: defAddr?.landmark || ''
+        landmark: defAddr?.landmark || '',
+        latitude: defAddr?.latitude ?? null,
+        longitude: defAddr?.longitude ?? null
       };
+      try { localStorage.setItem(USER_PROFILE_CACHE_KEY, JSON.stringify(userProfile)); } catch (e) {}
       renderSavedAddressesList();
       if (defAddr) applyActiveCustomerLocation({ ...defAddr, location_verified: true }, { closeModal: false });
       showToast('Default delivery address updated!', 'success');
@@ -4834,8 +5735,11 @@ function renderSavedAddressesList() {
         default_address_id: defAddr?.id || null,
         address: defAddr?.address_line || '',
         delivery_area: defAddr?.delivery_area || '',
-        landmark: defAddr?.landmark || ''
+        landmark: defAddr?.landmark || '',
+        latitude: defAddr?.latitude ?? null,
+        longitude: defAddr?.longitude ?? null
       };
+      try { localStorage.setItem(USER_PROFILE_CACHE_KEY, JSON.stringify(userProfile)); } catch (e) {}
       renderSavedAddressesList();
       renderBlinkitLocationModalLists();
       showToast('Address removed.', 'info');
@@ -4871,6 +5775,12 @@ async function initAuthPanel() {
     drawer.classList.add('open');
     overlay.classList.remove('hidden');
     setTimeout(() => overlay.classList.remove('opacity-0'), 50);
+    if (!currentUser) {
+      setTimeout(() => {
+        if (currentAuthMode === 'email') document.getElementById('auth-email-input')?.focus();
+        else document.getElementById('auth-phone-input')?.focus();
+      }, 150);
+    }
   };
 
   const closeDrawer = () => {
@@ -4903,15 +5813,21 @@ async function initAuthPanel() {
     privacy: { tab: document.getElementById('auth-tab-privacy'), panel: document.getElementById('auth-panel-privacy') }
   };
 
-  const activeTabCls = 'py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all bg-white text-slate-900 shadow-sm flex items-center justify-center gap-1';
-  const inactiveTabCls = 'py-1.5 px-1.5 rounded-lg text-[11px] font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1';
+  const activeTabCls = 'auth-portal-tab active py-1.5 px-1 rounded-lg text-[11px] font-bold transition-all bg-white text-slate-900 shadow-sm flex items-center justify-center gap-1';
+  const inactiveTabCls = 'auth-portal-tab py-1.5 px-1 rounded-lg text-[11px] font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1';
 
   const switchAccountTab = (targetKey) => {
     Object.entries(tabsConfig).forEach(([key, entry]) => {
       const isMatch = key === targetKey;
-      if (entry.tab) entry.tab.className = isMatch ? activeTabCls : inactiveTabCls;
+      if (entry.tab) {
+        entry.tab.className = isMatch ? activeTabCls : inactiveTabCls;
+        entry.tab.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+      }
       if (entry.panel) entry.panel.classList.toggle('hidden', !isMatch);
     });
+    setInlineFeedback('profile-basic-feedback', '');
+    setInlineFeedback('profile-address-feedback', '');
+    setInlineFeedback('privacy-prefs-feedback', '');
     if (targetKey === 'orders') loadUserHistory();
     if (targetKey === 'addresses') renderSavedAddressesList();
     if (targetKey === 'privacy') renderPrivacyPrefsUI();
@@ -4924,13 +5840,17 @@ async function initAuthPanel() {
   tabsConfig.privacy.tab?.addEventListener('click', () => switchAccountTab('privacy'));
 
   // ─────────────────────────────────────────────────────────────
-  // PHONE-DEFAULT + EMAIL OTP CUSTOMER AUTHENTICATION
+  // SMART PHONE AUTH (6-DIGIT OTP + MOBILE/PASSWORD) + EMAIL OTP
   // ─────────────────────────────────────────────────────────────
-  let currentAuthMode = 'phone'; // Default strictly to Mobile OTP
+  let currentAuthMode = 'phone'; // Default strictly to Mobile Login
+  let currentPhoneSubMode = 'otp'; // 'otp' | 'password'
+  let currentPwActionMode = 'login'; // 'login' | 'register'
   let currentAuthPhone = '';
   let currentAuthEmail = '';
   let currentAuthChannel = 'whatsapp';
   let currentVerifiedOtp = '';
+  let currentDemoOtp = '';
+  let isVerifyingOtp = false;
   let otpCountdownTimer = null;
 
   const viewPhone = document.getElementById('auth-view-phone');
@@ -4939,8 +5859,16 @@ async function initAuthPanel() {
   const errorMsg = document.getElementById('auth-error-msg');
   const modePhoneBtn = document.getElementById('auth-mode-phone-btn');
   const modeEmailBtn = document.getElementById('auth-mode-email-btn');
+  const phoneSubWrap = document.getElementById('auth-phone-sub-wrap');
+  const phoneSubOtpBtn = document.getElementById('auth-phone-sub-otp');
+  const phoneSubPwBtn = document.getElementById('auth-phone-sub-password');
   const formPhoneStep = document.getElementById('form-phone-step');
+  const formPhonePwStep = document.getElementById('form-phone-password-step');
   const formEmailStep = document.getElementById('form-email-step');
+  const pwModeLoginBtn = document.getElementById('auth-pw-mode-login');
+  const pwModeRegBtn = document.getElementById('auth-pw-mode-register');
+  const pwNameWrap = document.getElementById('auth-pw-name-wrap');
+  const pwSubmitBtn = document.getElementById('btn-phone-password-submit');
 
   const displayError = (msg) => {
     if (errorMsg) {
@@ -4948,23 +5876,102 @@ async function initAuthPanel() {
       errorMsg.classList.remove('hidden');
       setTimeout(() => errorMsg.classList.add('hidden'), 6000);
     } else {
-      alert(msg);
+      showToast(msg, 'error');
     }
   };
 
-  function setAuthMode(mode) {
-    currentAuthMode = normalizeAuthMethod(mode);
-    const activeCls = 'py-2 px-2.5 rounded-lg text-xs font-extrabold transition-all bg-white text-emerald-800 shadow-sm flex items-center justify-center gap-1.5';
-    const inactiveCls = 'py-2 px-2.5 rounded-lg text-xs font-bold transition-all text-slate-500 hover:text-slate-800 flex items-center justify-center gap-1.5';
-    if (modePhoneBtn) modePhoneBtn.className = currentAuthMode === 'phone' ? activeCls : inactiveCls;
-    if (modeEmailBtn) modeEmailBtn.className = currentAuthMode === 'email' ? activeCls : inactiveCls;
-    if (formPhoneStep) formPhoneStep.classList.toggle('hidden', currentAuthMode !== 'phone');
-    if (formEmailStep) formEmailStep.classList.toggle('hidden', currentAuthMode !== 'email');
+  function sanitizePhoneField(el) {
+    if (!el) return;
+    el.addEventListener('input', () => {
+      const digits = el.value.replace(/\D/g, '');
+      el.value = digits.length > 10 ? digits.slice(-10) : digits;
+      if (errorMsg) errorMsg.classList.add('hidden');
+    });
+  }
+  sanitizePhoneField(document.getElementById('auth-phone-input'));
+  sanitizePhoneField(document.getElementById('auth-pw-phone-input'));
+  sanitizePhoneField(document.getElementById('auth-new-phone-input'));
+  sanitizePhoneField(document.getElementById('profile-phone'));
+  document.getElementById('auth-email-input')?.addEventListener('input', () => {
     if (errorMsg) errorMsg.classList.add('hidden');
+  });
+
+  function setPhoneSubMode(subMode, { focusInput = false } = {}) {
+    currentPhoneSubMode = subMode === 'password' ? 'password' : 'otp';
+    const actCls = 'flex-1 py-1.5 px-2 rounded-lg text-[11px] font-extrabold bg-white text-amber-900 shadow-2xs transition-all cursor-pointer';
+    const inactCls = 'flex-1 py-1.5 px-2 rounded-lg text-[11px] font-bold text-stone-600 hover:text-stone-900 transition-all cursor-pointer';
+    if (phoneSubOtpBtn) phoneSubOtpBtn.className = currentPhoneSubMode === 'otp' ? actCls : inactCls;
+    if (phoneSubPwBtn) phoneSubPwBtn.className = currentPhoneSubMode === 'password' ? actCls : inactCls;
+    if (currentAuthMode === 'phone') {
+      formPhoneStep?.classList.toggle('hidden', currentPhoneSubMode !== 'otp');
+      formPhonePwStep?.classList.toggle('hidden', currentPhoneSubMode !== 'password');
+    }
+    if (errorMsg) errorMsg.classList.add('hidden');
+    if (focusInput && currentAuthMode === 'phone') {
+      setTimeout(() => {
+        if (currentPhoneSubMode === 'password') document.getElementById('auth-pw-phone-input')?.focus();
+        else document.getElementById('auth-phone-input')?.focus();
+      }, 40);
+    }
   }
 
-  modePhoneBtn?.addEventListener('click', () => setAuthMode('phone'));
-  modeEmailBtn?.addEventListener('click', () => setAuthMode('email'));
+  function setPwActionMode(mode) {
+    currentPwActionMode = mode === 'register' ? 'register' : 'login';
+    const actCls = 'py-1.5 rounded-lg text-[11px] font-extrabold bg-white text-stone-900 shadow-2xs cursor-pointer';
+    const inactCls = 'py-1.5 rounded-lg text-[11px] font-bold text-stone-500 hover:text-stone-900 cursor-pointer';
+    if (pwModeLoginBtn) pwModeLoginBtn.className = currentPwActionMode === 'login' ? actCls : inactCls;
+    if (pwModeRegBtn) pwModeRegBtn.className = currentPwActionMode === 'register' ? actCls : inactCls;
+    pwNameWrap?.classList.toggle('hidden', currentPwActionMode !== 'register');
+    const nameInp = document.getElementById('auth-pw-name-input');
+    if (nameInp) nameInp.required = currentPwActionMode === 'register';
+    const pwInp = document.getElementById('auth-pw-password-input');
+    if (pwInp) pwInp.autocomplete = currentPwActionMode === 'register' ? 'new-password' : 'current-password';
+    if (pwSubmitBtn) {
+      pwSubmitBtn.innerHTML = currentPwActionMode === 'register'
+        ? '<span>✨</span> Create Account with Mobile &amp; Password ➔'
+        : '<span>🔑</span> Sign In with Mobile &amp; Password ➔';
+    }
+  }
+
+  function setAuthMode(mode, { focusInput = false } = {}) {
+    currentAuthMode = normalizeAuthMethod(mode);
+    const activeCls = 'py-2 px-2.5 rounded-lg text-xs font-extrabold transition-all bg-white text-amber-800 shadow-sm flex items-center justify-center gap-1.5';
+    const inactiveCls = 'py-2 px-2.5 rounded-lg text-xs font-bold transition-all text-stone-500 hover:text-stone-900 flex items-center justify-center gap-1.5';
+    if (modePhoneBtn) {
+      modePhoneBtn.className = currentAuthMode === 'phone' ? activeCls : inactiveCls;
+      modePhoneBtn.setAttribute('aria-selected', currentAuthMode === 'phone' ? 'true' : 'false');
+    }
+    if (modeEmailBtn) {
+      modeEmailBtn.className = currentAuthMode === 'email' ? activeCls : inactiveCls;
+      modeEmailBtn.setAttribute('aria-selected', currentAuthMode === 'email' ? 'true' : 'false');
+    }
+    phoneSubWrap?.classList.toggle('hidden', currentAuthMode !== 'phone');
+    if (currentAuthMode === 'phone') {
+      formPhoneStep?.classList.toggle('hidden', currentPhoneSubMode !== 'otp');
+      formPhonePwStep?.classList.toggle('hidden', currentPhoneSubMode !== 'password');
+    } else {
+      formPhoneStep?.classList.add('hidden');
+      formPhonePwStep?.classList.add('hidden');
+    }
+    if (formEmailStep) formEmailStep.classList.toggle('hidden', currentAuthMode !== 'email');
+    if (errorMsg) errorMsg.classList.add('hidden');
+    if (focusInput) {
+      setTimeout(() => {
+        if (currentAuthMode === 'email') document.getElementById('auth-email-input')?.focus();
+        else if (currentPhoneSubMode === 'password') document.getElementById('auth-pw-phone-input')?.focus();
+        else document.getElementById('auth-phone-input')?.focus();
+      }, 40);
+    }
+  }
+
+  modePhoneBtn?.addEventListener('click', () => setAuthMode('phone', { focusInput: true }));
+  modeEmailBtn?.addEventListener('click', () => setAuthMode('email', { focusInput: true }));
+  phoneSubOtpBtn?.addEventListener('click', () => setPhoneSubMode('otp', { focusInput: true }));
+  phoneSubPwBtn?.addEventListener('click', () => setPhoneSubMode('password', { focusInput: true }));
+  pwModeLoginBtn?.addEventListener('click', () => setPwActionMode('login'));
+  pwModeRegBtn?.addEventListener('click', () => setPwActionMode('register'));
+  setPwActionMode('login');
+  setPhoneSubMode('otp');
   setAuthMode('phone');
 
   function switchAuthStep(step) {
@@ -4997,6 +6004,12 @@ async function initAuthPanel() {
     }
   }
 
+  function getResendButtonLabel() {
+    if (currentAuthMode === 'email') return "Didn't receive code? Resend to Email";
+    if (currentAuthChannel === 'sms') return "Didn't receive code? Resend via SMS";
+    return "Didn't receive code? Resend via WhatsApp";
+  }
+
   function startOtpCountdown(seconds = 25) {
     if (otpCountdownTimer) clearInterval(otpCountdownTimer);
     const container = document.getElementById('otp-timer-container');
@@ -5004,7 +6017,11 @@ async function initAuthPanel() {
     const resendBtn = document.getElementById('btn-resend-phone-otp');
 
     container?.classList.remove('hidden');
-    resendBtn?.classList.add('hidden');
+    if (resendBtn) {
+      resendBtn.classList.add('hidden');
+      resendBtn.disabled = false;
+      resendBtn.textContent = getResendButtonLabel();
+    }
     let remaining = seconds;
     if (counter) counter.textContent = remaining;
 
@@ -5015,45 +6032,55 @@ async function initAuthPanel() {
         clearInterval(otpCountdownTimer);
         otpCountdownTimer = null;
         container?.classList.add('hidden');
-        resendBtn?.classList.remove('hidden');
+        if (resendBtn) {
+          resendBtn.disabled = false;
+          resendBtn.textContent = getResendButtonLabel();
+          resendBtn.classList.remove('hidden');
+        }
       }
     }, 1000);
   }
 
-  function populateOtpStepUi(data, { prefixText, targetText, badgeHtml, badgeClass, waLink }) {
-    const prefixEl = document.getElementById('auth-otp-target-prefix');
-    const displayEl = document.getElementById('auth-display-target-phone');
-    const channelBadge = document.getElementById('auth-channel-badge');
+  function syncDemoOtpToast(data) {
     const demoToast = document.getElementById('auth-demo-sms-toast');
+    const demoTitleEl = document.getElementById('auth-demo-toast-title');
     const demoOtpEl = document.getElementById('auth-demo-otp-number');
     const otpInput = document.getElementById('auth-otp-input');
     const openWaChat = document.getElementById('btn-open-wa-chat');
+    const autofillBtn = document.getElementById('btn-demo-autofill');
 
-    if (prefixEl) prefixEl.textContent = prefixText;
-    if (displayEl) displayEl.textContent = targetText;
-    if (channelBadge) {
-      channelBadge.innerHTML = badgeHtml;
-      channelBadge.className = badgeClass;
+    if (demoTitleEl) {
+      if (currentAuthMode === 'email') {
+        demoTitleEl.innerHTML = data?.fallbackMode
+          ? '<span class="text-base">✉️</span> Instant Email OTP • LIMRA'
+          : '<span class="text-base">✉️</span> Email Test OTP • LIMRA';
+      } else if (currentAuthChannel === 'sms') {
+        demoTitleEl.innerHTML = data?.fallbackMode
+          ? '<span class="text-base">📱</span> Instant SMS OTP • LIMRA'
+          : '<span class="text-base">📱</span> SMS Test OTP • LIMRA';
+      } else {
+        demoTitleEl.innerHTML = data?.fallbackMode
+          ? '<span class="text-base">💬</span> Instant WhatsApp OTP • LIMRA'
+          : '<span class="text-base">💬</span> WhatsApp Test OTP • LIMRA';
+      }
     }
-    if (otpInput) otpInput.value = '';
 
-    if (waLink && openWaChat) {
-      openWaChat.href = waLink;
+    if (data?.waLink && openWaChat) {
+      openWaChat.href = data.waLink;
       openWaChat.classList.remove('hidden');
     } else if (openWaChat) {
       openWaChat.classList.add('hidden');
     }
 
-    if (data.otp) {
-      if (demoOtpEl) demoOtpEl.textContent = data.otp;
+    currentDemoOtp = data?.otp ? String(data.otp).trim() : '';
+    if (currentDemoOtp) {
+      if (demoOtpEl) demoOtpEl.textContent = currentDemoOtp;
       demoToast?.classList.remove('hidden');
-      const autofillBtn = document.getElementById('btn-demo-autofill');
       if (autofillBtn) {
         autofillBtn.onclick = () => {
-          if (otpInput) {
-            otpInput.value = data.otp;
-            otpInput.dispatchEvent(new Event('input'));
-            document.getElementById('form-verify-otp')?.dispatchEvent(new Event('submit'));
+          if (otpInput && currentDemoOtp) {
+            otpInput.value = currentDemoOtp;
+            otpInput.dispatchEvent(new Event('input', { bubbles: true }));
           }
         };
       }
@@ -5062,12 +6089,29 @@ async function initAuthPanel() {
     }
   }
 
+  function populateOtpStepUi(data, { prefixText, targetText, badgeHtml, badgeClass }) {
+    const prefixEl = document.getElementById('auth-otp-target-prefix');
+    const displayEl = document.getElementById('auth-display-target-phone');
+    const channelBadge = document.getElementById('auth-channel-badge');
+    const otpInput = document.getElementById('auth-otp-input');
+
+    if (prefixEl) prefixEl.textContent = prefixText;
+    if (displayEl) displayEl.textContent = targetText;
+    if (channelBadge) {
+      channelBadge.innerHTML = badgeHtml;
+      channelBadge.className = badgeClass;
+    }
+    if (otpInput) otpInput.value = '';
+    syncDemoOtpToast(data);
+  }
+
   // Helper to send Phone OTP (via WhatsApp default or SMS)
   async function triggerSendOtp(channel = 'whatsapp') {
     const phoneInput = document.getElementById('auth-phone-input');
     const validation = validateCustomerLoginInput({ method: 'phone', phone: phoneInput?.value || '' });
     if (!validation.valid) {
       displayError(validation.error);
+      phoneInput?.focus();
       return;
     }
 
@@ -5076,8 +6120,15 @@ async function initAuthPanel() {
     currentAuthChannel = channel;
 
     const submitBtn = document.getElementById('btn-send-phone-otp');
-    submitBtn.disabled = true;
-    submitBtn.textContent = channel === 'whatsapp' ? 'Sending WhatsApp OTP...' : 'Sending SMS OTP...';
+    const smsBtn = document.getElementById('btn-send-sms-fallback');
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = channel === 'whatsapp' ? 'Sending WhatsApp OTP...' : 'Sending SMS OTP...';
+    }
+    if (smsBtn) {
+      smsBtn.disabled = true;
+      if (channel === 'sms') smsBtn.textContent = 'Sending SMS OTP...';
+    }
 
     try {
       const res = await fetch(resolveApiUrl('/api/auth'), {
@@ -5101,8 +6152,7 @@ async function initAuthPanel() {
         badgeHtml: channel === 'whatsapp' ? '<span>💬</span> WhatsApp' : '<span>📱</span> SMS',
         badgeClass: channel === 'whatsapp'
           ? 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1'
-          : 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 flex items-center gap-1',
-        waLink: data.waLink
+          : 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-blue-100 text-blue-800 flex items-center gap-1'
       });
 
       switchAuthStep('otp');
@@ -5110,8 +6160,14 @@ async function initAuthPanel() {
     } catch (err) {
       displayError(err.message || 'Unable to send OTP. Please check your connection.');
     } finally {
-      submitBtn.disabled = false;
-      submitBtn.innerHTML = '<span>💬</span> Get OTP on WhatsApp ➔';
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = '<span>💬</span> Get OTP on WhatsApp ➔';
+      }
+      if (smsBtn) {
+        smsBtn.disabled = false;
+        smsBtn.innerHTML = '<span>📱</span> Or receive OTP via SMS';
+      }
     }
   }
 
@@ -5121,6 +6177,7 @@ async function initAuthPanel() {
     const validation = validateCustomerLoginInput({ method: 'email', email: emailInput?.value || '' });
     if (!validation.valid) {
       displayError(validation.error);
+      emailInput?.focus();
       return;
     }
 
@@ -5152,8 +6209,7 @@ async function initAuthPanel() {
         prefixText: '',
         targetText: currentAuthEmail,
         badgeHtml: '<span>✉️</span> Email OTP',
-        badgeClass: 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 flex items-center gap-1',
-        waLink: null
+        badgeClass: 'text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-800 flex items-center gap-1'
       });
 
       switchAuthStep('otp');
@@ -5180,6 +6236,76 @@ async function initAuthPanel() {
     triggerSendOtp('sms');
   });
 
+  // 1b. Submit Mobile + Password Login / Sign Up
+  formPhonePwStep?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const phoneEl = document.getElementById('auth-pw-phone-input');
+    const pwEl = document.getElementById('auth-pw-password-input');
+    const nameEl = document.getElementById('auth-pw-name-input');
+    const validation = validateCustomerLoginInput({ method: 'phone', phone: phoneEl?.value || '' });
+    if (!validation.valid) {
+      displayError(validation.error);
+      phoneEl?.focus();
+      return;
+    }
+    const password = String(pwEl?.value || '');
+    if (password.length < 6) {
+      displayError('Password must be at least 6 characters.');
+      pwEl?.focus();
+      return;
+    }
+    const name = String(nameEl?.value || '').trim();
+    if (currentPwActionMode === 'register' && !name) {
+      displayError('Please enter your full name to create an account.');
+      nameEl?.focus();
+      return;
+    }
+
+    if (pwSubmitBtn) {
+      pwSubmitBtn.disabled = true;
+      pwSubmitBtn.textContent = currentPwActionMode === 'register' ? 'Creating Account...' : 'Signing In...';
+    }
+
+    try {
+      const action = currentPwActionMode === 'register' ? 'phone-password-register' : 'phone-password-login';
+      const res = await fetch(resolveApiUrl('/api/auth'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action,
+          phone: validation.cleanPhone,
+          password,
+          ...(currentPwActionMode === 'register' ? { name } : {})
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        if (res.status === 404 || data.code === 'ACCOUNT_NOT_FOUND') {
+          throw new Error('No password account found for this mobile number. Switch to "New Account" above to create one in seconds!');
+        }
+        if (res.status === 409 || data.code === 'ACCOUNT_EXISTS') {
+          throw new Error('This mobile number already has a password account. Switch to "Sign In" above!');
+        }
+        throw new Error(data.message || 'Mobile login failed. Please check your credentials.');
+      }
+
+      await completeSupabaseSessionFromAuthResponse(data);
+      await checkAuthStatus({ forceSync: true });
+      switchAccountTab('orders');
+      showToast(data.message || 'Signed in successfully!', 'success');
+      if (pwEl) pwEl.value = '';
+      closeDrawer();
+      promptLocationGateIfNeeded();
+    } catch (err) {
+      displayError(err.message || 'Unable to sign in with mobile & password.');
+    } finally {
+      if (pwSubmitBtn) {
+        pwSubmitBtn.disabled = false;
+        setPwActionMode(currentPwActionMode);
+      }
+    }
+  });
+
   // Email Login Form submit
   formEmailStep?.addEventListener('submit', (e) => {
     e.preventDefault();
@@ -5194,8 +6320,10 @@ async function initAuthPanel() {
   // Resend OTP button
   document.getElementById('btn-resend-phone-otp')?.addEventListener('click', async () => {
     const resendBtn = document.getElementById('btn-resend-phone-otp');
-    resendBtn.disabled = true;
-    resendBtn.textContent = 'Resending...';
+    if (resendBtn) {
+      resendBtn.disabled = true;
+      resendBtn.textContent = 'Resending...';
+    }
 
     try {
       const payload = currentAuthMode === 'email'
@@ -5210,20 +6338,15 @@ async function initAuthPanel() {
       const data = await res.json();
       if (!res.ok || !data.success) throw new Error(data.message || 'Failed to resend code');
 
-      const demoToast = document.getElementById('auth-demo-sms-toast');
-      const demoOtpEl = document.getElementById('auth-demo-otp-number');
-      const openWaChat = document.getElementById('btn-open-wa-chat');
-
-      if (data.waLink && openWaChat) openWaChat.href = data.waLink;
-      if (data.otp) {
-        if (demoOtpEl) demoOtpEl.textContent = data.otp;
-        demoToast?.classList.remove('hidden');
-      }
+      syncDemoOtpToast(data);
       startOtpCountdown(25);
+      showToast('New OTP sent!', 'info');
     } catch (err) {
       displayError(err.message || 'Failed to resend OTP.');
-      resendBtn.disabled = false;
-      resendBtn.textContent = 'Didn\'t receive code? Resend OTP';
+      if (resendBtn) {
+        resendBtn.disabled = false;
+        resendBtn.textContent = getResendButtonLabel();
+      }
     }
   });
 
@@ -5232,27 +6355,36 @@ async function initAuthPanel() {
   otpInputEl?.addEventListener('input', () => {
     const val = otpInputEl.value.replace(/\D/g, '');
     otpInputEl.value = val;
-    if (val.length === 6) {
-      document.getElementById('form-verify-otp')?.dispatchEvent(new Event('submit'));
+    if (errorMsg) errorMsg.classList.add('hidden');
+    if (val.length === 6 && !isVerifyingOtp) {
+      document.getElementById('form-verify-otp')?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     }
   });
 
   async function completeSupabaseSessionFromAuthResponse(data) {
-    if (data.magicLinkTokenHash && typeof insforge.auth.verifyOtp === 'function') {
+    let lastErr = null;
+
+    // 1. Prefer credentials signInWithPassword when provided, with automatic magicLinkTokenHash fallback
+    if (data?.credentials?.email && (data.credentials.token || data.credentials.password)) {
+      const { error: signInErr } = await insforge.auth.signInWithPassword({
+        email: data.credentials.email,
+        password: data.credentials.token || data.credentials.password
+      });
+      if (!signInErr) return;
+      lastErr = signInErr;
+    }
+
+    // 2. Fallback (or primary when credentials is null, e.g. staff-safe email OTP) via verifyOtp magiclink
+    if (data?.magicLinkTokenHash && typeof insforge.auth.verifyOtp === 'function') {
       const { error: magicErr } = await insforge.auth.verifyOtp({
         token_hash: data.magicLinkTokenHash,
         type: 'magiclink'
       });
       if (!magicErr) return;
-      if (!data.credentials) throw magicErr;
+      lastErr = magicErr;
     }
-    if (data.credentials) {
-      const { error: signInErr } = await insforge.auth.signInWithPassword({
-        email: data.credentials.email,
-        password: data.credentials.token
-      });
-      if (signInErr) throw signInErr;
-    }
+
+    if (lastErr) throw lastErr;
   }
 
   function promptLocationGateIfNeeded() {
@@ -5266,6 +6398,7 @@ async function initAuthPanel() {
   // 2. Submit OTP -> Verify (Phone or Email)
   document.getElementById('form-verify-otp')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (isVerifyingOtp) return;
     const otpInput = document.getElementById('auth-otp-input');
     const otpVal = otpInput?.value.trim() || '';
 
@@ -5274,9 +6407,12 @@ async function initAuthPanel() {
       return;
     }
 
+    isVerifyingOtp = true;
     const submitBtn = document.getElementById('btn-verify-otp-action');
-    submitBtn.disabled = true;
-    submitBtn.textContent = 'Verifying...';
+    if (submitBtn) {
+      submitBtn.disabled = true;
+      submitBtn.textContent = 'Verifying...';
+    }
 
     try {
       const bodyPayload = currentAuthMode === 'email'
@@ -5301,14 +6437,19 @@ async function initAuthPanel() {
       }
 
       await completeSupabaseSessionFromAuthResponse(data);
-      await checkAuthStatus();
+      await checkAuthStatus({ forceSync: true });
+      switchAccountTab('orders');
+      showToast(data.message || 'Signed in successfully!', 'success');
       closeDrawer();
       promptLocationGateIfNeeded();
     } catch (err) {
       displayError(err.message || 'Verification failed.');
     } finally {
-      submitBtn.disabled = false;
-      submitBtn.textContent = 'Verify & Proceed ➔';
+      isVerifyingOtp = false;
+      if (submitBtn) {
+        submitBtn.disabled = false;
+        submitBtn.textContent = 'Verify & Proceed ➔';
+      }
     }
   });
 
@@ -5322,6 +6463,7 @@ async function initAuthPanel() {
 
     if (!nameVal) {
       displayError('Please enter your name.');
+      nameInput?.focus();
       return;
     }
 
@@ -5359,7 +6501,9 @@ async function initAuthPanel() {
       }
 
       await completeSupabaseSessionFromAuthResponse(data);
-      await checkAuthStatus();
+      await checkAuthStatus({ forceSync: true });
+      switchAccountTab('orders');
+      showToast(data.message || `Welcome to LIMRA, ${nameVal}!`, 'success');
       closeDrawer();
       promptLocationGateIfNeeded();
     } catch (err) {
@@ -5370,7 +6514,7 @@ async function initAuthPanel() {
     }
   });
 
-  // 3b. Google OAuth Handler
+  // 3b. Google OAuth Handler + Auth State Listener for OAuth redirect hydration
   document.getElementById('oauth-google-btn')?.addEventListener('click', async () => {
     try {
       await insforge.auth.signInWithOAuth({
@@ -5381,6 +6525,15 @@ async function initAuthPanel() {
       displayError(err.message || 'Google Auth redirection failed.');
     }
   });
+
+  if (typeof insforge.auth.onAuthStateChange === 'function') {
+    insforge.auth.onAuthStateChange(async (event, session) => {
+      if (event === 'SIGNED_IN' && session?.user && !isAuthHydrating) {
+        await checkAuthStatus({ forceSync: true });
+        promptLocationGateIfNeeded();
+      }
+    });
+  }
 
   // 4. Log Out Handler
   document.getElementById('auth-logout-btn')?.addEventListener('click', async () => {
@@ -5414,17 +6567,16 @@ async function initAuthPanel() {
     if (listEl) listEl.innerHTML = `<p class="p-6 text-center text-xs text-slate-400 italic">No notifications yet</p>`;
 
     renderAuthUI();
+    updateCheckoutAuthBanner();
     updateHeaderLocationDisplay(null);
 
-    document.getElementById('order-customer-name').value = '';
-    document.getElementById('order-customer-phone').value = '';
-    document.getElementById('order-customer-email').value = '';
-    if (document.getElementById('order-address')) {
-      document.getElementById('order-address').value = '';
-    }
+    if (document.getElementById('order-customer-name')) document.getElementById('order-customer-name').value = '';
+    if (document.getElementById('order-customer-phone')) document.getElementById('order-customer-phone').value = '';
+    if (document.getElementById('order-customer-email')) document.getElementById('order-customer-email').value = '';
+    if (document.getElementById('order-address')) document.getElementById('order-address').value = '';
     updateCartUI();
 
-    alert('Signed out successfully.');
+    showToast('Signed out successfully.', 'info');
     closeDrawer();
   });
 
@@ -5432,22 +6584,26 @@ async function initAuthPanel() {
   document.getElementById('form-profile-basic')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!currentUser) return;
+    setInlineFeedback('profile-basic-feedback', '');
 
     const name = document.getElementById('profile-name')?.value?.trim() || '';
     const phone = document.getElementById('profile-phone')?.value?.trim() || '';
     const email = document.getElementById('profile-email')?.value?.trim().toLowerCase() || '';
 
     if (!name) {
-      alert('Please enter your full name.');
+      setInlineFeedback('profile-basic-feedback', 'Please enter your full name.', 'error');
+      document.getElementById('profile-name')?.focus();
       return;
     }
     const cleanPhone = phone.replace(/\D/g, '').slice(-10);
     if (!cleanPhone || cleanPhone.length < 10 || !/^[6-9]\d{9}$/.test(cleanPhone)) {
-      alert('Please enter a valid 10-digit mobile number.');
+      setInlineFeedback('profile-basic-feedback', 'Please enter a valid 10-digit Indian mobile number.', 'error');
+      document.getElementById('profile-phone')?.focus();
       return;
     }
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      alert('Please enter a valid email address.');
+      setInlineFeedback('profile-basic-feedback', 'Please enter a valid email address.', 'error');
+      document.getElementById('profile-email')?.focus();
       return;
     }
 
@@ -5491,10 +6647,15 @@ async function initAuthPanel() {
 
       renderAuthUI();
       updateCheckoutAuthBanner();
+      setInlineFeedback('profile-basic-feedback', '✅ Profile details saved & synced to server!', 'success');
       showCartToast('✅ Personal profile updated & synced!');
       await loadUserHistory();
     } catch (err) {
-      alert(err.message || 'Failed to save profile info.');
+      const isDuplicatePhone = err?.code === 'PHONE_ALREADY_IN_USE' || err?.status === 409;
+      const errMsg = isDuplicatePhone
+        ? '⚠️ This mobile number is already linked to another customer account. Please use a different number.'
+        : (err.message || 'Failed to save profile info.');
+      setInlineFeedback('profile-basic-feedback', errMsg, 'error');
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -5506,21 +6667,14 @@ async function initAuthPanel() {
   // 5b. Address Tag Pills, New Address Reset & GPS Pin in Address Tab
   document.querySelectorAll('.addr-tag-pill').forEach((pill) => {
     pill.addEventListener('click', () => {
-      const tag = pill.dataset.addrTag || 'Home';
-      const hiddenTag = document.getElementById('profile-address-tag');
-      if (hiddenTag) hiddenTag.value = tag;
-      document.querySelectorAll('.addr-tag-pill').forEach((p) => {
-        const active = p === pill;
-        p.className = active
-          ? 'addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-emerald-600 bg-emerald-50 text-emerald-800'
-          : 'addr-tag-pill py-1.5 px-2 rounded-lg text-[11px] font-bold border border-slate-200 bg-white text-slate-600';
-      });
+      setActiveAddrTagPill(pill.dataset.addrTag || 'Home');
     });
   });
 
   document.getElementById('btn-open-new-address-form')?.addEventListener('click', () => {
+    setInlineFeedback('profile-address-feedback', '');
     if (document.getElementById('address-edit-id')) document.getElementById('address-edit-id').value = '';
-    if (document.getElementById('profile-address-tag')) document.getElementById('profile-address-tag').value = 'Home';
+    setActiveAddrTagPill('Home');
     if (document.getElementById('address-form-heading')) document.getElementById('address-form-heading').textContent = 'Add New Address';
     if (document.getElementById('profile-delivery-area')) {
       document.getElementById('profile-delivery-area').value = '';
@@ -5528,7 +6682,113 @@ async function initAuthPanel() {
     }
     if (document.getElementById('profile-address')) document.getElementById('profile-address').value = '';
     if (document.getElementById('profile-landmark')) document.getElementById('profile-landmark').value = '';
+    if (document.getElementById('profile-address-default')) document.getElementById('profile-address-default').checked = true;
+    updateProfileAddressGpsBadge(null, null);
     document.getElementById('profile-address')?.focus();
+  });
+
+  let profileMiniMapCtrl = null;
+
+  async function applyProfileGpsCoordinates(lat, lng) {
+    updateProfileAddressGpsBadge(lat, lng);
+    const geo = await reverseGeocodeCoordinates(lat, lng, {
+      apiKey: getActiveGoogleMapsKey(),
+      deliveryAreas: getAvailableDeliveryAreasList()
+    });
+    const areaEl = document.getElementById('profile-delivery-area');
+    if (areaEl && geo.delivery_area) {
+      areaEl.value = geo.delivery_area;
+      updateProfileDeliveryFeeDisplay(geo.delivery_area);
+    }
+    const addrEl = document.getElementById('profile-address');
+    if (addrEl && (geo.formattedAddress || geo.display_name)) {
+      addrEl.value = geo.formattedAddress || geo.display_name;
+    }
+    const landmarkEl = document.getElementById('profile-landmark');
+    if (landmarkEl && !landmarkEl.value.trim() && geo.landmark) {
+      landmarkEl.value = geo.landmark;
+    }
+    const zonePill = document.getElementById('profile-zone-validation-pill');
+    if (zonePill) {
+      const v = validateDeliveryZoneSelection(
+        { delivery_area: geo.delivery_area, address_line: geo.display_name, latitude: lat, longitude: lng, distanceKm: geo.distanceKm },
+        getAvailableDeliveryAreasList()
+      );
+      zonePill.textContent = v.outOfZone ? `⚠️ ${v.message}` : `✅ ${v.message}`;
+      zonePill.className = v.outOfZone
+        ? 'text-[11px] font-bold px-3 py-2 rounded-xl border border-red-200 bg-red-50 text-red-700'
+        : 'text-[11px] font-bold px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800';
+    }
+    return geo;
+  }
+
+  async function showProfileMiniMap(lat, lng) {
+    const wrap = document.getElementById('profile-address-map-wrap');
+    const container = document.getElementById('profile-address-map');
+    const badge = document.getElementById('profile-map-engine-badge');
+    if (!wrap || !container) return;
+    wrap.classList.remove('hidden');
+
+    if (!profileMiniMapCtrl) {
+      profileMiniMapCtrl = await mountInteractivePinMap(container, {
+        lat,
+        lng,
+        zoom: 16,
+        apiKey: getActiveGoogleMapsKey(),
+        hasInitialPin: true,
+        onPinChange: async (pos) => {
+          try {
+            await applyProfileGpsCoordinates(pos.lat, pos.lng);
+            setInlineFeedback('profile-address-feedback', '📍 Pin moved — address updated automatically!', 'success');
+          } catch {}
+        }
+      });
+      if (badge && profileMiniMapCtrl) {
+        badge.textContent = profileMiniMapCtrl.engine === 'google_maps' ? 'Google Maps' : 'Leaflet Map';
+      }
+    } else {
+      profileMiniMapCtrl.setPin(lat, lng, 16, false);
+    }
+    setTimeout(() => profileMiniMapCtrl?.invalidateSize?.(), 120);
+  }
+
+  document.getElementById('profile-use-current-gps-btn')?.addEventListener('click', () => {
+    const gpsBtn = document.getElementById('profile-use-current-gps-btn');
+    setInlineFeedback('profile-address-feedback', '');
+    if (!navigator.geolocation) {
+      setInlineFeedback('profile-address-feedback', 'Geolocation is not supported on this browser.', 'error');
+      return;
+    }
+    if (gpsBtn) {
+      gpsBtn.disabled = true;
+      gpsBtn.textContent = '⏳ Detecting GPS...';
+    }
+    navigator.geolocation.getCurrentPosition(
+      async (position) => {
+        try {
+          const lat = position.coords.latitude;
+          const lng = position.coords.longitude;
+          await showProfileMiniMap(lat, lng);
+          await applyProfileGpsCoordinates(lat, lng);
+          setInlineFeedback('profile-address-feedback', '📍 Current location pinned & address extracted! Click Save below.', 'success');
+        } catch (err) {
+          setInlineFeedback('profile-address-feedback', 'GPS coordinates captured, please verify your street address below.', 'info');
+        } finally {
+          if (gpsBtn) {
+            gpsBtn.disabled = false;
+            gpsBtn.textContent = '📍 Use My Current Location';
+          }
+        }
+      },
+      () => {
+        if (gpsBtn) {
+          gpsBtn.disabled = false;
+          gpsBtn.textContent = '📍 Use My Current Location';
+        }
+        setInlineFeedback('profile-address-feedback', 'Location permission denied. You can still select an area & type your address.', 'error');
+      },
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
   });
 
   document.getElementById('profile-pin-gps-btn')?.addEventListener('click', () => {
@@ -5542,6 +6802,25 @@ async function initAuthPanel() {
     profileAreaEl.addEventListener('change', () => {
       const selectedArea = profileAreaEl.value;
       updateProfileDeliveryFeeDisplay(selectedArea);
+      const zonePill = document.getElementById('profile-zone-validation-pill');
+      if (zonePill) {
+        if (selectedArea) {
+          const v = validateDeliveryZoneSelection(
+            {
+              delivery_area: selectedArea,
+              latitude: document.getElementById('profile-address-lat')?.value || null,
+              longitude: document.getElementById('profile-address-lng')?.value || null
+            },
+            getAvailableDeliveryAreasList()
+          );
+          zonePill.textContent = v.outOfZone ? `⚠️ ${v.message}` : `✅ ${v.message}`;
+          zonePill.className = v.outOfZone
+            ? 'text-[11px] font-bold px-3 py-2 rounded-xl border border-red-200 bg-red-50 text-red-700'
+            : 'text-[11px] font-bold px-3 py-2 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-800';
+        } else {
+          zonePill.classList.add('hidden');
+        }
+      }
       if (selectedArea && selectedArea !== 'custom') {
         selectedDeliveryArea = selectedArea;
         const orderAreaSelect = document.getElementById('order-delivery-area');
@@ -5556,6 +6835,7 @@ async function initAuthPanel() {
   document.getElementById('form-profile-details')?.addEventListener('submit', async (e) => {
     e.preventDefault();
     if (!currentUser) return;
+    setInlineFeedback('profile-address-feedback', '');
 
     const editId = document.getElementById('address-edit-id')?.value?.trim() || '';
     const label = document.getElementById('profile-address-tag')?.value || 'Home';
@@ -5563,9 +6843,14 @@ async function initAuthPanel() {
     const address = document.getElementById('profile-address')?.value?.trim() || '';
     const landmark = document.getElementById('profile-landmark')?.value?.trim() || '';
     const isDefault = document.getElementById('profile-address-default')?.checked !== false;
+    const rawLat = document.getElementById('profile-address-lat')?.value?.trim();
+    const rawLng = document.getElementById('profile-address-lng')?.value?.trim();
+    const parsedLat = rawLat && Number.isFinite(Number(rawLat)) ? Number(rawLat) : null;
+    const parsedLng = rawLng && Number.isFinite(Number(rawLng)) ? Number(rawLng) : null;
 
     if (!address) {
-      alert('Please enter your detailed delivery address.');
+      setInlineFeedback('profile-address-feedback', 'Please enter your detailed delivery address.', 'error');
+      document.getElementById('profile-address')?.focus();
       return;
     }
 
@@ -5583,10 +6868,10 @@ async function initAuthPanel() {
         address,
         delivery_area: deliveryArea || null,
         landmark: landmark || '',
-        latitude: mapSelectedLat || userProfile?.latitude || null,
-        longitude: mapSelectedLng || userProfile?.longitude || null,
-        delivery_notes: document.getElementById('order-delivery-notes')?.value || userProfile?.delivery_notes || '',
-        location_verified: Boolean(deliveryArea) || (document.getElementById('order-location-verified')?.value === 'true') || Boolean(userProfile?.location_verified),
+        latitude: parsedLat,
+        longitude: parsedLng,
+        delivery_notes: document.getElementById('profile-delivery-notes')?.value?.trim() || document.getElementById('order-delivery-notes')?.value || userProfile?.delivery_notes || '',
+        location_verified: Boolean(deliveryArea) || (parsedLat !== null && parsedLng !== null) || (document.getElementById('order-location-verified')?.value === 'true'),
         is_default: isDefault
       };
 
@@ -5621,7 +6906,10 @@ async function initAuthPanel() {
 
       try { localStorage.setItem(USER_PROFILE_CACHE_KEY, JSON.stringify(userProfile)); } catch (e) {}
       if (document.getElementById('address-edit-id')) document.getElementById('address-edit-id').value = '';
+      if (document.getElementById('profile-delivery-notes')) document.getElementById('profile-delivery-notes').value = '';
       if (document.getElementById('address-form-heading')) document.getElementById('address-form-heading').textContent = 'Add / Edit Address';
+      setActiveAddrTagPill('Home');
+      updateProfileAddressGpsBadge(null, null);
 
       if (defaultEntry) {
         applyActiveCustomerLocation({ ...defaultEntry, location_verified: true }, { closeModal: false });
@@ -5634,9 +6922,10 @@ async function initAuthPanel() {
         ? (AREA_DELIVERY_CHARGES[deliveryArea.toLowerCase()] ?? 0)
         : null;
       const feeText = deliveryFee !== null ? ` (Delivery Fee: ₹${deliveryFee})` : '';
+      setInlineFeedback('profile-address-feedback', `✅ ${label} address saved & synced!${feeText}`, 'success');
       showCartToast(`✅ Address saved & synced!${feeText}`);
     } catch (err) {
-      alert('Failed to save address: ' + (err.message || err));
+      setInlineFeedback('profile-address-feedback', 'Failed to save address: ' + (err.message || err), 'error');
     } finally {
       if (saveBtn) {
         saveBtn.disabled = false;
@@ -5648,6 +6937,7 @@ async function initAuthPanel() {
   // 7. Save Privacy Settings & Clear Local Cache
   document.getElementById('btn-save-privacy-prefs')?.addEventListener('click', async () => {
     if (!currentUser) return;
+    setInlineFeedback('privacy-prefs-feedback', '');
     const prefs = normalizeCustomerPrivacyPrefs({
       save_addresses: document.getElementById('privacy-save-addresses')?.checked !== false,
       order_updates: document.getElementById('privacy-order-updates')?.checked !== false,
@@ -5674,9 +6964,10 @@ async function initAuthPanel() {
       };
       try { localStorage.setItem(USER_PROFILE_CACHE_KEY, JSON.stringify(userProfile)); } catch (e) {}
       renderPrivacyPrefsUI();
+      setInlineFeedback('privacy-prefs-feedback', '🔒 Privacy preferences saved to your account!', 'success');
       showCartToast('🔒 Privacy preferences saved!');
     } catch (err) {
-      alert(err.message || 'Failed to update privacy preferences.');
+      setInlineFeedback('privacy-prefs-feedback', err.message || 'Failed to update privacy preferences.', 'error');
     } finally {
       if (btn) {
         btn.disabled = false;
@@ -5691,6 +6982,7 @@ async function initAuthPanel() {
       localStorage.removeItem(ACTIVE_LOCATION_STORAGE_KEY);
       localStorage.removeItem(USER_PROFILE_CACHE_KEY);
       updateHeaderLocationDisplay(null);
+      setInlineFeedback('privacy-prefs-feedback', '🧹 Local cached details cleared from this device.', 'info');
       showCartToast('🧹 Local cached details cleared from this device.');
     } catch (e) {}
   });
@@ -5700,6 +6992,8 @@ async function initAuthPanel() {
 }
 
 async function checkAuthStatus() {
+  if (isAuthHydrating) return;
+  isAuthHydrating = true;
   try {
     const { data } = await insforge.auth.getCurrentUser();
     const user = data?.user || null;
@@ -5779,14 +7073,18 @@ async function checkAuthStatus() {
       } else {
         updateHeaderLocationDisplay();
       }
+      updateCustomerWelcomeStrip();
 
       await loadUserHistory();
     }
 
     renderAuthUI();
+    updateCheckoutAuthBanner();
     startNotificationListening();
   } catch (err) {
     console.warn('Auth check failed:', err);
+  } finally {
+    isAuthHydrating = false;
   }
 }
 
@@ -5800,17 +7098,23 @@ function renderAuthUI() {
     loggedInView?.classList.remove('hidden');
     loggedInDot?.classList.remove('hidden');
 
+    const avatarEl = document.getElementById('profile-avatar-initials');
     const displayName = document.getElementById('profile-display-name');
     const displayEmail = document.getElementById('profile-display-email');
     const profileNameInput = document.getElementById('profile-name');
     const profilePhone = document.getElementById('profile-phone');
     const profileEmailInput = document.getElementById('profile-email');
+    const profileVerifiedBadge = document.getElementById('profile-verified-badge');
     const profileLastLogin = document.getElementById('profile-last-login');
     const profileArea = document.getElementById('profile-delivery-area');
     const profileAddress = document.getElementById('profile-address');
     const profileLandmark = document.getElementById('profile-landmark');
 
     const customerName = userProfile?.name || currentUser.name || 'Valued Client';
+    if (avatarEl) {
+      const initials = customerName.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+      avatarEl.textContent = initials || '👤';
+    }
     if (displayName) displayName.textContent = customerName;
     if (profileNameInput) profileNameInput.value = customerName;
 
@@ -5823,6 +7127,15 @@ function renderAuthUI() {
     }
     if (profilePhone) profilePhone.value = userProfile?.phone || '';
     if (profileEmailInput) profileEmailInput.value = cleanEmailDisplay;
+    if (profileVerifiedBadge) {
+      if (userProfile?.phone_verified) {
+        profileVerifiedBadge.textContent = '✓ Phone Verified';
+        profileVerifiedBadge.className = 'text-[10px] text-emerald-700 font-bold bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200';
+      } else {
+        profileVerifiedBadge.textContent = '○ Phone Unverified';
+        profileVerifiedBadge.className = 'text-[10px] text-amber-700 font-bold bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200';
+      }
+    }
     if (profileLastLogin) {
       const dt = userProfile?.last_login_at ? new Date(userProfile.last_login_at) : null;
       profileLastLogin.textContent = (dt && !isNaN(dt.getTime()))
@@ -5857,12 +7170,19 @@ async function loadUserHistory() {
     if (!phone) {
       if (countLabel) countLabel.textContent = 'Sign in / set phone';
       listEl.innerHTML = `
-        <div class="text-center py-8 px-4 space-y-2">
+        <div class="text-center py-8 px-4 space-y-2.5">
           <div class="w-12 h-12 mx-auto rounded-2xl bg-amber-50 border border-amber-100 flex items-center justify-center text-xl shadow-inner">📱</div>
           <p class="text-xs font-bold text-slate-700">Phone Number Needed</p>
           <p class="text-[11px] text-slate-400">Save your phone number in the Profile tab to sync your order history!</p>
+          <button type="button" id="orders-goto-profile-btn" class="px-3.5 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[11px] transition-all cursor-pointer">
+            Add Phone Number ➔
+          </button>
         </div>
       `;
+      document.getElementById('orders-goto-profile-btn')?.addEventListener('click', () => {
+        if (typeof switchAccountTabFn === 'function') switchAccountTabFn('profile');
+        setTimeout(() => document.getElementById('profile-phone')?.focus(), 80);
+      });
       return;
     }
 
@@ -5879,7 +7199,7 @@ async function loadUserHistory() {
             <h5 class="text-xs font-black text-slate-800">No orders placed yet</h5>
             <p class="text-[11px] text-slate-400 max-w-[210px] mx-auto">Hungry? Explore our royal menu and place your first order!</p>
           </div>
-          <button id="browse-menu-from-orders-btn" type="button" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-[11px] shadow-sm transition-all">
+          <button id="browse-menu-from-orders-btn" type="button" class="px-4 py-2 rounded-xl bg-amber-500 hover:bg-amber-600 active:scale-95 text-white font-bold text-[11px] shadow-sm transition-all cursor-pointer">
             🍽️ Browse Royal Menu
           </button>
         </div>
@@ -5903,27 +7223,50 @@ async function loadUserHistory() {
     orders.forEach(o => orderMap.set(String(o.id), o));
 
     listEl.innerHTML = orders.map(o => {
-      // Order status
-      const st = String(o.status || 'placed').toLowerCase();
-      let statusBadge = { text: 'Placed', icon: '🕒', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+      // Order status & 4-stage live delivery tracker step
+      const st = String(o.status || 'pending').toLowerCase();
+      let statusStep = 0;
+      let statusBadge = { text: 'Pending', icon: '🕒', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
       if (st === 'confirmed' || st === 'accepted') {
-        statusBadge = { text: 'Confirmed', icon: '✓', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
+        statusStep = 1;
+        statusBadge = { text: 'Preparing', icon: '✓', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
       } else if (st === 'preparing' || st === 'cooking') {
-        statusBadge = { text: 'Cooking', icon: '👨‍🍳', cls: 'bg-orange-50 text-orange-700 border-orange-200' };
+        statusStep = 1;
+        statusBadge = { text: 'Preparing', icon: '👨‍🍳', cls: 'bg-orange-50 text-orange-700 border-orange-200' };
       } else if (st === 'out_for_delivery' || st === 'on_the_way') {
-        statusBadge = { text: 'On The Way', icon: '🛵', cls: 'bg-purple-50 text-purple-700 border-purple-200 font-bold' };
+        statusStep = 2;
+        statusBadge = { text: 'Out for Delivery', icon: '🛵', cls: 'bg-purple-50 text-purple-700 border-purple-200 font-bold' };
       } else if (st === 'delivered' || st === 'completed') {
+        statusStep = 3;
         statusBadge = { text: 'Delivered', icon: '✓', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold' };
       } else if (st === 'cancelled') {
+        statusStep = -1;
         statusBadge = { text: 'Cancelled', icon: '✕', cls: 'bg-red-50 text-red-600 border-red-200' };
       }
+
+      const trackerStages = ['Pending', 'Preparing', 'Out for Delivery', 'Delivered'];
+      const trackerBarHtml = statusStep >= 0
+        ? `
+          <div class="grid grid-cols-4 gap-1 pt-1">
+            ${trackerStages.map((stageLabel, idx) => {
+              const done = idx <= statusStep;
+              return `
+                <div class="space-y-1">
+                  <div class="h-1 rounded-full ${done ? 'bg-emerald-500' : 'bg-slate-200'}"></div>
+                  <span class="block text-[8px] font-bold truncate ${done ? 'text-emerald-700' : 'text-slate-400'}">${stageLabel}</span>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        `
+        : '';
 
       // Payment badge
       const isPaid = (String(o.payment_status).toLowerCase() === 'paid');
       const payBadgeCls = isPaid 
         ? 'bg-emerald-50 text-emerald-700 border-emerald-200' 
         : 'bg-slate-50 text-slate-600 border-slate-200';
-      const payBadgeText = isPaid ? '✓ Paid' : (o.payment_method?.toLowerCase().includes('online') ? '⏳ Pending' : '💵 Cash on Delivery');
+      const payBadgeText = isPaid ? '✓ PAID' : (o.payment_method?.toLowerCase().includes('online') ? '⏳ PENDING' : '💵 COD');
 
       // Date format
       const createdDate = new Date(o.created_at);
@@ -5943,8 +7286,8 @@ async function loadUserHistory() {
         itemsHtml = `
           <div class="flex flex-wrap gap-1.5 pt-0.5">
             ${orderItems.map(it => {
-              const qty = it.quantity || it.qty || 1;
-              const name = it.item_name || it.name || 'Special Dish';
+              const qty = Number(it.quantity || it.qty || 1);
+              const name = escapeHtml(it.item_name || it.name || 'Special Dish');
               return `<span class="inline-flex items-center gap-1 text-[11px] bg-slate-50 border border-slate-200/80 px-2 py-0.5 rounded-md text-slate-700 font-medium">
                 <strong class="text-slate-900 font-black">${qty}×</strong> <span class="truncate max-w-[130px]">${name}</span>
               </span>`;
@@ -5960,13 +7303,13 @@ async function loadUserHistory() {
       const addrHtml = addrText 
         ? `<div class="flex items-center gap-1.5 text-[10px] text-slate-500 pt-0.5">
              <span class="text-slate-400 shrink-0">${o.order_type === 'table' ? '🪑' : '📍'}</span>
-             <span class="truncate max-w-[260px]">${addrText}</span>
+             <span class="truncate max-w-[260px]">${escapeHtml(addrText)}</span>
            </div>` 
         : '';
 
       return `
         <div class="blinkit-order-card bg-white rounded-2xl border border-slate-200/90 shadow-sm p-3.5 space-y-2.5 transition-all relative overflow-hidden cursor-pointer" 
-             data-order-id="${o.id}">
+             data-order-id="${escapeHtml(o.id)}">
           <!-- Card Header -->
           <div class="flex items-start justify-between gap-2">
             <div class="flex items-center gap-2">
@@ -5974,8 +7317,8 @@ async function loadUserHistory() {
                 🍲
               </div>
               <div>
-                <h5 class="text-xs font-black text-slate-800">Order #${o.order_number}</h5>
-                <p class="text-[10px] text-slate-400 font-medium">${formattedDate}</p>
+                <h5 class="text-xs font-black text-slate-800">Order #${escapeHtml(o.order_number)}</h5>
+                <p class="text-[10px] text-slate-400 font-medium">${escapeHtml(formattedDate)}</p>
               </div>
             </div>
 
@@ -5996,6 +7339,9 @@ async function loadUserHistory() {
           <!-- Delivery address / Dine-in -->
           ${addrHtml}
 
+          <!-- Live 4-step Delivery Tracker Bar -->
+          ${trackerBarHtml}
+
           <!-- Card Footer -->
           <div class="border-t border-dashed border-slate-100 pt-2 flex items-center justify-between gap-2">
             <div>
@@ -6004,10 +7350,10 @@ async function loadUserHistory() {
             </div>
 
             <div class="flex items-center gap-1.5">
-              <button type="button" class="btn-order-reorder px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 transition-all flex items-center gap-1" data-order-id="${o.id}">
+              <button type="button" class="btn-order-reorder px-2.5 py-1 rounded-lg text-[10px] font-bold bg-slate-100 hover:bg-slate-200 active:scale-95 text-slate-700 transition-all flex items-center gap-1 cursor-pointer" data-order-id="${escapeHtml(o.id)}">
                 <span>🔁</span> Reorder
               </button>
-              <button type="button" class="btn-order-track px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white shadow-sm shadow-emerald-500/20 transition-all flex items-center gap-1" data-order-id="${o.id}">
+              <button type="button" class="btn-order-track px-2.5 py-1 rounded-lg text-[10px] font-bold bg-emerald-600 hover:bg-emerald-700 active:scale-95 text-white shadow-sm shadow-emerald-500/20 transition-all flex items-center gap-1 cursor-pointer" data-order-id="${escapeHtml(o.id)}">
                 <span>🔍</span> Track
               </button>
             </div>
@@ -6042,22 +7388,7 @@ async function loadUserHistory() {
             try { orderItems = JSON.parse(orderObj.items); } catch(err) { orderItems = []; }
           } else if (Array.isArray(orderObj.order_items)) orderItems = orderObj.order_items;
 
-          if (orderItems.length > 0) {
-            const newCart = orderItems.map(it => ({
-              id: it.menu_item_id || it.id || 'reorder-' + (it.item_name || it.name),
-              name: it.item_name || it.name,
-              price: Number(it.unit_price || (it.line_total / (it.quantity || 1)) || 0),
-              qty: Number(it.quantity || it.qty || 1)
-            }));
-            antigravityCartStore.state = { items: newCart };
-            updateCartUI();
-            if (typeof closeAuthDrawer === 'function') closeAuthDrawer();
-            openCart();
-            showToast('Items added to cart! Proceed to checkout.', 'success');
-          } else {
-            if (typeof closeAuthDrawer === 'function') closeAuthDrawer();
-            openCart();
-          }
+          reorderItemsToCart(orderItems);
         });
       }
     });

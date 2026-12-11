@@ -14,6 +14,44 @@ const $ = id => document.getElementById(id);
 const show = el => el?.classList.remove('hidden');
 const hide = el => el?.classList.add('hidden');
 
+const PORTAL_LOGIN_META = {
+  '/cashier': { badge: '🧾 Cashier POS Portal', subtitle: 'LIMRA Cashier — Sign In', docTitle: 'LIMRA Cashier — Sign In' },
+  '/waiter': { badge: '🍽️ Waiter Service Portal', subtitle: 'LIMRA Waiter — Sign In', docTitle: 'LIMRA Waiter — Sign In' },
+  '/delivery': { badge: '🛵 Delivery Partner Portal', subtitle: 'LIMRA Delivery Partner — Sign In', docTitle: 'LIMRA Delivery Partner — Sign In' },
+  '/kitchen': { badge: '🔥 Kitchen Display (KDS)', subtitle: 'LIMRA Kitchen — Sign In', docTitle: 'LIMRA Kitchen — Sign In' },
+  '/stock-user': { badge: '📦 Stock & Data Portal', subtitle: 'LIMRA Stock & Data — Sign In', docTitle: 'LIMRA Stock & Data — Sign In' }
+};
+
+function applyRoleLoginBranding() {
+  if (typeof window === 'undefined') return;
+  const rawRedirect = new URLSearchParams(window.location.search).get('redirect') || '';
+  const cleanPath = rawRedirect.split('?')[0].replace(/\/+$/, '');
+  const meta = PORTAL_LOGIN_META[cleanPath] || null;
+  const badgeEl = $('login-role-badge');
+  const subtitleEl = $('login-role-subtitle');
+
+  if (meta) {
+    if (badgeEl) {
+      badgeEl.textContent = meta.badge;
+      show(badgeEl);
+    }
+    if (subtitleEl) subtitleEl.textContent = meta.subtitle;
+    document.title = meta.docTitle;
+  } else {
+    if (badgeEl) hide(badgeEl);
+    if (subtitleEl) subtitleEl.textContent = 'Restaurant Admin — Sign In';
+    document.title = 'Sign In — LIMRA Admin';
+  }
+
+  document.querySelectorAll('[data-portal-switch]').forEach((link) => {
+    const target = link.getAttribute('data-portal-switch');
+    const isActive = target === cleanPath;
+    link.style.background = isActive ? 'var(--adm-green-light, #ecfdf5)' : 'transparent';
+    link.style.borderColor = isActive ? 'var(--adm-green, #10b981)' : 'var(--adm-border, #cbd5e1)';
+    link.style.color = isActive ? 'var(--adm-green, #059669)' : 'var(--adm-text, #334155)';
+  });
+}
+
 async function goToDashboard() {
   // Explicit ?redirect= always wins; otherwise staff land on their dedicated role portal.
   const hasExplicitRedirect = new URLSearchParams(window.location.search).has('redirect');
@@ -386,14 +424,18 @@ async function init() {
   const urlParams = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
   const isStrict = urlParams?.get('strict_auth') === 'true';
 
-  // 🚀 Only bypass login screen in local dev when explicitly opted in via VITE_DEV_AUTO_LOGIN=true
-  const allowDevAutoLogin = typeof import.meta !== 'undefined' && import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true';
+  // 🚀 Automatically bypass login screen in local dev server (production builds always require full auth)
+  const allowDevAutoLogin = typeof import.meta !== 'undefined' && (
+    import.meta.env?.VITE_DEV_AUTO_LOGIN === 'true' ||
+    (import.meta.env?.DEV === true && import.meta.env?.VITE_DEV_AUTO_LOGIN !== 'false')
+  );
   if (isLocalDev && allowDevAutoLogin && !isStrict) {
     window.location.replace('/admin.html');
     return;
   }
 
   handleEmailVerifyCallback();
+  applyRoleLoginBranding();
   const hasCallbackError = handleOAuthCallback();
 
   const isOAuthRedirect = window.location.hash.includes('access_token') || window.location.search.includes('code');
@@ -434,7 +476,20 @@ async function init() {
   }
 
   cleanAuthParams();
+  applyRoleLoginBranding();
   initAuthUI();
+
+  document.querySelectorAll('[data-portal-switch]').forEach((link) => {
+    link.addEventListener('click', (e) => {
+      const target = link.getAttribute('data-portal-switch');
+      if (!target) return;
+      e.preventDefault();
+      const url = new URL(window.location.href);
+      url.searchParams.set('redirect', target);
+      window.history.replaceState({}, '', url.pathname + url.search);
+      applyRoleLoginBranding();
+    });
+  });
 
   // 3. Localhost developer convenience
   if (isLocalDev) {

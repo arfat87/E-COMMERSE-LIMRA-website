@@ -2,7 +2,7 @@
 // STOCK UI CONTROLLER — Streamlined, English-first, High Readability
 // ═════════════════════════════════════════════════════════════════════
 
-import { stockStore } from './stock-data.js';
+import { stockStore, triggerLowStockAlertCheck } from './stock-data.js';
 import {
   CATEGORIES,
   CATEGORY_ICONS,
@@ -30,6 +30,7 @@ let selectedDailyDate = todayKey();
 let itemSearchQuery = '';
 let categoryFilter = 'all';
 let movementOnlyFilter = false;
+let lowStockOnlyFilter = false;
 let showArchivedItems = false;
 let weeklyMovementFilter = 'all'; // 'all' | 'in' | 'out'
 let moreMenuOpen = false;
@@ -153,7 +154,16 @@ function render() {
   const period = computePeriod(data, currentWeek.start, currentWeek.end);
   const nowData = computeNow(data);
   const liveValuation = nowData.totals.closeValue;
-  const activeItemsCount = data.items.filter(i => i.isAvailable !== false).length;
+  const activeItems = data.items.filter(i => i.isAvailable !== false);
+  const activeItemsCount = activeItems.length;
+  const outOfStockItems = activeItems.filter(i => safeNum(i.storedQty, 0) <= 0);
+  const lowStockItems = activeItems.filter(i => {
+    const q = safeNum(i.storedQty, 0);
+    const m = safeNum(i.min, 0);
+    return q > 0 && m > 0 && q <= m;
+  });
+  const alertItems = [...outOfStockItems, ...lowStockItems];
+  const mostUrgentSku = alertItems[0]?.sku || null;
 
   panel.innerHTML = `
     <div class="stk-wrap">
@@ -208,6 +218,46 @@ function render() {
           </div>
         </div>
       </div>
+
+      <!-- 1b. Prominent Low Stock / Out of Stock Alert Strip -->
+      ${alertItems.length > 0 ? `
+        <div id="stk-low-stock-strip" style="margin-bottom:0.9rem;padding:0.8rem 1rem;border-radius:12px;border:1px solid ${outOfStockItems.length > 0 ? '#fecaca' : '#fde68a'};background:${outOfStockItems.length > 0 ? 'linear-gradient(135deg,#fff1f2 0%,#fffbeb 100%)' : '#fffbeb'};display:flex;flex-direction:column;gap:0.65rem;box-shadow:0 1px 3px rgba(28,25,23,0.06);">
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:0.65rem;">
+            <div style="display:flex;align-items:center;gap:0.6rem;flex-wrap:wrap;">
+              <span style="font-size:0.85rem;font-weight:800;color:${outOfStockItems.length > 0 ? '#b91c1c' : '#92400e'};">
+                ${outOfStockItems.length > 0 ? '🔴' : '⚠️'} Inventory Alert:
+              </span>
+              ${outOfStockItems.length > 0 ? `<span class="stk-pill out" style="font-size:0.75rem;font-weight:800;">${outOfStockItems.length} Out of Stock</span>` : ''}
+              ${lowStockItems.length > 0 ? `<span class="stk-pill low" style="font-size:0.75rem;font-weight:800;">${lowStockItems.length} Low Stock (≤ Min)</span>` : ''}
+              <span style="font-size:0.75rem;color:#57534e;">Auto-email triggers when Stock OUT crosses Min Stock threshold.</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:0.45rem;flex-wrap:wrap;">
+              <button type="button" id="stk-btn-filter-low-stock" class="stk-btn-subtle" style="font-size:0.78rem;font-weight:800;padding:0.38rem 0.75rem;border-color:${lowStockOnlyFilter ? '#c8860a' : '#d6d3d1'};background:${lowStockOnlyFilter ? '#c8860a' : '#ffffff'};color:${lowStockOnlyFilter ? '#ffffff' : '#1c1917'};">
+                ${lowStockOnlyFilter ? '✓ Showing Low/Out Only (Clear)' : `🔍 Filter Low / Out (${alertItems.length})`}
+              </button>
+              <button type="button" id="stk-strip-quick-in" data-quick-in="${escapeHtml(mostUrgentSku || '')}" class="stk-btn-in" style="font-size:0.78rem;padding:0.38rem 0.85rem;">
+                + Stock IN${alertItems[0] ? ` (${escapeHtml(alertItems[0].name.slice(0, 18))})` : ''}
+              </button>
+              <button type="button" id="stk-strip-check-email" class="stk-btn-subtle" style="font-size:0.75rem;font-weight:700;padding:0.38rem 0.65rem;" title="Run server-side low-stock email check now">
+                ✉️ Send Alert Check
+              </button>
+            </div>
+          </div>
+          <div style="display:flex;gap:0.45rem;flex-wrap:wrap;align-items:center;">
+            ${alertItems.slice(0, 6).map(it => {
+              const isOut = safeNum(it.storedQty, 0) <= 0;
+              return `
+                <div style="display:inline-flex;align-items:center;gap:0.4rem;padding:0.25rem 0.55rem;border-radius:8px;background:#ffffff;border:1px solid ${isOut ? '#fca5a5' : '#fcd34d'};font-size:0.75rem;">
+                  <span style="font-weight:800;color:#1c1917;">${escapeHtml(it.name)}</span>
+                  <span style="font-family:ui-monospace,monospace;font-weight:800;color:${isOut ? '#dc2626' : '#b45309'};">${fmtQty(it.storedQty)}/${fmtQty(it.min)} ${escapeHtml(it.unit)}</span>
+                  <button type="button" class="stk-btn-quick-in" data-quick-in="${escapeHtml(it.sku)}" style="padding:0.12rem 0.42rem;font-size:0.75rem;" title="Restock ${escapeHtml(it.name)}">+IN</button>
+                </div>
+              `;
+            }).join('')}
+            ${alertItems.length > 6 ? `<span style="font-size:0.75rem;font-weight:700;color:#78716c;">+${alertItems.length - 6} more</span>` : ''}
+          </div>
+        </div>
+      ` : ''}
 
       <!-- 2. Equation Cards Strip (Opening + Purchases − Usage = Closing) -->
       <div class="stk-eq-strip">
@@ -398,6 +448,7 @@ function renderWeeklyTab(period, data) {
   const filtered = period.rows.filter(r => {
     if (categoryFilter !== 'all' && r.category !== categoryFilter) return false;
     if (movementOnlyFilter && !r.hasMovement) return false;
+    if (lowStockOnlyFilter && !(r.closeQty <= 0 || (r.min > 0 && r.closeQty <= r.min))) return false;
     if (q) {
       const match = (r.name || '').toLowerCase().includes(q) || (r.sku || '').toLowerCase().includes(q) || (r.category || '').toLowerCase().includes(q);
       if (!match) return false;
@@ -562,6 +613,7 @@ function renderWeeklyTab(period, data) {
                   <!-- Status -->
                   <td style="text-align:center;">
                     <span class="stk-pill ${r.status.toLowerCase()}">${escapeHtml(r.status)}</span>
+                    <div style="font-size:0.75rem;color:#64748b;margin-top:2px;font-family:ui-monospace,monospace;">Min: ${fmtQty(r.min)} ${escapeHtml(r.unit)}</div>
                   </td>
 
                   <!-- Quick Actions -->
@@ -809,6 +861,7 @@ function renderItemsTab(data) {
   const items = data.items.filter(i => {
     if (!showArchivedItems && i.isAvailable === false) return false;
     if (categoryFilter !== 'all' && i.category !== categoryFilter) return false;
+    if (lowStockOnlyFilter && !(safeNum(i.storedQty, 0) <= 0 || (safeNum(i.min, 0) > 0 && safeNum(i.storedQty, 0) <= safeNum(i.min, 0)))) return false;
     if (q) {
       return (i.name || '').toLowerCase().includes(q) || (i.sku || '').toLowerCase().includes(q) || (i.category || '').toLowerCase().includes(q) || (i.supplier || '').toLowerCase().includes(q);
     }
@@ -857,7 +910,7 @@ function renderItemsTab(data) {
               <th class="num">Current Balance</th>
               <th class="num">Rate (₹)</th>
               <th class="num">Stock Value (₹)</th>
-              <th class="num">Min Alert</th>
+              <th class="num" style="min-width:115px;">Min Stock Alert</th>
               <th style="text-align:center;">Status</th>
               <th style="text-align:center;">Actions</th>
             </tr>
@@ -883,11 +936,23 @@ function renderItemsTab(data) {
                     <td class="num font-mono font-bold" style="color:${isOut ? '#be123c' : isLow ? '#b45309' : '#0f172a'};">${fmtQty(i.storedQty)}</td>
                     <td class="num font-mono">₹ ${safeNum(i.cost, 0).toFixed(2)}</td>
                     <td class="num font-mono font-bold">${inr(val)}</td>
-                    <td class="num font-mono" style="color:#64748b;">${fmtQty(i.min)}</td>
+                    <td class="num font-mono" style="white-space:nowrap;">
+                      <input
+                        type="number"
+                        step="any"
+                        min="0"
+                        class="stk-input stk-min-inline-input"
+                        data-min-item-id="${escapeHtml(i.id)}"
+                        value="${safeNum(i.min, 0)}"
+                        title="Edit min_stock alert threshold (triggers email when stock drops to or below this level)"
+                        style="width:74px;padding:0.22rem 0.4rem;text-align:right;font-family:ui-monospace,monospace;font-size:0.78rem;font-weight:700;"
+                      />
+                    </td>
                     <td style="text-align:center;">
                       <span class="stk-pill ${isNeg ? 'negative' : isOut ? 'out' : isLow ? 'low' : 'ok'}">${isNeg ? 'Negative' : isOut ? 'Out of Stock' : isLow ? 'Low Stock' : 'Good'}</span>
                     </td>
                     <td style="text-align:center;white-space:nowrap;">
+                      <button type="button" class="stk-btn-quick-in" data-quick-in="${escapeHtml(i.sku)}" title="Quick Stock IN" style="margin-right:0.2rem;">+IN</button>
                       <button type="button" class="stk-btn-icon" data-edit-item="${escapeHtml(i.id)}" title="Edit item">✏️ Edit</button>
                       <button type="button" class="stk-btn-icon" data-toggle-avail="${escapeHtml(i.id)}" title="${isArchived ? 'Restore to active stock' : 'Archive / hide item'}" style="margin-left:0.2rem;">${isArchived ? '♻️' : '📦'}</button>
                       <button type="button" class="stk-btn-icon" data-delete-item="${escapeHtml(i.id)}" title="Delete catalog item" style="color:#e11d48;margin-left:0.2rem;">🗑️</button>
@@ -1125,6 +1190,22 @@ function bindTabEvents(scopeEl) {
     b.addEventListener('click', () => openEntryModal('OUT', b.dataset.quickOut));
   });
 
+  // Inline min_stock threshold editor
+  scope.querySelectorAll('.stk-min-inline-input').forEach(inp => {
+    inp.addEventListener('change', async () => {
+      const itemId = inp.dataset.minItemId;
+      const val = Math.max(0, safeNum(inp.value, 0));
+      inp.disabled = true;
+      try {
+        await stockStore.updateMinStock(itemId, val);
+      } catch (err) {
+        alert('Failed to update min stock threshold: ' + (err?.message || err));
+      } finally {
+        inp.disabled = false;
+      }
+    });
+  });
+
   // Edit, toggle availability & delete item
   scope.querySelectorAll('[data-edit-item]').forEach(b => {
     b.addEventListener('click', () => openItemModal(b.dataset.editItem));
@@ -1213,6 +1294,38 @@ function bindEvents() {
   // Action buttons
   panel.querySelector('#stk-btn-open-in')?.addEventListener('click', () => openEntryModal('IN'));
   panel.querySelector('#stk-btn-open-out')?.addEventListener('click', () => openEntryModal('OUT'));
+
+  // Low-Stock Alert Strip controls
+  panel.querySelector('#stk-btn-filter-low-stock')?.addEventListener('click', () => {
+    lowStockOnlyFilter = !lowStockOnlyFilter;
+    if (lowStockOnlyFilter && activeTab !== 'items' && activeTab !== 'weekly') {
+      activeTab = 'items';
+    }
+    weeklyPage = 1;
+    itemsPage = 1;
+    render();
+  });
+  panel.querySelectorAll('#stk-low-stock-strip [data-quick-in]').forEach(btn => {
+    btn.addEventListener('click', () => openEntryModal('IN', btn.dataset.quickIn || null));
+  });
+  panel.querySelector('#stk-strip-check-email')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    const data = stockStore.getData();
+    const lowIds = data.items
+      .filter(i => i.isAvailable !== false && (safeNum(i.storedQty, 0) <= 0 || (safeNum(i.min, 0) > 0 && safeNum(i.storedQty, 0) <= safeNum(i.min, 0))))
+      .map(i => i.id);
+    if (lowIds.length === 0) return;
+    triggerLowStockAlertCheck(lowIds);
+    if (btn) {
+      const orig = btn.textContent;
+      btn.textContent = '✅ Check Sent';
+      btn.disabled = true;
+      setTimeout(() => {
+        btn.textContent = orig;
+        btn.disabled = false;
+      }, 2500);
+    }
+  });
 
   // More dropdown toggle
   const moreBtn = panel.querySelector('#stk-btn-more');
@@ -1783,8 +1896,9 @@ function openItemModal(itemId = null) {
 
             <div class="stk-form-row">
               <div>
-                <label class="stk-label">Min Stock Alert Level</label>
+                <label class="stk-label">Min Stock Alert Threshold (min_stock)</label>
                 <input type="number" step="any" min="0" id="stk-item-min" class="stk-input" value="${item ? item.min : 5}" />
+                <span style="font-size:0.75rem;color:#b45309;display:block;margin-top:2px;">📧 Triggers Low-Stock Email Alert when balance ≤ this limit</span>
               </div>
               <div>
                 <label class="stk-label">${item ? 'Current Stock Qty' : 'Initial Stock Qty'}</label>

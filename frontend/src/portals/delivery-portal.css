@@ -1,0 +1,810 @@
+/* ============================================================================
+ * LIMRA Delivery Partner Portal (/delivery) — Mobile-First Styles
+ * Complements portal-base.css (.lp-*) tokens & components.
+ * ============================================================================ */
+
+.dp-main {
+  padding-bottom: 88px;
+}
+
+@media (min-width: 768px) {
+  .dp-main {
+    padding-bottom: 24px;
+  }
+}
+
+.dp-header-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dp-email-badge {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dp-duty-pill {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.45);
+  background: rgba(15, 23, 42, 0.25);
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.dp-duty-pill.on {
+  background: #15803d;
+  border-color: #86efac;
+}
+
+.dp-duty-pill.off {
+  background: rgba(30, 20, 16, 0.45);
+  border-color: rgba(255, 255, 255, 0.35);
+  color: #fde68a;
+}
+
+.dp-duty-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #9ca3af;
+}
+
+.dp-duty-pill.on .dp-duty-dot {
+  background: #4ade80;
+  box-shadow: 0 0 0 3px rgba(74, 222, 128, 0.3);
+}
+
+.dp-sound-btn {
+  min-height: 36px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.38);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dp-sound-btn.muted {
+  opacity: 0.78;
+}
+
+.dp-desktop-tabs {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .dp-desktop-tabs {
+    display: flex;
+  }
+}
+
+/* Mobile-First Fixed Bottom Navigation */
+.dp-bottom-nav {
+  position: fixed;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 45;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding: 8px 12px max(10px, env(safe-area-inset-bottom));
+  background: #ffffff;
+  border-top: 1px solid var(--lp-border);
+  box-shadow: 0 -4px 18px rgba(30, 20, 16, 0.1);
+}
+
+.dp-bottom-nav.single {
+  grid-template-columns: 1fr;
+}
+
+@media (min-width: 768px) {
+  .dp-bottom-nav {
+    display: none;
+  }
+}
+
+.dp-bnav-btn {
+  min-height: 46px;
+  border: 1.5px solid transparent;
+  border-radius: 12px;
+  background: var(--lp-surface-alt);
+  color: var(--lp-muted);
+  font-family: inherit;
+  font-size: 0.85rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 0 10px;
+}
+
+.dp-bnav-btn.active {
+  background: #0F172A;
+  color: #FFFFFF;
+  box-shadow: 0 4px 12px rgba(15, 23, 42, 0.22);
+}
+
+.dp-bnav-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dp-duty-banner {
+  background: #fef3c7;
+  border: 1px solid #fcd34d;
+  color: #92400e;
+  border-radius: 12px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  font-size: 0.86rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dp-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.dp-kpi-highlight {
+  border-color: #f59e0b;
+  background: linear-gradient(180deg, #fffbeb 0%, #ffffff 100%);
+}
+
+.dp-kpi-highlight .lp-kpi-val {
+  color: var(--lp-amber);
+}
+
+/* Active Drops Grid */
+.dp-queue-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 14px;
+}
+
+@media (min-width: 900px) {
+  .dp-queue-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+}
+
+.dp-order-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-top: 4px solid #0284C7;
+}
+
+.dp-order-card.step-pending,
+.dp-order-card.step-unassigned {
+  border-top-color: #D97706;
+  background: linear-gradient(180deg, #FFFBEB 0%, #FFFFFF 28%);
+}
+
+.dp-order-card.step-accepted {
+  border-top-color: #059669;
+}
+
+.dp-order-card.step-picked_up {
+  border-top-color: var(--lp-amber);
+}
+
+.dp-order-card.step-out_for_delivery {
+  border-top-color: #0284C7;
+}
+
+/* Prominent Emerald Accept Order CTA */
+.dp-accept-btn {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #059669 0%, #047857 100%);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.96rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  box-shadow: 0 4px 14px rgba(5, 150, 105, 0.3);
+  transition: transform 0.1s ease, filter 0.15s ease, box-shadow 0.15s ease;
+}
+
+.dp-accept-btn:hover:not(:disabled) {
+  filter: brightness(1.04);
+  box-shadow: 0 6px 18px rgba(5, 150, 105, 0.38);
+}
+
+.dp-accept-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.dp-accept-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+/* Embedded Live GPS Map Card & Responsive Canvas (Dual Google Maps + Leaflet) */
+.dp-live-map-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-radius: 16px;
+  padding: 14px;
+  margin-bottom: 14px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.07);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.dp-live-map-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dp-live-map-title {
+  margin: 0;
+  font-size: 0.98rem;
+  font-weight: 800;
+  color: #0F172A;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.dp-live-map-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.dp-gps-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  background: #F1F5F9;
+  color: #475569;
+  border: 1px solid #E2E8F0;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-gps-pill.live {
+  background: #ECFDF5;
+  color: #047857;
+  border-color: #A7F3D0;
+}
+
+.dp-gps-pill.error {
+  background: #FEF2F2;
+  color: #B91C1C;
+  border-color: #FECACA;
+}
+
+.dp-live-map-canvas {
+  width: 100%;
+  height: 280px;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #E2E8F0;
+  background: #E2E8F0;
+  position: relative;
+  z-index: 1;
+}
+
+@media (min-width: 768px) {
+  .dp-live-map-canvas {
+    height: 340px;
+  }
+}
+
+.dp-live-map-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 0.8rem;
+  color: #475569;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-order-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.dp-order-num {
+  font-size: 1.08rem;
+  font-weight: 800;
+  color: var(--lp-ink);
+}
+
+.dp-order-meta {
+  font-size: 0.8rem;
+  color: var(--lp-muted);
+  margin-top: 2px;
+}
+
+/* High-Contrast Payment Status Banner */
+.dp-pay-banner {
+  border-radius: 11px;
+  padding: 9px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-weight: 800;
+  font-size: 0.9rem;
+}
+
+.dp-pay-banner.prepaid {
+  background: #dcfce7;
+  color: #14532d;
+  border: 1.5px solid #86efac;
+}
+
+.dp-pay-banner.cod {
+  background: #fef2f2;
+  color: #991b1b;
+  border: 1.5px solid #fca5a5;
+}
+
+.dp-pay-sub {
+  font-size: 0.76rem;
+  font-weight: 700;
+  opacity: 0.88;
+}
+
+/* Multi-Step Visual Milestone Tracker (fits 4 or 5 stages cleanly in 1 row on phones) */
+.dp-stepper {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(52px, 1fr));
+  gap: 4px;
+  padding: 10px 6px;
+  background: var(--lp-surface-alt);
+  border: 1px solid var(--lp-border);
+  border-radius: 12px;
+}
+
+.dp-step {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 5px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: var(--lp-muted);
+  line-height: 1.2;
+}
+
+.dp-step-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid #d6cfc7;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.72rem;
+  font-weight: 800;
+  z-index: 1;
+}
+
+.dp-step.done {
+  color: var(--lp-green);
+}
+
+.dp-step.done .dp-step-dot {
+  background: var(--lp-green);
+  border-color: var(--lp-green);
+  color: #fff;
+}
+
+.dp-step.current {
+  color: #0284C7;
+}
+
+.dp-step.current .dp-step-dot {
+  background: #EFF6FF;
+  border-color: #0284C7;
+  color: #0284C7;
+  box-shadow: 0 0 0 3px rgba(2, 132, 199, 0.16);
+}
+
+/* Address, GPS, ETA & Map Block */
+.dp-address-box {
+  background: var(--lp-surface-alt);
+  border: 1px solid var(--lp-border);
+  border-radius: 12px;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dp-address-line {
+  font-size: 0.92rem;
+  font-weight: 600;
+  color: var(--lp-ink);
+  word-break: break-word;
+}
+
+.dp-landmark {
+  font-size: 0.82rem;
+  color: var(--lp-muted);
+  font-weight: 600;
+}
+
+.dp-pill-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.dp-pill.gps {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.dp-pill.eta {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.dp-comms-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 8px;
+}
+
+.dp-comms-row .lp-btn {
+  min-height: 42px;
+  font-size: 0.82rem;
+  padding: 0 10px;
+}
+
+.dp-btn-wa {
+  background: #16a34a;
+  color: #fff;
+}
+
+.dp-btn-wa:hover:not(:disabled) {
+  background: #15803d;
+}
+
+.dp-btn-maps {
+  background: #1d4ed8;
+  color: #fff;
+}
+
+.dp-btn-maps:hover:not(:disabled) {
+  background: #1e40af;
+}
+
+.dp-map-frame-wrap {
+  border-radius: 10px;
+  overflow: hidden;
+  border: 1px solid var(--lp-border);
+  background: #ede9e3;
+}
+
+.dp-map-iframe {
+  width: 100%;
+  height: 210px;
+  border: 0;
+  display: block;
+}
+
+/* Expandable Bill Breakdown */
+.dp-bill-box {
+  border: 1px solid var(--lp-border);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.dp-bill-toggle {
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 0;
+  background: var(--lp-surface-alt);
+  color: var(--lp-ink);
+  font-family: inherit;
+  font-size: 0.84rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.dp-bill-body {
+  padding: 10px 12px;
+  border-top: 1px solid var(--lp-border);
+  background: #fff;
+  font-size: 0.84rem;
+}
+
+.dp-bill-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 0;
+}
+
+.dp-bill-row.total {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--lp-border);
+  font-weight: 800;
+  font-size: 0.92rem;
+}
+
+/* Milestone & Payment Action Areas */
+.dp-action-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.dp-step-cta {
+  width: 100%;
+  min-height: 48px;
+  font-size: 0.96rem;
+}
+
+.dp-pay-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+@media (max-width: 380px) {
+  .dp-pay-actions {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* UPI Modal */
+.dp-upi-modal {
+  text-align: center;
+}
+
+.dp-qr-wrap {
+  margin: 14px auto;
+  padding: 12px;
+  background: #fff;
+  border: 1.5px solid var(--lp-border);
+  border-radius: 16px;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+.dp-qr-img {
+  width: 220px;
+  height: 220px;
+  display: block;
+}
+
+.dp-upi-amount {
+  font-size: 1.5rem;
+  font-weight: 800;
+  color: var(--lp-brand);
+}
+
+.dp-modal-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+/* Ledger & History Tab */
+.dp-ledger-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.dp-owed-hero {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border: 1.5px solid #f59e0b;
+}
+
+.dp-owed-hero .lp-kpi-val {
+  color: #92400e;
+}
+
+.dp-filter-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.dp-filter-chip {
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1.5px solid var(--lp-border);
+  background: #fff;
+  color: var(--lp-ink);
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.dp-filter-chip.active {
+  background: var(--lp-brand);
+  border-color: var(--lp-brand);
+  color: #fff;
+}
+
+.dp-table-wrap {
+  overflow-x: auto;
+}
+
+.dp-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.85rem;
+}
+
+.dp-table th,
+.dp-table td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--lp-border);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-table th {
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  color: var(--lp-muted);
+}
+
+.dp-empty-card {
+  text-align: center;
+  padding: 32px 18px;
+}
+
+/* Distance (₹/km) + Late-Night Delivery Charge Breakdown on Drops & Live Map */
+.dp-fee-breakdown {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #0F172A;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-fee-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background: #ECFDF5;
+  border: 1px solid #A7F3D0;
+  color: #047857;
+  font-size: 0.75rem;
+  font-weight: 800;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dp-late-night-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 9999px;
+  background: #1E1B4B;
+  border: 1px solid rgba(254, 240, 138, 0.35);
+  color: #FEF08A;
+  font-size: 0.75rem;
+  font-weight: 800;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Mobile Phone Polish for Riders (<= 480px) */
+@media (max-width: 480px) {
+  .dp-live-map-card {
+    padding: 10px;
+    gap: 8px;
+  }
+
+  .dp-live-map-canvas {
+    height: 240px;
+  }
+
+  .dp-modal-actions {
+    grid-template-columns: 1fr;
+  }
+
+  .dp-kpi-grid,
+  .dp-ledger-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+}

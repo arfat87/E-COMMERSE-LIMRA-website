@@ -3,15 +3,40 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#7c1d1d" />
+    <meta name="theme-color" content="#0F172A" />
     <meta name="robots" content="noindex,nofollow" />
-    <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/vendor/leaflet.css" />
+    <script src="/vendor/leaflet.js" defer></script>
+    <link rel="icon" href="/images/logo.png" type="image/png" />
+    <link rel="apple-touch-icon" href="/images/logo.png" />
     <title>LIMRA Staff Portal</title>
   </head>
   <body>
     <div id="portal-root">
-      <p style="font-family:system-ui;padding:24px;">Loading LIMRA Staff Portal…</p>
+      <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:'Inter',system-ui,sans-serif;background:#F1F5F9;color:#475569;font-weight:600;">
+        Loading LIMRA Staff Portal…
+      </div>
     </div>
     <script type="module" src="/src/portal.js"></script>
+    <script>
+      if ('serviceWorker' in navigator) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('/sw.js')
+            .then(() => navigator.serviceWorker.ready)
+            .then((reg) => {
+              if (reg && reg.active) {
+                const urls = Array.from(document.querySelectorAll('script[src], link[rel="stylesheet"][href]'))
+                  .map((el) => el.getAttribute('src') || el.getAttribute('href'))
+                  .filter(Boolean);
+                reg.active.postMessage({ type: 'CACHE_URLS', urls });
+              }
+            })
+            .catch(() => {});
+        });
+      }
+    </script>
   </body>
 </html>

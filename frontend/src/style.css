@@ -1,31 +1,32 @@
 @import "tailwindcss";
+@import "./styles/tokens.css";
 
 @theme {
-  /* Blinkit / BigBasket Clean Modern Palette */
+  /* Unified LIMRA Royal Spiced Amber + Warm Obsidian + Warm Ivory Palette */
   --color-white: #ffffff;
-  --color-off-white: #f6f8fa;
-  --color-surface: #f1f4f7;
-  --color-surface-2: #e8edf2;
-  --color-border: #e4e7eb;
-  --color-border-dark: #cbd2d9;
+  --color-off-white: #faf8f5;
+  --color-surface: #f6f2ec;
+  --color-surface-2: #efeae2;
+  --color-border: #e7e0d6;
+  --color-border-dark: #d6ccc0;
 
-  --color-text-primary: #1c1c1c;
-  --color-text-secondary: #4a5568;
-  --color-text-muted: #718096;
+  --color-text-primary: #1c1917;
+  --color-text-secondary: #57534e;
+  --color-text-muted: #78716c;
 
-  --color-accent: #0c831f;        /* Iconic Blinkit / BigBasket Green */
-  --color-accent-light: #16a34a;
-  --color-accent-bg: #f0fdf4;     /* Minty fresh green background */
-  --color-accent-border: rgba(12, 131, 31, 0.22);
+  --color-accent: #c8860a;        /* LIMRA Royal Spiced Amber */
+  --color-accent-light: #a16207;  /* LIMRA Deep Amber Hover */
+  --color-accent-bg: #fef8ee;     /* Warm Ivory Gold Tint */
+  --color-accent-border: rgba(200, 134, 10, 0.28);
 
   --color-amber: #c8860a;         /* LIMRA Warm Spiced Amber */
   --color-amber-light: #e8a020;
   --color-amber-bg: #fef8ee;
 
   --color-green-wa: #25d366;
-  --color-red-badge: #e53935;
+  --color-red-badge: #dc2626;
 
-  --font-display: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-display: 'Fraunces', Georgia, serif;
   --font-body: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
@@ -34,9 +35,9 @@
 html { scroll-behavior: smooth; }
 
 body {
-  background-color: #f7f9fa;
-  color: var(--color-text-primary);
-  font-family: var(--font-body);
+  background-color: var(--bg-canvas, #faf8f5);
+  color: var(--text-primary, #1c1917);
+  font-family: var(--font-sans, var(--font-body));
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
 }
@@ -110,13 +111,13 @@ body {
   margin: 0 auto;
 }
 
-/* ── Hero ──────────────────────────────── */
+/* ── Hero (Rich Warm Food Readability Vignette) ── */
 .hero-overlay {
   background: linear-gradient(
-    160deg,
-    rgba(255,255,255,0.55) 0%,
-    rgba(255,255,255,0.30) 50%,
-    rgba(255,255,255,0.60) 100%
+    165deg,
+    rgba(28, 25, 23, 0.72) 0%,
+    rgba(120, 53, 15, 0.36) 48%,
+    rgba(28, 25, 23, 0.80) 100%
   );
 }
 
@@ -203,45 +204,47 @@ body {
   }
 }
 
-/* ── Add btn (Blinkit Style) ───────────────── */
+/* ── Add btn (LIMRA Royal Amber Style) ──────── */
 .add-btn {
-  font-size: 0.72rem;
+  font-size: var(--text-xs, 0.75rem);
   font-weight: 800;
-  padding: 0.35rem 0.85rem;
-  border-radius: 8px;
-  border: 1.5px solid #0c831f;
-  color: #0c831f;
-  background: #ffffff;
+  padding: 0.4rem 0.9rem;
+  min-height: 36px;
+  border-radius: var(--radius-sm, 8px);
+  border: 1.5px solid var(--brand-primary, #c8860a);
+  color: var(--brand-primary-hover, #a16207);
+  background: var(--bg-surface, #ffffff);
   transition: all .18s ease;
   cursor: pointer;
   white-space: nowrap;
-  box-shadow: 0 1px 3px rgba(12, 131, 31, 0.12);
+  box-shadow: 0 1px 3px rgba(200, 134, 10, 0.14);
   text-transform: uppercase;
   letter-spacing: 0.02em;
 }
-.add-btn:hover { background: #0c831f; color: #ffffff; box-shadow: 0 2px 8px rgba(12, 131, 31, 0.3); }
-.add-btn.added { background: #0c831f; border-color: #0c831f; color: #ffffff; }
+.add-btn:hover { background: var(--brand-primary, #c8860a); border-color: var(--brand-primary, #c8860a); color: #ffffff; box-shadow: var(--shadow-brand, 0 2px 8px rgba(200, 134, 10, 0.3)); }
+.add-btn.added { background: var(--brand-primary, #c8860a); border-color: var(--brand-primary, #c8860a); color: #ffffff; }
 
-/* ── Tab btn (Blinkit Category Pill) ───────── */
+/* ── Tab btn (LIMRA Category Pill) ─────────── */
 .tab-btn {
   padding: 0.45rem 1rem;
-  border-radius: 999px;
-  border: 1px solid #e2e8f0;
-  font-size: 0.8rem;
+  min-height: 38px;
+  border-radius: var(--radius-full, 9999px);
+  border: 1px solid var(--border-subtle, #e7e0d6);
+  font-size: var(--text-sm, 0.8125rem);
   font-weight: 600;
-  color: #4b5563;
-  background: #ffffff;
+  color: var(--text-secondary, #57534e);
+  background: var(--bg-surface, #ffffff);
   cursor: pointer;
   white-space: nowrap;
   transition: all .2s ease;
-  box-shadow: 0 1px 2px rgba(0,0,0,0.03);
+  box-shadow: var(--shadow-xs, 0 1px 2px rgba(28, 25, 23, 0.04));
 }
-.tab-btn:hover { border-color: #0c831f; color: #0c831f; background: #f0fdf4; }
+.tab-btn:hover { border-color: var(--brand-primary, #c8860a); color: var(--brand-primary-hover, #a16207); background: var(--brand-primary-soft, #fef8ee); }
 .tab-btn.active {
-  background: #0c831f;
-  border-color: #0c831f;
+  background: var(--brand-primary, #c8860a);
+  border-color: var(--brand-primary, #c8860a);
   color: #ffffff;
-  box-shadow: 0 2px 8px rgba(12,131,31,0.25);
+  box-shadow: var(--shadow-brand, 0 2px 8px rgba(200, 134, 10, 0.28));
 }
 
 /* ── Cart drawer ───────────────────────── */
@@ -827,7 +830,7 @@ button:active:not(:disabled),
   border: 1.5px solid #fff;
 }
 
-/* ── Floating App Cart Pill Bar (Iconic Blinkit Solid Green) ─────────────── */
+/* ── Floating App Cart Pill Bar (LIMRA Royal Amber) ─────────────────────── */
 .floating-cart-pill {
   position: fixed;
   bottom: calc(4.6rem + env(safe-area-inset-bottom, 0px));
@@ -836,14 +839,14 @@ button:active:not(:disabled),
   z-index: 46;
   width: calc(100% - 1.5rem);
   max-width: 520px;
-  background: #0c831f;
+  background: var(--brand-primary-gradient, linear-gradient(135deg, #c8860a 0%, #a16207 100%));
   color: #ffffff;
-  border-radius: 14px;
+  border-radius: var(--radius-lg, 14px);
   padding: 0.75rem 1.15rem;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  box-shadow: 0 10px 28px rgba(12, 131, 31, 0.42), 0 2px 6px rgba(0, 0, 0, 0.1);
+  box-shadow: 0 10px 28px rgba(200, 134, 10, 0.38), 0 2px 6px rgba(28, 25, 23, 0.14);
   transition: transform 0.35s cubic-bezier(0.34, 1.56, 0.64, 1), opacity 0.3s ease;
   opacity: 0;
   pointer-events: none;
@@ -867,19 +870,19 @@ button:active:not(:disabled),
   right: 1.25rem !important;
 }
 
-/* ── Dynamic In-Card Stepper Button (Blinkit Style) ─────────────────────── */
+/* ── Dynamic In-Card Stepper Button (LIMRA Royal Amber) ─────────────────── */
 .card-stepper-btn {
   display: inline-flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.35rem;
-  background: #0c831f;
-  border: 1.5px solid #0c831f;
+  background: var(--brand-primary, #c8860a);
+  border: 1.5px solid var(--brand-primary, #c8860a);
   border-radius: 8px;
   padding: 0.2rem 0.45rem;
   color: #ffffff;
   font-weight: 800;
-  box-shadow: 0 2px 8px rgba(12, 131, 31, 0.3);
+  box-shadow: var(--shadow-brand, 0 2px 8px rgba(200, 134, 10, 0.28));
   min-width: 72px;
   user-select: none;
 }
@@ -1231,8 +1234,8 @@ button:active:not(:disabled),
   font-family: var(--font-body);
 }
 .zomato-search-bar:focus {
-  border-color: var(--color-accent);
-  box-shadow: 0 4px 20px rgba(12, 131, 31, 0.15), 0 0 0 3px rgba(12, 131, 31, 0.12);
+  border-color: var(--brand-primary, #c8860a);
+  box-shadow: 0 4px 20px rgba(200, 134, 10, 0.16), 0 0 0 3px rgba(200, 134, 10, 0.14);
 }
 .zomato-search-bar::placeholder { color: var(--color-text-muted); }
 
@@ -1365,22 +1368,22 @@ button:active:not(:disabled),
   .sticky-cat-bar { top: 4rem; }
 }
 
-/* ── Clean Blinkit-Style Product Card ───────────────────────────────────── */
+/* ── Unified LIMRA Product Card ─────────────────────────────────────────── */
 .menu-card {
-  background: #ffffff;
-  border: 1px solid #e8ecf1;
-  border-radius: 14px;
+  background: var(--bg-surface, #ffffff);
+  border: 1px solid var(--border-subtle, #e7e0d6);
+  border-radius: var(--radius-lg, 14px);
   overflow: hidden;
   transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
   display: flex;
   flex-direction: column;
   position: relative;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
+  box-shadow: var(--shadow-xs, 0 1px 3px rgba(28, 25, 23, 0.05));
 }
 .menu-card:hover {
   transform: translateY(-3px);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.08);
-  border-color: rgba(12, 131, 31, 0.3);
+  box-shadow: var(--shadow-md, 0 8px 24px rgba(28, 25, 23, 0.08));
+  border-color: var(--brand-primary-border, rgba(200, 134, 10, 0.35));
 }
 .menu-card .card-img {
   width: 100%;
@@ -1473,7 +1476,8 @@ button:active:not(:disabled),
 .menu-card-price {
   font-size: 0.95rem;
   font-weight: 800;
-  color: #0c831f;
+  color: var(--brand-primary-hover, #a16207);
+  font-variant-numeric: tabular-nums;
 }
 .menu-card-price-old {
   font-size: 0.7rem;
@@ -1603,7 +1607,7 @@ button:active:not(:disabled),
   bottom: calc(5.5rem + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
-  z-index: 99;
+  z-index: 300;
   display: flex;
   flex-direction: column-reverse;
   gap: 0.5rem;
@@ -1649,5 +1653,208 @@ button:active:not(:disabled),
 }
 
 .step-circle.active-step {
-  box-shadow: 0 0 0 4px rgba(12, 131, 31, 0.22);
+  box-shadow: 0 0 0 4px rgba(200, 134, 10, 0.26);
+}
+
+/* ── Customer Account Portal, Location Trigger & LIMRA Gate Polish ── */
+#header-location-trigger {
+  min-width: 0;
+  transition: background-color 0.18s ease, transform 0.15s ease;
+}
+#header-location-trigger:active {
+  transform: scale(0.98);
+}
+
+#auth-drawer {
+  overscroll-behavior: contain;
+}
+#auth-drawer .auth-portal-tab {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+#auth-drawer .auth-portal-tab.active {
+  color: var(--brand-primary-hover, #a16207);
+  background: #ffffff;
+  box-shadow: 0 1px 4px rgba(28, 25, 23, 0.09);
+}
+
+.addr-tag-pill {
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.addr-tag-pill:hover:not(.active) {
+  border-color: var(--border-strong, #d6ccc0);
+  background-color: var(--bg-canvas, #faf8f5);
+}
+.addr-tag-pill.active {
+  border-color: var(--brand-primary, #c8860a);
+  background-color: var(--brand-primary-soft, #fef8ee);
+  color: var(--brand-primary-hover, #a16207);
+}
+
+#blinkit-location-modal {
+  overscroll-behavior: contain;
+}
+#blinkit-preview-card {
+  animation: fadeIn 0.2s ease forwards;
+}
+
+@media (max-width: 400px) {
+  #header-location-trigger {
+    max-width: 132px;
+    padding-left: 0.375rem;
+    padding-right: 0.25rem;
+  }
+  #auth-drawer {
+    max-width: 100vw;
+  }
+  #auth-drawer .auth-portal-tab {
+    font-size: 10px;
+    padding-left: 0.25rem;
+    padding-right: 0.25rem;
+  }
+}
+
+/* ============================================================================
+   Appetizing Storefront Polish, Mandatory Map Location & Delivery Fee Breakdown
+   ============================================================================ */
+.limra-welcome-strip {
+  background: linear-gradient(135deg, #1C1917 0%, #3F2305 60%, #78350F 100%);
+  color: #FEF8EE;
+  border: 1px solid rgba(232, 160, 32, 0.32);
+  border-radius: 16px;
+  padding: 0.9rem 1.2rem;
+  box-shadow: 0 8px 24px rgba(28, 25, 23, 0.14);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+  flex-wrap: wrap;
+}
+
+.limra-cravings-strip {
+  display: flex;
+  gap: 0.85rem;
+  overflow-x: auto;
+  padding: 0.25rem 0.1rem 0.65rem;
+  scroll-snap-type: x proximity;
+  scrollbar-width: thin;
+}
+
+.limra-cat-tile {
+  position: relative;
+  flex: 0 0 116px;
+  border-radius: 14px;
+  overflow: hidden;
+  border: 1.5px solid var(--border-subtle, #E7E0D6);
+  background: #FFFFFF;
+  box-shadow: 0 2px 10px rgba(28, 25, 23, 0.06);
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  scroll-snap-align: start;
+}
+
+.limra-cat-tile:hover {
+  transform: translateY(-3px);
+  border-color: var(--brand-primary, #C8860A);
+  box-shadow: 0 8px 20px rgba(200, 134, 10, 0.18);
+}
+
+.limra-cat-tile img {
+  width: 100%;
+  height: 76px;
+  object-fit: cover;
+  display: block;
+}
+
+.menu-card .card-img {
+  filter: saturate(1.08) contrast(1.03);
+}
+
+.menu-card:hover {
+  box-shadow: 0 12px 28px rgba(200, 134, 10, 0.14), 0 4px 10px rgba(28, 25, 23, 0.06);
+}
+
+.add-btn:active {
+  transform: scale(0.95);
+}
+
+/* Mandatory Map-Fetched Readonly Location Input */
+.loc-locked-field,
+input.loc-locked-field[readonly],
+textarea.loc-locked-field[readonly] {
+  background-color: #F6F2EC !important;
+  border: 1.5px dashed rgba(200, 134, 10, 0.45) !important;
+  color: #1C1917 !important;
+  font-weight: 600;
+  cursor: not-allowed;
+  box-shadow: inset 0 1px 2px rgba(28, 25, 23, 0.04);
+}
+
+.loc-locked-field:focus {
+  outline: none;
+  border-color: var(--brand-primary, #C8860A) !important;
+}
+
+/* Distance (₹/km) + Late-Night Delivery Charge Breakdown Card */
+.delivery-fee-breakdown-box {
+  background: linear-gradient(180deg, #FEF8EE 0%, #FFFFFF 100%);
+  border: 1.5px solid #FDE68A;
+  border-radius: 14px;
+  padding: 0.75rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+  color: #1C1917;
+  font-variant-numeric: tabular-nums;
+  box-shadow: 0 2px 10px rgba(200, 134, 10, 0.08);
+}
+
+.delivery-fee-breakdown-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.delivery-fee-breakdown-total {
+  border-top: 1px dashed #FDE68A;
+  padding-top: 0.4rem;
+  margin-top: 0.15rem;
+  font-weight: 800;
+  color: #A16207;
+}
+
+.late-night-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.2rem 0.6rem;
+  border-radius: 9999px;
+  background: #1E1B4B;
+  color: #FEF08A;
+  border: 1px solid rgba(254, 240, 138, 0.35);
+  font-size: 0.75rem;
+  font-weight: 800;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+@media (max-width: 480px) {
+  .limra-welcome-strip {
+    padding: 0.75rem 0.9rem;
+    border-radius: 14px;
+  }
+
+  .limra-cat-tile {
+    flex: 0 0 104px;
+  }
+
+  .delivery-fee-breakdown-box {
+    padding: 0.65rem 0.8rem;
+    font-size: 0.78rem;
+  }
 }

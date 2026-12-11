@@ -27,7 +27,7 @@ function limraSwAssetManifest() {
       fs.writeFileSync(
         path.join(outDir, 'sw-assets.json'),
         JSON.stringify({
-          cacheVersion: 'limra-pwa-v2.4',
+          cacheVersion: 'limra-pwa-v2.5',
           generatedAt: new Date().toISOString(),
           assets
         }, null, 2),

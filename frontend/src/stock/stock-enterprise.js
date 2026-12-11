@@ -15,8 +15,8 @@ import { insforge } from '../lib/insforge.js';
 import { posState } from '../pos/state.js';
 import { escapeHtml, fmtMoney } from '../pos/pos-utils.js';
 import { showAdminToast } from '../pos/audio-alerts.js';
-import { stockStore } from './stock-data.js';
-import { computePeriod, computeInventoryValuation } from './stock-engine.js';
+import { stockStore, triggerLowStockAlertCheck } from './stock-data.js';
+import { computePeriod, computeInventoryValuation, fmtQty } from './stock-engine.js';
 
 function notify(msg, type = 'info') {
   if (typeof window !== 'undefined' && typeof window.showToast === 'function') {
@@ -464,6 +464,7 @@ async function renderStocktakes(host, topBar) {
 
     let adjusted = 0;
     const stItemsPayload = [];
+    const deficitItemIds = [];
     for (const inp of host.querySelectorAll('.st-count-inp')) {
       const expected = Number(inp.dataset.exp || 0);
       const counted = Number(inp.value) || 0;
@@ -483,11 +484,15 @@ async function renderStocktakes(host, topBar) {
       if (diff > 0) {
         await stockStore.recordIn({ sku, date: today, qty: diff, costPrice: rate, supplier: 'Stocktake Adjustment', notes: `Stocktake ${countNo} surplus` });
       } else {
+        deficitItemIds.push(inp.dataset.id);
         await stockStore.recordOut({ sku, date: today, qty: Math.abs(diff), reason: 'Stocktake loss/variance', notes: `Stocktake ${countNo} deficit`, allowNegative: true });
       }
     }
     if (stHeader?.id && stItemsPayload.length > 0) {
       await insforge.from('stocktake_items').insert(stItemsPayload);
+    }
+    if (deficitItemIds.length > 0) {
+      triggerLowStockAlertCheck(deficitItemIds);
     }
     notify(`Stocktake ${countNo} completed (${adjusted} variance adjustment(s) posted).`, 'success');
     await renderStocktakes(host, topBar);
@@ -527,11 +532,13 @@ async function renderProduction(host, topBar) {
     const { data: recipes } = await insforge.from('item_recipes').select('*').eq('item_id', b.dataset.id);
     const today = new Date().toISOString().slice(0, 10);
     let deducted = 0;
+    const deductedItemIds = [];
     for (const r of recipes || []) {
       const stk = getStockRowByIdOrSku(r.stock_item_id);
       const reqQty = Number(r.qty_required ?? r.quantity ?? 0) * qty;
       if (stk?.sku && reqQty > 0) {
         deducted++;
+        deductedItemIds.push(stk.id || r.stock_item_id);
         await stockStore.recordOut({
           sku: stk.sku,
           date: today,
@@ -541,6 +548,9 @@ async function renderProduction(host, topBar) {
           allowNegative: true
         });
       }
+    }
+    if (deductedItemIds.length > 0) {
+      triggerLowStockAlertCheck(deductedItemIds);
     }
     notify(`Produced ${qty} × ${b.dataset.name} and deducted ${deducted} recipe ingredient(s).`, 'success');
   }));

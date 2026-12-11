@@ -107,6 +107,32 @@ export function validateStartupConfig() {
     return { valid: true, notes: "WhatsApp Cloud API active." };
   });
 
+  // 4. Alerts, Email, Cron Watchdog & Maps (Optional — graceful fallback when unconfigured)
+  record("Alerts/Email", "RESEND_API_KEY", true, (val) => {
+    if (!val) return { required: false, notes: "Optional: Resend API key for live Owner Order/Low-Stock/Watchdog emails (runs in simulated fallback otherwise)." };
+    return { valid: true, notes: "Resend server email engine active." };
+  });
+
+  record("Alerts/Email", "RESEND_FROM_EMAIL", false, (val) => {
+    if (!val) return { required: false, notes: "Optional: Verified Resend sender address (defaults to onboarding@resend.dev)." };
+    return { valid: true, notes: "Custom Resend sender configured." };
+  });
+
+  record("Alerts/Email", "ADMIN_ALERT_EMAILS", false, (val) => {
+    if (!val) return { required: false, notes: "Optional: Default comma-separated Owner/Manager alert email(s)." };
+    return { valid: true, notes: "Default admin alert recipients configured." };
+  });
+
+  record("Watchdog", "CRON_SECRET", true, (val, prod) => {
+    if (!val) return { required: false, warning: prod, notes: "Recommended for securing /api/cron-watchdog Vercel Cron invocations." };
+    return { valid: true, notes: "Cron Watchdog secret loaded." };
+  });
+
+  record("Maps", "GOOGLE_MAPS_PUBLIC_KEY", false, (val) => {
+    if (!val) return { required: false, notes: "Optional: Google Maps JS/Geocoder key (Leaflet + OpenStreetMap Nominatim active automatically as fallback)." };
+    return { valid: true, notes: "Google Maps Dual-Engine primary key configured." };
+  });
+
   // Print startup audit banner
   console.log("--------------------------------------------------");
   console.log("🛡️  LIMRA CONFIGURATION & SECRET AUDIT (STARTUP)");

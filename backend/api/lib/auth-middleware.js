@@ -4,50 +4,53 @@ import { sendError } from "./api-response.js";
 
 /**
  * Canonical role section toggle defaults (Admin-controlled live ON/OFF switches).
+ * All 16 granular Cashier toggles are declared explicitly and mirrored in TOGGLE_CATALOG.cashier.
  */
+const ADMIN_CASHIER_FULL_TOGGLES = {
+  "admin.full_control": true,
+  "cashier.pos_billing": true,
+  "cashier.hold_orders": true,
+  "cashier.kot_print": true,
+  "cashier.online_orders": true,
+  "cashier.tables": true,
+  "cashier.delivery_dispatch": true,
+  "cashier.daily_data_only": false,
+  "cashier.full_sales": true,
+  "cashier.item_report": true,
+  "cashier.show_total_sales": true,
+  "cashier.shift_management": true,
+  "cashier.stock_view": true,
+  "cashier.stock_in_out": true,
+  "cashier.void_discount": true,
+  "cashier.refund_closed": true,
+  "cashier.reprint_bill": true,
+  "cashier.edit_item_price": true,
+  "cashier.customer_lookup": true
+};
+
 export const DEFAULT_ROLE_SECTION_TOGGLES = {
-  owner: {
-    "admin.full_control": true,
-    "cashier.pos_billing": true,
-    "cashier.daily_data_only": false,
-    "cashier.full_sales": true,
-    "cashier.online_orders": true,
-    "cashier.tables": true,
-    "cashier.delivery_dispatch": true,
-    "cashier.stock_view": true,
-    "cashier.void_discount": true
-  },
-  admin: {
-    "admin.full_control": true,
-    "cashier.pos_billing": true,
-    "cashier.daily_data_only": false,
-    "cashier.full_sales": true,
-    "cashier.online_orders": true,
-    "cashier.tables": true,
-    "cashier.delivery_dispatch": true,
-    "cashier.stock_view": true,
-    "cashier.void_discount": true
-  },
-  manager: {
-    "admin.full_control": true,
-    "cashier.pos_billing": true,
-    "cashier.daily_data_only": false,
-    "cashier.full_sales": true,
-    "cashier.online_orders": true,
-    "cashier.tables": true,
-    "cashier.delivery_dispatch": true,
-    "cashier.stock_view": true,
-    "cashier.void_discount": true
-  },
+  owner: { ...ADMIN_CASHIER_FULL_TOGGLES },
+  admin: { ...ADMIN_CASHIER_FULL_TOGGLES },
+  manager: { ...ADMIN_CASHIER_FULL_TOGGLES },
   cashier: {
     "cashier.pos_billing": true,
-    "cashier.daily_data_only": true,
-    "cashier.full_sales": false,
+    "cashier.hold_orders": true,
+    "cashier.kot_print": true,
     "cashier.online_orders": true,
     "cashier.tables": true,
     "cashier.delivery_dispatch": true,
-    "cashier.stock_view": false,
-    "cashier.void_discount": false
+    "cashier.daily_data_only": true,
+    "cashier.full_sales": false,
+    "cashier.item_report": true,
+    "cashier.show_total_sales": true,
+    "cashier.shift_management": true,
+    "cashier.stock_view": true,
+    "cashier.stock_in_out": false,
+    "cashier.void_discount": false,
+    "cashier.refund_closed": false,
+    "cashier.reprint_bill": true,
+    "cashier.edit_item_price": false,
+    "cashier.customer_lookup": true
   },
   waiter: {
     "waiter.floor_plan": true,
@@ -72,6 +75,76 @@ export const DEFAULT_ROLE_SECTION_TOGGLES = {
     "data_user.finance": false
   }
 };
+
+export const DEFAULT_CASHIER_GUARDRAILS = {
+  max_discount_pct: 0,
+  require_pin_for_void_refund: true,
+  sales_days_limit: 1
+};
+
+export function clampDiscountPct(value, fallback = 0) {
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(0, Math.min(100, Math.round(n * 100) / 100));
+}
+
+/**
+ * Clamps sales history day-limit guardrail:
+ *   0 = Unlimited (All Days), 1..365 = Last N IST days.
+ */
+export function clampSalesDaysLimit(value, fallback = 1) {
+  if (value === null || value === undefined || value === "") return fallback;
+  const n = Math.floor(Number(value));
+  if (!Number.isFinite(n)) return fallback;
+  if (n <= 0) return 0;
+  return Math.min(365, n);
+}
+
+/**
+ * Resolves numeric/security guardrails for Cashier POS (e.g. max manual discount % without Manager PIN,
+ * sales history day limit).
+ * Precedence: per-user overrides -> role pos_permissions -> role section_toggles -> defaults.
+ */
+export function resolveCashierGuardrails(role, posPermissions = {}, roleToggles = {}, userOverrides = {}) {
+  const normRole = normalizeBackendRole(role);
+  if (["owner", "admin", "manager"].includes(normRole)) {
+    return {
+      max_discount_pct: 100,
+      require_pin_for_void_refund: false,
+      sales_days_limit: 0
+    };
+  }
+
+  let maxDisc = DEFAULT_CASHIER_GUARDRAILS.max_discount_pct;
+  let requirePin = DEFAULT_CASHIER_GUARDRAILS.require_pin_for_void_refund;
+  let salesDaysLimit = DEFAULT_CASHIER_GUARDRAILS.sales_days_limit;
+
+  const sources = [roleToggles, posPermissions, userOverrides];
+  for (const src of sources) {
+    if (!src || typeof src !== "object") continue;
+    if (src.max_discount_pct !== undefined && src.max_discount_pct !== null && src.max_discount_pct !== "") {
+      maxDisc = clampDiscountPct(src.max_discount_pct, maxDisc);
+    } else if (src["cashier.max_discount_pct"] !== undefined && src["cashier.max_discount_pct"] !== null && src["cashier.max_discount_pct"] !== "") {
+      maxDisc = clampDiscountPct(src["cashier.max_discount_pct"], maxDisc);
+    }
+    if (typeof src.require_pin_for_void_refund === "boolean") {
+      requirePin = src.require_pin_for_void_refund;
+    } else if (typeof src["cashier.require_pin_for_void_refund"] === "boolean") {
+      requirePin = src["cashier.require_pin_for_void_refund"];
+    }
+    if (src.sales_days_limit !== undefined && src.sales_days_limit !== null && src.sales_days_limit !== "") {
+      salesDaysLimit = clampSalesDaysLimit(src.sales_days_limit, salesDaysLimit);
+    } else if (src["cashier.sales_days_limit"] !== undefined && src["cashier.sales_days_limit"] !== null && src["cashier.sales_days_limit"] !== "") {
+      salesDaysLimit = clampSalesDaysLimit(src["cashier.sales_days_limit"], salesDaysLimit);
+    }
+  }
+
+  return {
+    max_discount_pct: maxDisc,
+    require_pin_for_void_refund: requirePin,
+    sales_days_limit: salesDaysLimit
+  };
+}
 
 export const STAFF_BACKEND_ROLES = [
   "owner",
@@ -165,6 +238,120 @@ export function extractBearerToken(req) {
   return null;
 }
 
+export function isMissingSchemaError(err) {
+  if (!err) return false;
+  const code = String(err.code || "").toUpperCase();
+  const msg = String(err.message || "");
+  return (
+    code === "42703" ||
+    code === "42P01" ||
+    code === "PGRST204" ||
+    code === "PGRST205" ||
+    /column .* does not exist|Could not find the .* in the schema cache|relation .* does not exist/i.test(msg)
+  );
+}
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Schema-resilient lookup of a staff record in `admin_users` (handles unmigrated
+ * columns like `role_id`/`store_id`/`section_overrides` AND case-insensitive email match,
+ * while guarding UUID `user_id` queries against non-UUID dev IDs like `dev-admin-local`).
+ */
+export async function lookupStaffRecord(dbClient, user) {
+  if (!dbClient || !user) return null;
+  const userId = user.id ? String(user.id).trim() : "";
+  const hasValidUuid = Boolean(userId && UUID_RE.test(userId));
+  const cleanEmail = String(user.email || "").toLowerCase().trim();
+  if (!hasValidUuid && !cleanEmail) return null;
+
+  // 1. Primary schema-safe lookup using `*` (never fails if optional columns are not yet migrated)
+  try {
+    const orParts = [];
+    if (hasValidUuid) orParts.push(`user_id.eq.${userId}`);
+    if (cleanEmail) orParts.push(`email.ilike.${cleanEmail}`);
+    const q = dbClient.from("admin_users").select("*");
+    if (typeof q.or === "function" && orParts.length > 0) {
+      const { data, error } = await q.or(orParts.join(",")).limit(1);
+      if (!error && Array.isArray(data) && data.length > 0) {
+        return data[0];
+      }
+    }
+  } catch {
+    // Fall through to individual lookups
+  }
+
+  // 2. Fallback: direct user_id equality lookup (UUID-guarded)
+  if (hasValidUuid) {
+    try {
+      const q = dbClient.from("admin_users").select("*");
+      if (typeof q.eq === "function") {
+        const step = q.eq("user_id", userId);
+        const res = typeof step.limit === "function" ? await step.limit(1) : await step.maybeSingle();
+        if (!res?.error) {
+          const row = Array.isArray(res?.data) ? res.data[0] : res?.data;
+          if (row) return row;
+        }
+      }
+    } catch {}
+  }
+
+  // 3. Fallback: case-insensitive email lookup (ilike -> eq fallback for minimal mocks)
+  if (cleanEmail) {
+    try {
+      const q = dbClient.from("admin_users").select("*");
+      if (typeof q.ilike === "function") {
+        const step = q.ilike("email", cleanEmail);
+        const res = typeof step.limit === "function" ? await step.limit(1) : await step.maybeSingle();
+        if (!res?.error) {
+          const row = Array.isArray(res?.data) ? res.data[0] : res?.data;
+          if (row) return row;
+        }
+      }
+    } catch {}
+
+    try {
+      const q = dbClient.from("admin_users").select("*");
+      if (typeof q.eq === "function") {
+        const step = q.eq("email", cleanEmail);
+        const res = typeof step.limit === "function" ? await step.limit(1) : await step.maybeSingle();
+        if (!res?.error) {
+          const row = Array.isArray(res?.data) ? res.data[0] : res?.data;
+          if (row) return row;
+        }
+      }
+    } catch {}
+  }
+
+  return null;
+}
+
+/**
+ * Schema-resilient lookup of a role row in `roles` (gracefully degrades when
+ * `public.roles` table or `section_toggles` column has not been migrated yet).
+ */
+export async function lookupRoleRecord(dbClient, { roleId = null, roleName = null } = {}) {
+  if (!dbClient || (!roleId && !roleName)) return null;
+  try {
+    if (roleId) {
+      const { data, error } = await dbClient
+        .from("roles")
+        .select("*")
+        .eq("id", roleId)
+        .maybeSingle();
+      if (!error && data) return data;
+      if (error && isMissingSchemaError(error)) return null;
+    }
+    if (roleName) {
+      const q = dbClient.from("roles").select("*");
+      const runner = typeof q.ilike === "function" ? q.ilike("name", roleName) : q.eq("name", roleName);
+      const { data, error } = await runner.maybeSingle();
+      if (!error && data) return data;
+    }
+  } catch {}
+  return null;
+}
+
 /**
  * Authenticate request via Supabase Auth token (or API token) and resolve role + section toggles.
  *
@@ -184,6 +371,9 @@ export async function authenticateUser(req) {
     const sectionToggles =
       req.sectionToggles ||
       resolveEffectiveSectionToggles(role, req.roleSectionToggles, req.sectionOverrides);
+    const cashierGuardrails =
+      req.cashierGuardrails ||
+      resolveCashierGuardrails(role, req.posPermissions, req.roleSectionToggles || sectionToggles, req.sectionOverrides);
     return {
       user: req.user,
       staffId: req.staffId || req.user.staffId || req.user.id || null,
@@ -194,6 +384,7 @@ export async function authenticateUser(req) {
       backofficePermissions: req.backofficePermissions || {},
       sectionOverrides: req.sectionOverrides || {},
       sectionToggles,
+      cashierGuardrails,
       error: null
     };
   }
@@ -294,33 +485,27 @@ export async function authenticateUser(req) {
     let storeId = null;
 
     try {
-      const { data: adminRows } = await supabase
-        .from("admin_users")
-        .select("id, role, role_id, store_id, email, user_id, is_active, section_overrides")
-        .or(`user_id.eq.${user.id},email.eq.${cleanEmail}`)
-        .limit(1);
+      const staffRow = await lookupStaffRecord(supabase, user);
 
-      if (adminRows && adminRows.length > 0) {
-        if (adminRows[0].is_active === false) {
+      if (staffRow) {
+        if (staffRow.is_active === false) {
           return { user: null, role: null, error: "Staff account is deactivated." };
         }
-        staffId = adminRows[0].id || null;
-        role = normalizeBackendRole(adminRows[0].role || "admin") || "admin";
-        roleId = adminRows[0].role_id || null;
-        storeId = adminRows[0].store_id || null;
-        sectionOverrides = adminRows[0].section_overrides || {};
+        staffId = staffRow.id || null;
+        role = normalizeBackendRole(staffRow.role || "admin") || "admin";
+        roleId = staffRow.role_id || null;
+        storeId = staffRow.store_id || null;
+        sectionOverrides =
+          staffRow.section_overrides && typeof staffRow.section_overrides === "object"
+            ? staffRow.section_overrides
+            : {};
 
-        if (roleId) {
-          const { data: roleRow } = await supabase
-            .from("roles")
-            .select("pos_permissions, backoffice_permissions, section_toggles")
-            .eq("id", roleId)
-            .maybeSingle();
-          if (roleRow) {
-            posPermissions = roleRow.pos_permissions || {};
-            backofficePermissions = roleRow.backoffice_permissions || {};
-            roleSectionToggles = roleRow.section_toggles || {};
-          }
+        const roleRow = await lookupRoleRecord(supabase, { roleId, roleName: roleId ? null : role });
+        if (roleRow) {
+          roleId = roleId || roleRow.id || null;
+          posPermissions = roleRow.pos_permissions || {};
+          backofficePermissions = roleRow.backoffice_permissions || {};
+          roleSectionToggles = roleRow.section_toggles || {};
         }
       }
     } catch (dbErr) {
@@ -328,6 +513,7 @@ export async function authenticateUser(req) {
     }
 
     const sectionToggles = resolveEffectiveSectionToggles(role, roleSectionToggles, sectionOverrides);
+    const cashierGuardrails = resolveCashierGuardrails(role, posPermissions, roleSectionToggles, sectionOverrides);
     return {
       user,
       staffId,
@@ -339,6 +525,7 @@ export async function authenticateUser(req) {
       roleSectionToggles,
       sectionOverrides,
       sectionToggles,
+      cashierGuardrails,
       error: null
     };
   } catch (err) {

@@ -139,11 +139,11 @@ describe('TASK 5.1: Normalize Financial & Order Lifecycle Data on public.orders'
       );
     }
 
-    // Both historical & GST batch queries must use ORDER_SELECT_COLUMNS
-    const ensureGstMatch = adminJs.includes(".from('orders')\n        .select(ORDER_SELECT_COLUMNS)\n        .gte('created_at', startIso)");
+    // Both historical & GST batch queries must use ORDER_SELECT_COLUMNS (supporting PGRST204 wildcard fallback)
+    const ensureGstMatch = /\.from\('orders'\)\s*\.select\([^)]*ORDER_SELECT_COLUMNS[^)]*\)\s*\.gte\('created_at',\s*startIso\)/.test(adminJs);
     assert.ok(ensureGstMatch, 'ensureOrdersForGstRange must select ORDER_SELECT_COLUMNS');
 
-    const loadHistMatch = adminJs.includes(".from('orders')\n      .select(ORDER_SELECT_COLUMNS)\n      .neq('status', 'cancelled')");
+    const loadHistMatch = /\.from\('orders'\)\s*\.select\([^)]*ORDER_SELECT_COLUMNS[^)]*\)\s*\.neq\('status',\s*'cancelled'\)/.test(adminJs);
     assert.ok(loadHistMatch, 'loadHistoricalClosedOrdersPage must select ORDER_SELECT_COLUMNS');
   });
 

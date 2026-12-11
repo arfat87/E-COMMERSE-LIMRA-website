@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { requireRole } from "./lib/auth-middleware.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -28,6 +29,7 @@ try {
 }
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   try {
     if (req.method !== "POST") {
       return res.status(405).json({ success: false, error: "Method Not Allowed. Use POST." });
@@ -52,13 +54,15 @@ export default async function handler(req, res) {
 
     let buffer;
     let extension = ".webp";
+    let mimeType = "image/webp";
 
     if (typeof image === "string") {
       // Check if data URL
-      const matches = image.match(/^data:image\/([a-zA-Z0-9+]+);base64,(.+)$/);
+      const matches = image.match(/^data:image\/([a-zA-Z0-9.+-]+);base64,(.+)$/);
       if (matches) {
         const mime = matches[1].toLowerCase();
         extension = mime === "png" ? ".png" : (mime === "jpeg" || mime === "jpg") ? ".jpg" : ".webp";
+        mimeType = mime === "png" ? "image/png" : (mime === "jpeg" || mime === "jpg") ? "image/jpeg" : "image/webp";
         buffer = Buffer.from(matches[2], "base64");
       } else {
         // Assume raw base64
@@ -68,7 +72,7 @@ export default async function handler(req, res) {
       return res.status(400).json({ success: false, error: "Invalid image format. Expected base64 string." });
     }
 
-    // Strict safety check: Reject if over 250 KB (our client compresses to <= 150 KB)
+    // Strict safety check: Reject if over 256 KB (our client compresses to <= 150 KB)
     if (buffer.length > 256 * 1024) {
       return res.status(413).json({
         success: false,
@@ -84,26 +88,40 @@ export default async function handler(req, res) {
 
     const targetFileName = `${safeBase}_${Date.now()}${extension}`;
 
-    // Write to frontend/public/uploads/menu
-    const publicPath = path.join(PUBLIC_UPLOADS_DIR, targetFileName);
-    fs.writeFileSync(publicPath, buffer);
+    // Write to local disk when writable; on Vercel read-only serverless FS (EROFS/EACCES), fall back cleanly to inline data URL
+    let publicUrl = `/uploads/menu/${targetFileName}`;
+    let storageMode = "local_disk";
 
-    // Also copy to frontend/dist/uploads/menu if dist exists
     try {
-      if (fs.existsSync(DIST_UPLOADS_DIR)) {
-        const distPath = path.join(DIST_UPLOADS_DIR, targetFileName);
-        fs.writeFileSync(distPath, buffer);
+      if (process.env.VERCEL) {
+        throw Object.assign(new Error("Read-only serverless filesystem"), { code: "EROFS" });
       }
-    } catch (e) {
-      // non-fatal
-    }
+      if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
+        fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
+      }
+      const publicPath = path.join(PUBLIC_UPLOADS_DIR, targetFileName);
+      fs.writeFileSync(publicPath, buffer);
 
-    const publicUrl = `/uploads/menu/${targetFileName}`;
+      try {
+        if (fs.existsSync(DIST_UPLOADS_DIR)) {
+          const distPath = path.join(DIST_UPLOADS_DIR, targetFileName);
+          fs.writeFileSync(distPath, buffer);
+        }
+      } catch {}
+    } catch (fsErr) {
+      if (fsErr?.code === "EROFS" || fsErr?.code === "EACCES" || fsErr?.code === "ENOENT" || process.env.VERCEL) {
+        publicUrl = `data:${mimeType};base64,${buffer.toString("base64")}`;
+        storageMode = "inline_data_url";
+      } else {
+        throw fsErr;
+      }
+    }
 
     return res.status(200).json({
       success: true,
       url: publicUrl,
       filename: targetFileName,
+      storageMode,
       sizeBytes: buffer.length,
       sizeKB: Number((buffer.length / 1024).toFixed(1))
     });
