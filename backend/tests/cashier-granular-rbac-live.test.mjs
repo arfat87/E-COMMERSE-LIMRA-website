@@ -719,25 +719,54 @@ describe("PHASE 3: 16 GRANULAR CASHIER TOGGLES, GUARDRAILS, REALTIME SYNC & ALER
 
     const kotHtml = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "KOT" });
     assert.match(kotHtml, /@page\s*\{\s*size:\s*80mm auto;/);
-    assert.match(kotHtml, /KITCHEN ORDER TICKET/);
-    assert.match(kotHtml, /TABLE 5/);
+    assert.match(kotHtml, /272px/);
+    assert.match(kotHtml, /-webkit-print-color-adjust:\s*exact/i);
+    assert.match(kotHtml, /\*\* KOT - KITCHEN ORDER \*\*/);
+    assert.match(kotHtml, /TABLE: 5/);
+    assert.match(kotHtml, /font-weight:\s*900|font-weight:900/);
     assert.match(kotHtml, /Chicken Biryani/);
     assert.match(kotHtml, /Less spicy/);
-    assert.doesNotMatch(kotHtml, /TAX INVOICE \/ CUSTOMER BILL/);
+    assert.match(kotHtml, /— KITCHEN COPY —/);
+    assert.doesNotMatch(kotHtml, /TAX INVOICE —/);
 
-    const billHtml = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "BILL" });
-    assert.match(billHtml, /TAX INVOICE \/ CUSTOMER BILL/);
-    assert.match(billHtml, /Subtotal/);
-    assert.match(billHtml, /Discount \(10%\)/);
-    assert.match(billHtml, /CGST \(2\.5%\)/);
-    assert.match(billHtml, /SGST \(2\.5%\)/);
-    assert.match(billHtml, /GRAND TOTAL/);
-    assert.doesNotMatch(billHtml, /KITCHEN ORDER TICKET/);
+    const billHtml = buildPrintableThermalHtml({
+      order: sampleOrder,
+      items: sampleItems,
+      type: "BILL",
+      printerSettings: {
+        restaurant_name: "LIMRA RESTAURANT",
+        restaurant_gstin: "19ABCDE1234F1Z5",
+        bill_upi_id: "limra@upi",
+        bill_review_url: "https://g.page/r/limra/review"
+      },
+      qrDataUrl: "data:image/png;base64,UPIQR",
+      reviewQrDataUrl: "data:image/png;base64,REVQR"
+    });
+    assert.match(billHtml, /272px/);
+    assert.match(billHtml, /font-weight:\s*800|font-weight:800/);
+    assert.match(billHtml, /font-weight:\s*900|font-weight:900/);
+    assert.match(billHtml, /grayscale\(100%\) contrast\(200%\)/);
+    assert.match(billHtml, /TAX INVOICE — TABLE 5/);
+    assert.match(billHtml, /Subtotal:/);
+    assert.match(billHtml, /Discount \(10%\):/);
+    assert.match(billHtml, /Net Taxable:/);
+    assert.match(billHtml, /CGST @2\.5%:/);
+    assert.match(billHtml, /SGST @2\.5%:/);
+    assert.match(billHtml, /GRAND TOTAL:/);
+    assert.match(billHtml, /SCAN &amp; PAY VIA UPI/);
+    assert.match(billHtml, /Google Review QR/);
+    assert.doesNotMatch(billHtml, /\*\* KOT - KITCHEN ORDER \*\*/);
+
+    // Paper width calibration check (58mm = 220px, A4 = 595px)
+    const bill58 = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "BILL", printerSettings: { bill_paper_width: 58 } });
+    assert.match(bill58, /220px/);
+    const billA4 = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "BILL", printerSettings: { bill_paper_width: "A4" } });
+    assert.match(billA4, /595px/);
 
     const combinedHtml = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "KOT_AND_BILL" });
-    assert.match(combinedHtml, /KITCHEN ORDER TICKET/);
+    assert.match(combinedHtml, /\*\* KOT - KITCHEN ORDER \*\*/);
     assert.match(combinedHtml, /page-break-after:\s*always/);
-    assert.match(combinedHtml, /TAX INVOICE \/ CUSTOMER BILL/);
+    assert.match(combinedHtml, /TAX INVOICE — TABLE 5/);
 
     // 11c. Dedicated Hold Orders tab, Pro POS Right Cart markup & print triggers in cashier-portal.js
     const cashierSrc = read("frontend/src/portals/cashier-portal.js");

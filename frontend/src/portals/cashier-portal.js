@@ -12,6 +12,8 @@
  *   - Manager 4-digit PIN Override Gate for Manual Discount & Void
  * =============================================================================
  */
+import QRCode from 'qrcode';
+import { LIMRA_LOGO_BASE64 } from '../lib/logo-data.js';
 import { resolveApiUrl } from '../lib/api-base.js';
 import {
   staffFetch as defaultStaffFetch,
@@ -659,200 +661,387 @@ export function resolveDishImageUrls(item = {}) {
 }
 
 /**
- * Builds crisp 80mm (or 58mm) thermal-formatted HTML for browser hidden-iframe printing.
- * Supports `type`: `'KOT'`, `'BILL'`, or `'KOT_AND_BILL'` (2-section print job with
- * `page-break-after: always` between Kitchen Copy and Customer Bill Copy).
+ * Builds deep, bold, high-contrast TVS RP3200 Plus calibrated thermal HTML matching
+ * Admin POS (`generateBillWithTaxHtml`, `generateKOTHtml`, `buildThermalHtmlDocument`) 1-to-1.
+ * Supports `type`: `'KOT'`, `'BILL'`, or `'KOT_AND_BILL'` (`page-break-after: always`).
  */
 export function buildPrintableThermalHtml({
   order = {},
   items = [],
   type = 'BILL',
-  printerSettings = {}
+  printerSettings = {},
+  qrDataUrl = '',
+  reviewQrDataUrl = ''
 } = {}) {
   const mode = String(type || 'BILL').toUpperCase();
-  const paperWidth =
+  const p = printerSettings && typeof printerSettings === 'object' ? printerSettings : {};
+
+  const rawWidth =
     mode === 'KOT'
-      ? Number(printerSettings?.kot_paper_width || 80)
-      : Number(printerSettings?.bill_paper_width || 80);
-  const widthMm = paperWidth === 58 ? 58 : 80;
-  const restName = String(printerSettings?.restaurant_name || 'LIMRA RESTAURANT').trim();
-  const restAddr = String(printerSettings?.address || printerSettings?.restaurant_address || '').trim();
-  const restPhone = String(printerSettings?.phone || printerSettings?.restaurant_phone || '').trim();
-  const restGstin = String(printerSettings?.gstin || '').trim();
-  const footerMsg = String(printerSettings?.footer_text || 'Thank you for dining with LIMRA!').trim();
+      ? p.kot_paper_width || 80
+      : p.bill_paper_width || 80;
+  const isA4 = String(rawWidth).toUpperCase() === 'A4';
+  const is58 = String(rawWidth) === '58';
+  const paperWidthMm = isA4 ? '210' : is58 ? '58' : '80';
+  const printableWidthMm = isA4 ? '210' : is58 ? '58' : '72';
+  const wPx = isA4 ? 595 : is58 ? 220 : 272;
+  const sideGapPx = 2;
+
+  const fontSizeNum = parseFloat(p.bill_font_size ?? 11.5) || 11.5;
+  const fontSizePx = `${fontSizeNum}px`;
+  const headerFontSize = `${Math.max(13, fontSizeNum + 3.5)}px`;
+  const subFontSize = `${Math.max(9.5, fontSizeNum - 1)}px`;
+  const totalFontSize = `${Math.max(13, fontSizeNum + 2.5)}px`;
+  const kotFontSize = p.kot_font_size === 'xlarge' ? '16px' : p.kot_font_size === 'medium' ? '12px' : '14px';
+  const fontWeight = p.bill_font_weight || '800';
+  const lineSpacing = p.bill_density === 'ultra-compact' ? '1.15' : p.bill_density === 'comfortable' ? '1.35' : '1.25';
+  const rowPadding = p.bill_density === 'ultra-compact' ? '1px 1px' : '2px 1px';
+
+  const restName = String(p.restaurant_name || 'LIMRA RESTAURANT').trim();
+  const restAddr = String(p.restaurant_address || p.address || '').trim();
+  const restPhone = String(p.restaurant_phone || p.phone || '').trim();
+  const restGstin = String(p.restaurant_gstin || p.gstin || '').trim();
+  const restFssai = String(p.restaurant_fssai || p.fssai || '').trim();
+  const footerMsg = String(p.bill_footer_message || p.footer_text || 'Thank You! Visit Again.').trim();
+  const showLogo = p.bill_show_logo !== false;
+  const logoSrc =
+    p.bill_logo_url && !String(p.bill_logo_url).startsWith('/images/logo.png')
+      ? p.bill_logo_url
+      : LIMRA_LOGO_BASE64 || p.bill_logo_url || '/images/logo.png';
 
   const orderNum = order.order_number || String(order.id || 'COUNTER').slice(0, 8);
-  const orderType = String(order.order_type || 'takeaway').toLowerCase();
-  const channelLabel =
-    orderType === 'table' && order.table_number
-      ? `TABLE ${order.table_number}`
-      : orderType === 'delivery'
-      ? 'DELIVERY'
-      : 'TAKEAWAY';
-  const timeStr = new Date(order.created_at || Date.now()).toLocaleString('en-IN', {
+  const orderType = String(order.order_type || (order.table_number ? 'table' : 'takeaway')).toLowerCase();
+  const isDelivery = orderType === 'delivery';
+  const isPickup = orderType === 'pickup' || orderType === 'takeaway';
+  const tableInfo = order.table_number ? String(order.table_number) : '';
+
+  let orderTypeLabel = 'DINE-IN';
+  if (isDelivery) orderTypeLabel = 'HOME DELIVERY';
+  else if (tableInfo) orderTypeLabel = `TABLE ${tableInfo}`;
+  else if (isPickup) orderTypeLabel = 'TAKEAWAY';
+
+  const invoiceBadge = `TAX INVOICE — ${orderTypeLabel}`;
+
+  const formattedDate = new Date(order.created_at || Date.now()).toLocaleString('en-IN', {
     timeZone: 'Asia/Kolkata',
     day: '2-digit',
     month: 'short',
-    year: 'numeric',
+    year: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+  const formattedTime = new Date(order.created_at || Date.now()).toLocaleTimeString('en-IN', {
+    timeZone: 'Asia/Kolkata',
     hour: '2-digit',
     minute: '2-digit',
     hour12: true
   });
 
-  const normalizedItems = (Array.isArray(items) ? items : []).map((it) => {
-    const qty = Number(it.quantity ?? it.qty ?? 1) || 1;
-    const rate = Number(it.unit_price ?? it.price ?? 0) || 0;
-    const amt = Number(it.line_total ?? round2(qty * rate));
-    const name = String(it.item_name || it.name || 'Item');
-    const note = String(it.notes || it.note || '').trim();
-    return { qty, rate, amt, name, note };
-  });
+  const normalizedItems = (Array.isArray(items) ? items : [])
+    .map((it) => {
+      const qty = Number(it.quantity ?? it.qty ?? 1) || 0;
+      const rate = Number(it.unit_price ?? it.price ?? 0) || 0;
+      const amt = Number(it.line_total ?? round2(qty * rate));
+      const name = String(it.item_name || it.name || 'Item');
+      const note = String(it.notes || it.note || '').trim();
+      return { qty, rate, amt, name, note };
+    })
+    .filter((it) => it.qty > 0);
 
   const parsedMeta = parseNotesBillingMetadata(order.notes || '');
+  const cgstRate = Number(p.cgst_rate ?? parsedMeta.cgstRate ?? 2.5);
+  const sgstRate = Number(p.sgst_rate ?? parsedMeta.sgstRate ?? 2.5);
+  const deliveryFee = isDelivery ? Math.max(0, Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0) || 0) : 0;
+  const rawDiscPct = Number(order.discount_pct ?? parsedMeta.discountPct ?? 0) || 0;
+  const rawDiscAmt = rawDiscPct > 0 ? 0 : Number(order.discount_amount ?? parsedMeta.discountAmt ?? 0) || 0;
+
   const billing = calculateOrderBilling({
     items: normalizedItems.map((it) => ({ name: it.name, price: it.rate, qty: it.qty })),
-    deliveryFee: Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0) || 0,
-    discountPct: Number(order.discount_pct ?? parsedMeta.discountPct ?? 0) || 0,
-    discountAmt:
-      Number(order.discount_pct ?? parsedMeta.discountPct ?? 0) > 0
-        ? 0
-        : Number(order.discount_amount ?? parsedMeta.discountAmt ?? 0) || 0,
-    cgstRate: Number(printerSettings?.cgst_rate ?? parsedMeta.cgstRate ?? 2.5),
-    sgstRate: Number(printerSettings?.sgst_rate ?? parsedMeta.sgstRate ?? 2.5)
+    deliveryFee,
+    discountPct: rawDiscPct,
+    discountAmt: rawDiscAmt,
+    cgstRate,
+    sgstRate
   });
 
   const cleanOrderNotes = String(order.notes || '')
     .replace(/\[[A-Z0-9_]+:[^\]]*\]/g, '')
     .trim();
 
+  const payMode = String(order.payment_method || 'CASH').toUpperCase();
+  const payStatus = String(order.payment_status || 'UNPAID').toUpperCase();
+  const qrSize = p.bill_qr_size || 'medium';
+  const qrDimension = qrSize === 'small' ? '58px' : qrSize === 'large' ? '82px' : '65px';
+
+  // Column widths calibrated to 272px (80mm), 220px (58mm), or 595px (A4)
+  const colWidths = isA4
+    ? { item: '310px', qty: '60px', rate: '100px', amt: '120px' }
+    : is58
+    ? { item: '104px', qty: '24px', rate: '38px', amt: '50px' }
+    : { item: '136px', qty: '28px', rate: '44px', amt: '60px' };
+
   const renderKotSection = () => `
-    <section class="tp-slip tp-kot">
-      <div class="tp-center tp-bold tp-title">${esc(restName)}</div>
-      <div class="tp-center tp-banner">*** KITCHEN ORDER TICKET (KOT) ***</div>
-      <div class="tp-meta">
-        <div><b>Order #${esc(orderNum)}</b> · <b>${esc(channelLabel)}</b></div>
-        <div>${esc(timeStr)}</div>
-        ${order.customer_name ? `<div>Guest: ${esc(order.customer_name)}</div>` : ''}
+    <div style="width:${wPx}px;max-width:${wPx}px;font-family:'Courier New',Courier,monospace,sans-serif;font-size:11px;font-weight:800;color:#000 !important;padding:0 ${sideGapPx}px;margin:0;line-height:1.3;box-sizing:border-box;-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;">
+      <div style="text-align:center;border-bottom:2px solid #000;padding-bottom:4px;margin-bottom:6px;color:#000;">
+        <div style="font-size:14px;font-weight:900;letter-spacing:1px;color:#000;">** KOT - KITCHEN ORDER **</div>
+        <div style="font-size:10px;font-weight:800;color:#000;">${esc(restName)} · TVS RP3200 PLUS ESC/POS</div>
       </div>
-      <div class="tp-sep"></div>
-      <table class="tp-table">
-        <thead><tr><th class="l">ITEM</th><th class="r">QTY</th></tr></thead>
-        <tbody>
-          ${normalizedItems
-            .map(
-              (it) => `
-            <tr>
-              <td class="l">
-                <div class="tp-bold">${esc(it.name)}</div>
-                ${it.note ? `<div class="tp-note">↳ ${esc(it.note)}</div>` : ''}
-              </td>
-              <td class="r tp-bold tp-qty">×${it.qty}</td>
-            </tr>`
-            )
-            .join('')}
-        </tbody>
-      </table>
-      ${cleanOrderNotes ? `<div class="tp-sep"></div><div class="tp-note"><b>NOTE:</b> ${esc(cleanOrderNotes)}</div>` : ''}
-      <div class="tp-sep"></div>
-      <div class="tp-center tp-small">Total Qty: ${normalizedItems.reduce((s, x) => s + x.qty, 0)}</div>
-    </section>
+      <div style="font-size:10.5px;font-weight:800;line-height:1.3;margin-bottom:4px;color:#000;">
+        <div style="display:flex;justify-content:space-between;">
+          <span><strong>Order #:</strong> ${esc(orderNum)}</span>
+          <span><strong>Time:</strong> ${esc(formattedTime)}</span>
+        </div>
+        ${tableInfo ? `<div style="margin-top:3px;font-size:12px;font-weight:900;border:1px solid #000;padding:1px 3px;text-align:center;color:#000;">🪑 TABLE: ${esc(tableInfo)}</div>` : ''}
+        <div><strong>Type:</strong> ${esc(orderTypeLabel)}</div>
+        ${order.customer_name ? `<div><strong>Customer:</strong> ${esc(order.customer_name)}</div>` : ''}
+      </div>
+      <div style="border-top:1.5px dashed #000;margin:4px 0;"></div>
+      <div>
+        ${normalizedItems
+          .map(
+            (it) => `
+          <div style="padding:3px 0;border-bottom:1px dashed #000;color:#000;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:4px;">
+              <span style="font-weight:800;font-size:${kotFontSize};line-height:1.2;color:#000;">${esc(it.name)}</span>
+              <span style="font-weight:900;font-size:${kotFontSize};border:1px solid #000;padding:0 4px;white-space:nowrap;color:#000;">x${it.qty}</span>
+            </div>
+            ${it.note ? `<div style="font-size:10.5px;font-weight:900;color:#000;margin-top:2px;padding:1px 3px;border-left:3px solid #000;background:#eee;">↳ NOTE: ${esc(it.note)}</div>` : ''}
+          </div>`
+          )
+          .join('')}
+      </div>
+      ${cleanOrderNotes ? `<div style="font-size:10.5px;font-weight:900;color:#000;margin-top:4px;padding:2px 4px;border-left:3px solid #000;background:#eee;">↳ ORDER NOTE: ${esc(cleanOrderNotes)}</div>` : ''}
+      <div style="border-top:1.5px dashed #000;margin:4px 0;"></div>
+      <div style="text-align:center;font-size:10.5px;font-weight:900;margin-top:4px;color:#000;">— KITCHEN COPY —</div>
+      <div style="height:3mm;line-height:1;"></div>
+    </div>
   `;
 
   const renderBillSection = () => `
-    <section class="tp-slip tp-bill">
-      <div class="tp-center tp-bold tp-title">${esc(restName)}</div>
-      ${restAddr ? `<div class="tp-center tp-small">${esc(restAddr)}</div>` : ''}
-      ${restPhone ? `<div class="tp-center tp-small">Ph: ${esc(restPhone)}</div>` : ''}
-      ${restGstin ? `<div class="tp-center tp-small">GSTIN: ${esc(restGstin)}</div>` : ''}
-      <div class="tp-center tp-banner">TAX INVOICE / CUSTOMER BILL</div>
-      <div class="tp-meta">
-        <div><b>Bill #${esc(orderNum)}</b> · <b>${esc(channelLabel)}</b></div>
-        <div>${esc(timeStr)}</div>
-        ${order.customer_name ? `<div>Customer: ${esc(order.customer_name)}${order.customer_phone ? ` (${esc(order.customer_phone)})` : ''}</div>` : ''}
-        ${order.delivery_notes ? `<div>Addr: ${esc(order.delivery_notes)}</div>` : ''}
+    <div style="width:${wPx}px;max-width:${wPx}px;font-family:'Courier New',Courier,monospace,sans-serif;font-size:${fontSizePx};font-weight:${fontWeight};color:#000 !important;padding:0 ${sideGapPx}px;margin:0;box-sizing:border-box;line-height:${lineSpacing};-webkit-print-color-adjust:exact !important;print-color-adjust:exact !important;">
+      <div style="text-align:center;margin-bottom:3px;color:#000;">
+        ${
+          showLogo && logoSrc
+            ? `<div style="margin-bottom:2px;text-align:center;">
+                 <img src="${logoSrc}" alt="Logo" style="max-height:38px;max-width:120px;margin:0 auto;display:block;filter:grayscale(100%) contrast(200%);image-rendering:-webkit-optimize-contrast;" />
+               </div>`
+            : ''
+        }
+        <div style="font-size:${headerFontSize};font-weight:900;letter-spacing:0.5px;text-transform:uppercase;color:#000;">${esc(restName)}</div>
+        ${restAddr ? `<div style="font-size:${subFontSize};font-weight:700;color:#000;margin-top:1px;">${esc(restAddr)}</div>` : ''}
+        ${
+          restPhone || restGstin || restFssai
+            ? `<div style="font-size:${subFontSize};font-weight:700;color:#000;margin-top:1px;">
+                 ${restPhone ? `Tel: ${esc(restPhone)} ` : ''}
+                 ${restGstin ? `| GSTIN: ${esc(restGstin)} ` : ''}
+                 ${restFssai ? `| FSSAI: ${esc(restFssai)}` : ''}
+               </div>`
+            : ''
+        }
+        <div style="font-size:${subFontSize};font-weight:900;border-top:1.5px solid #000;border-bottom:1.5px solid #000;padding:2px 0;margin-top:3px;letter-spacing:0.3px;color:#000;">
+          ${esc(invoiceBadge)}
+        </div>
       </div>
-      <div class="tp-sep"></div>
-      <table class="tp-table">
-        <thead><tr><th class="l">ITEM</th><th class="r">QTY</th><th class="r">AMT</th></tr></thead>
+
+      ${
+        isDelivery && (order.delivery_notes || order.landmark)
+          ? `<div style="margin:2px 0;padding:2px 4px;border:1px solid #000;border-radius:2px;font-size:${subFontSize};font-weight:700;text-align:left;line-height:1.2;color:#000;">
+               <div><strong>Delivery:</strong> ${esc(order.delivery_notes || order.landmark)}</div>
+             </div>`
+          : ''
+      }
+
+      <div style="font-size:${subFontSize};font-weight:700;line-height:1.3;margin-bottom:3px;border-bottom:1px dashed #000;padding-bottom:2px;color:#000;">
+        <div style="display:flex;justify-content:space-between;">
+          <span><strong>Bill #:</strong> ${esc(orderNum)}</span>
+          <span><strong>Date:</strong> ${esc(formattedDate)}</span>
+        </div>
+        <div style="display:flex;justify-content:space-between;">
+          <span><strong>Cust:</strong> ${esc(order.customer_name || 'Walk-in')}</span>
+          <span>${order.customer_phone && order.customer_phone !== '9999999999' ? `<strong>Phone:</strong> ${esc(order.customer_phone)}` : ''}</span>
+        </div>
+      </div>
+
+      <table style="width:100%;border-collapse:collapse;table-layout:fixed;border-bottom:1.5px solid #000;margin-bottom:3px;color:#000;">
+        <thead>
+          <tr style="border-top:1.5px solid #000;border-bottom:1.5px solid #000;">
+            <th style="font-size:${subFontSize};font-weight:900;padding:${rowPadding};text-align:left;width:${colWidths.item};color:#000;vertical-align:top;">Item</th>
+            <th style="font-size:${subFontSize};font-weight:900;padding:${rowPadding};text-align:center;width:${colWidths.qty};color:#000;vertical-align:top;">Qty</th>
+            <th style="font-size:${subFontSize};font-weight:900;padding:${rowPadding};text-align:right;width:${colWidths.rate};padding-right:4px;color:#000;vertical-align:top;">Rate</th>
+            <th style="font-size:${subFontSize};font-weight:900;padding:${rowPadding};text-align:right;width:${colWidths.amt};color:#000;vertical-align:top;">Amt</th>
+          </tr>
+        </thead>
         <tbody>
           ${normalizedItems
             .map(
               (it) => `
-            <tr>
-              <td class="l">${esc(it.name)}<div class="tp-small">@ ₹${it.rate}</div></td>
-              <td class="r">${it.qty}</td>
-              <td class="r">₹${round2(it.amt).toFixed(2)}</td>
+            <tr style="border-bottom:1px dashed #000;">
+              <td style="padding:${rowPadding};font-size:${fontSizePx};font-weight:800;line-height:1.2;color:#000;word-break:break-word;vertical-align:top;">
+                ${esc(it.name)}
+                ${it.note ? `<div style="font-size:${subFontSize};font-style:italic;font-weight:700;color:#000;margin-top:1px;">↳ Note: ${esc(it.note)}</div>` : ''}
+              </td>
+              <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:center;font-weight:900;color:#000;vertical-align:top;">${it.qty}</td>
+              <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;padding-right:4px;font-weight:700;color:#000;vertical-align:top;font-variant-numeric:tabular-nums;">₹${it.rate.toFixed(0)}</td>
+              <td style="padding:${rowPadding};font-size:${fontSizePx};text-align:right;font-weight:900;color:#000;vertical-align:top;font-variant-numeric:tabular-nums;">₹${round2(it.amt).toFixed(2)}</td>
             </tr>`
             )
             .join('')}
         </tbody>
       </table>
-      <div class="tp-sep"></div>
-      <div class="tp-totals">
-        <div class="tp-trow"><span>Subtotal</span><span>₹${billing.subtotal.toFixed(2)}</span></div>
-        ${billing.discountAmt > 0 ? `<div class="tp-trow"><span>Discount${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>` : ''}
-        <div class="tp-trow"><span>CGST (${billing.cgstRate}%)</span><span>₹${billing.cgstAmt.toFixed(2)}</span></div>
-        <div class="tp-trow"><span>SGST (${billing.sgstRate}%)</span><span>₹${billing.sgstAmt.toFixed(2)}</span></div>
-        ${billing.deliveryFee > 0 ? `<div class="tp-trow"><span>Delivery Fee</span><span>₹${billing.deliveryFee.toFixed(2)}</span></div>` : ''}
-        ${billing.roundOff !== 0 ? `<div class="tp-trow"><span>Round-Off</span><span>${billing.roundOff > 0 ? '+' : ''}₹${billing.roundOff.toFixed(2)}</span></div>` : ''}
-        <div class="tp-trow tp-grand"><span>GRAND TOTAL</span><span>₹${billing.grandTotal.toFixed(2)}</span></div>
+
+      <div style="font-size:${fontSizePx};line-height:${lineSpacing};color:#000;">
+        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Subtotal:</span><span>₹${billing.subtotal.toFixed(2)}</span></div>
+        ${
+          billing.discountAmt > 0
+            ? `<div style="display:flex;justify-content:space-between;font-weight:700;"><span>Discount${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}:</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>
+               <div style="display:flex;justify-content:space-between;font-weight:700;"><span>Net Taxable:</span><span>₹${billing.taxableAmount.toFixed(2)}</span></div>`
+            : ''
+        }
+        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>CGST @${billing.cgstRate}%:</span><span>₹${billing.cgstAmt.toFixed(2)}</span></div>
+        <div style="display:flex;justify-content:space-between;font-weight:700;"><span>SGST @${billing.sgstRate}%:</span><span>₹${billing.sgstAmt.toFixed(2)}</span></div>
+        ${billing.deliveryFee > 0 ? `<div style="display:flex;justify-content:space-between;font-weight:700;"><span>Delivery Fee:</span><span>₹${billing.deliveryFee.toFixed(2)}</span></div>` : ''}
+        ${billing.roundOff !== 0 ? `<div style="display:flex;justify-content:space-between;font-weight:700;color:#000;"><span>Round Off:</span><span>${billing.roundOff < 0 ? '-' : '+'}₹${Math.abs(billing.roundOff).toFixed(2)}</span></div>` : ''}
+        <div style="display:flex;justify-content:space-between;font-weight:900;font-size:${totalFontSize};border-top:1.5px solid #000;border-bottom:1.5px solid #000;margin-top:2px;padding:3px 0;color:#000;">
+          <span>GRAND TOTAL:</span><span>₹${billing.grandTotal.toFixed(2)}</span>
+        </div>
       </div>
-      <div class="tp-sep"></div>
-      <div class="tp-center tp-small">
-        Payment: <b>${esc(String(order.payment_method || 'CASH').toUpperCase())}</b> · <b>${esc(String(order.payment_status || 'UNPAID').toUpperCase())}</b>
+
+      <div style="border-bottom:1px dashed #000;margin-bottom:3px;padding:2px 0;font-size:${subFontSize};font-weight:800;display:flex;justify-content:space-between;color:#000;">
+        <span><strong>Pay:</strong> ${esc(payMode)}</span>
+        <span><strong>Status:</strong> ${esc(payStatus)}</span>
       </div>
-      <div class="tp-center tp-small" style="margin-top:6px;">${esc(footerMsg)}</div>
-    </section>
+
+      ${
+        qrDataUrl && p.bill_upi_id
+          ? `<div style="margin-top:3px;padding-top:2px;text-align:center;color:#000;">
+               <div style="font-size:${subFontSize};font-weight:900;letter-spacing:0.3px;">SCAN &amp; PAY VIA UPI</div>
+               <img src="${qrDataUrl}" alt="UPI QR" style="width:${qrDimension};height:${qrDimension};margin:2px auto;display:block;image-rendering:pixelated;" />
+               <div style="font-size:${subFontSize};font-weight:700;color:#000;margin-top:1px;">UPI: <strong>${esc(p.bill_upi_id)}</strong> (₹${billing.grandTotal.toFixed(2)})</div>
+             </div>`
+          : ''
+      }
+
+      ${
+        reviewQrDataUrl
+          ? `<div style="margin-top:3px;padding-top:3px;border-top:1px dashed #000;text-align:center;color:#000;">
+               <div style="font-size:${subFontSize};font-weight:900;letter-spacing:0.3px;">${esc(p.bill_review_heading || 'LOVE YOUR EXPERIENCE?')}</div>
+               <div style="font-size:12px;letter-spacing:2px;margin:1px 0;color:#000;">&#9733;&#9733;&#9733;&#9733;&#9733;</div>
+               <img src="${reviewQrDataUrl}" alt="Google Review QR" style="width:${qrDimension};height:${qrDimension};margin:2px auto;display:block;image-rendering:pixelated;" />
+               <div style="font-size:${subFontSize};font-weight:700;color:#000;margin-top:1px;">${esc(p.bill_review_subtext || 'Scan to leave us a Google Review')}</div>
+             </div>`
+          : ''
+      }
+
+      <div style="text-align:center;border-top:1px dashed #000;padding-top:3px;margin-top:3px;font-size:${subFontSize};color:#000;">
+        <div style="font-weight:900;">${esc(footerMsg)}</div>
+        <div style="margin-top:1px;font-weight:700;">${esc(restName)}</div>
+      </div>
+      <div style="height:3mm;line-height:1;"></div>
+    </div>
   `;
 
   let bodyHtml = '';
   if (mode === 'KOT') {
     bodyHtml = renderKotSection();
   } else if (mode === 'KOT_AND_BILL') {
-    bodyHtml = `${renderKotSection()}<div class="cp-page-break" style="page-break-after: always; break-after: page;"></div>${renderBillSection()}`;
+    bodyHtml = `${renderKotSection()}<div class="cp-page-break" style="page-break-after:always;break-after:page;height:1px;"></div>${renderBillSection()}`;
   } else {
     bodyHtml = renderBillSection();
   }
 
-  return `<!doctype html>
+  return `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8" />
   <title>${esc(mode)} #${esc(orderNum)}</title>
   <style>
-    @page { size: ${widthMm}mm auto; margin: 0; }
-    * { box-sizing: border-box; }
-    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: 'Courier New', Courier, monospace; font-size: ${widthMm === 58 ? '11px' : '12px'}; line-height: 1.32; }
-    .tp-slip { width: ${widthMm}mm; padding: 3mm 2.5mm 5mm; margin: 0 auto; }
-    .tp-center { text-align: center; }
-    .tp-bold { font-weight: 700; }
-    .tp-title { font-size: 14px; letter-spacing: 0.4px; }
-    .tp-banner { margin: 4px 0; padding: 3px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; font-weight: 700; font-size: 11px; }
-    .tp-small { font-size: 10.5px; }
-    .tp-meta { margin: 4px 0; font-size: 11px; }
-    .tp-sep { border-top: 1px dashed #000; margin: 5px 0; }
-    .tp-table { width: 100%; border-collapse: collapse; }
-    .tp-table th, .tp-table td { padding: 2px 0; vertical-align: top; }
-    .tp-table th { border-bottom: 1px solid #000; font-size: 10.5px; }
-    .tp-table .l { text-align: left; }
-    .tp-table .r { text-align: right; white-space: nowrap; padding-left: 6px; }
-    .tp-qty { font-size: 13px; }
-    .tp-note { font-size: 10.5px; margin-top: 1px; }
-    .tp-totals { display: flex; flex-direction: column; gap: 2px; }
-    .tp-trow { display: flex; justify-content: space-between; font-size: 11.5px; }
-    .tp-grand { font-size: 14px; font-weight: 800; border-top: 1px solid #000; padding-top: 3px; margin-top: 2px; }
-    .cp-page-break { page-break-after: always; break-after: page; height: 1px; }
+    @page { size: ${paperWidthMm}mm auto; margin: 0mm; }
+    @media print {
+      html, body {
+        width: ${printableWidthMm}mm !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        height: auto !important;
+        overflow: visible !important;
+      }
+    }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0 !important;
+      padding: 0 !important;
+      background: #fff;
+      color: #000 !important;
+      width: ${printableWidthMm}mm;
+      font-family: 'Courier New', Courier, monospace, sans-serif;
+      font-weight: 800;
+      -webkit-font-smoothing: antialiased;
+    }
+    .thermal-print-wrapper {
+      width: ${wPx}px !important;
+      max-width: ${wPx}px !important;
+      margin: 0 !important;
+      padding: 0 !important;
+      color: #000 !important;
+    }
+    .cp-page-break {
+      page-break-after: always;
+      break-after: page;
+      height: 1px;
+    }
   </style>
 </head>
-<body>${bodyHtml}</body>
+<body>
+  <div class="thermal-print-wrapper">
+    ${bodyHtml}
+  </div>
+</body>
 </html>`;
 }
 
-/** Prints thermal HTML via a hidden iframe (zero popup blockers). */
-function printViaBrowserIframe({ order, items, type = 'BILL', printerSettings = {} } = {}) {
+/** Generates optional UPI & Google 5-Star Review QR Data URLs cleanly for thermal bills. */
+async function resolveThermalQrAssets({ order = {}, items = [], type = 'BILL', printerSettings = {} } = {}) {
+  const mode = String(type || 'BILL').toUpperCase();
+  if (mode === 'KOT') return { qrDataUrl: '', reviewQrDataUrl: '' };
+  const p = printerSettings || {};
+  let qrDataUrl = '';
+  let reviewQrDataUrl = '';
+  try {
+    if (p.bill_qr_size !== 'none' && p.bill_upi_id && QRCode?.toDataURL) {
+      const amt = Number(order.total_amount || 0);
+      const payee = encodeURIComponent(p.bill_upi_payee_name || p.restaurant_name || 'LIMRA Restaurant');
+      const vpa = encodeURIComponent(String(p.bill_upi_id).trim());
+      const note = encodeURIComponent(`Bill #${order.order_number || ''}`);
+      const uri = `upi://pay?pa=${vpa}&pn=${payee}${amt > 0 ? `&am=${amt.toFixed(2)}` : ''}&cu=INR&tn=${note}`;
+      qrDataUrl = await QRCode.toDataURL(uri, { width: 160, margin: 1, color: { dark: '#000000', light: '#ffffff' } });
+    }
+  } catch {
+    qrDataUrl = '';
+  }
+  try {
+    if (p.bill_show_review_qr !== false && p.bill_review_url && QRCode?.toDataURL) {
+      reviewQrDataUrl = await QRCode.toDataURL(String(p.bill_review_url).trim(), {
+        width: 160,
+        margin: 1,
+        color: { dark: '#000000', light: '#ffffff' }
+      });
+    }
+  } catch {
+    reviewQrDataUrl = '';
+  }
+  return { qrDataUrl, reviewQrDataUrl };
+}
+
+/** Prints Admin-calibrated deep thermal HTML via a hidden iframe (zero popup blockers). */
+async function printViaBrowserIframe({ order, items, type = 'BILL', printerSettings = {} } = {}) {
   if (typeof document === 'undefined' || typeof window === 'undefined') return false;
   try {
-    const html = buildPrintableThermalHtml({ order, items, type, printerSettings });
+    const { qrDataUrl, reviewQrDataUrl } = await resolveThermalQrAssets({ order, items, type, printerSettings });
+    const html = buildPrintableThermalHtml({ order, items, type, printerSettings, qrDataUrl, reviewQrDataUrl });
     const iframe = document.createElement('iframe');
     iframe.setAttribute('aria-hidden', 'true');
     iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;pointer-events:none;';
@@ -878,7 +1067,7 @@ function printViaBrowserIframe({ order, items, type = 'BILL', printerSettings = 
         setTimeout(cleanup, 1500);
       }
     };
-    setTimeout(triggerPrint, 120);
+    setTimeout(triggerPrint, 150);
     return true;
   } catch {
     return false;
@@ -1426,7 +1615,7 @@ export function mountCashierPortal({
     }
   };
 
-  // ── Thermal Printing Helpers (WS Bridge + 80mm Browser Iframe Fallback) ──
+  // ── Thermal Printing Helpers (WS / Silent Bridge + Admin-Exact 80mm Iframe Fallback) ──
   const sendSingleEscPosJob = async ({ order, items, type }) => {
     const rawBuffer =
       type === 'KOT'
@@ -1448,42 +1637,78 @@ export function mountCashierPortal({
         payload: rawBuffer
       },
       async (queuedJob) => {
-        // Best-effort local hardware daemon ws://127.0.0.1:3000 (non-blocking 600ms timeout)
-        if (typeof WebSocket !== 'undefined' && state.printerSettings?.direct_print_enabled) {
-          const sent = await new Promise((resolve) => {
-            let done = false;
-            try {
-              const ws = new WebSocket('ws://127.0.0.1:3000');
-              const timer = setTimeout(() => {
-                if (!done) {
-                  done = true;
-                  try { ws.close(); } catch {}
-                  resolve(false);
-                }
-              }, 600);
-              ws.onopen = () => {
-                ws.send(JSON.stringify({ type: queuedJob.type, raw: queuedJob.payload }));
-                clearTimeout(timer);
-                if (!done) {
-                  done = true;
-                  ws.close();
-                  resolve(true);
-                }
-              };
-              ws.onerror = () => {
-                clearTimeout(timer);
-                if (!done) {
-                  done = true;
-                  resolve(false);
-                }
-              };
-            } catch {
-              resolve(false);
+        if (state.printerSettings?.direct_print_enabled) {
+          // 1. Best-effort local hardware daemon ws://127.0.0.1:3000 (non-blocking 600ms timeout)
+          if (typeof WebSocket !== 'undefined') {
+            const sent = await new Promise((resolve) => {
+              let done = false;
+              try {
+                const ws = new WebSocket('ws://127.0.0.1:3000');
+                const timer = setTimeout(() => {
+                  if (!done) {
+                    done = true;
+                    try { ws.close(); } catch {}
+                    resolve(false);
+                  }
+                }, 600);
+                ws.onopen = () => {
+                  ws.send(JSON.stringify({ type: queuedJob.type, raw: queuedJob.payload }));
+                  clearTimeout(timer);
+                  if (!done) {
+                    done = true;
+                    ws.close();
+                    resolve(true);
+                  }
+                };
+                ws.onerror = () => {
+                  clearTimeout(timer);
+                  if (!done) {
+                    done = true;
+                    resolve(false);
+                  }
+                };
+              } catch {
+                resolve(false);
+              }
+            });
+            if (sent) {
+              spooledToBridge = true;
+              return { success: true, spooled: true };
             }
-          });
-          if (sent) {
-            spooledToBridge = true;
-            return { success: true, spooled: true };
+          }
+
+          // 2. Fallback to local silent HTTP spooler (/api/print-silent) when running with local server
+          try {
+            const { qrDataUrl, reviewQrDataUrl } = await resolveThermalQrAssets({
+              order,
+              items,
+              type,
+              printerSettings: state.printerSettings
+            });
+            const htmlDoc = buildPrintableThermalHtml({
+              order,
+              items,
+              type,
+              printerSettings: state.printerSettings,
+              qrDataUrl,
+              reviewQrDataUrl
+            });
+            const silentRes = await staffFetch('/api/print-silent', {
+              method: 'POST',
+              body: {
+                html: htmlDoc,
+                escposText: queuedJob.payload,
+                printerName: state.printerSettings?.printer_name || 'RP3200 plus(U) 1',
+                paperWidth,
+                jobId: queuedJob.orderNumber
+              }
+            });
+            if (silentRes && silentRes.success !== false) {
+              spooledToBridge = true;
+              return { success: true, spooled: true };
+            }
+          } catch {
+            // Silent spooler unavailable in cloud browser -> fall through to deep 80mm iframe print
           }
         }
         return { success: true };
@@ -1510,7 +1735,7 @@ export function mountCashierPortal({
         return;
       }
       if (shouldPrint) {
-        const printed = printViaBrowserIframe({
+        const printed = await printViaBrowserIframe({
           order,
           items,
           type: 'KOT_AND_BILL',
@@ -1529,7 +1754,7 @@ export function mountCashierPortal({
       return;
     }
     if (shouldPrint) {
-      const printed = printViaBrowserIframe({
+      const printed = await printViaBrowserIframe({
         order,
         items,
         type: mode,
