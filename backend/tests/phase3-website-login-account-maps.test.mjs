@@ -258,11 +258,18 @@ describe('PHASE 3: WEBSITE LOGIN FIX, EDITABLE ACCOUNT & BLINKIT LOCATION GATE',
     };
 
     // Email OTP for staff email must NOT overwrite password and must return magicLinkTokenHash
-    const sendEmailCall = createMockReqRes({
-      ip: '203.0.113.162',
-      body: { action: 'send-email-otp', email: 'owner@limra.com' }
-    });
-    await authHandler(sendEmailCall.req, sendEmailCall.res);
+    const prevResendKey = process.env.RESEND_API_KEY;
+    delete process.env.RESEND_API_KEY;
+    let sendEmailCall;
+    try {
+      sendEmailCall = createMockReqRes({
+        ip: '203.0.113.162',
+        body: { action: 'send-email-otp', email: 'owner@limra.com' }
+      });
+      await authHandler(sendEmailCall.req, sendEmailCall.res);
+    } finally {
+      if (prevResendKey !== undefined) process.env.RESEND_API_KEY = prevResendKey;
+    }
     assert.strictEqual(sendEmailCall.resData.statusCode, 200);
     assert.strictEqual(sendEmailCall.resData.body.channel, 'email');
     assert.match(String(sendEmailCall.resData.body.otp || ''), /^\d{6}$/);

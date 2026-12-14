@@ -251,9 +251,12 @@ describe("Sprint #53: Distance Delivery Pricing (₹10/km + Late-Night IST) & Ad
     assert.equal(normalizeWebsiteMedia({ hero_bg_url: "javascript:alert(1)" }).hero_bg_url, DEFAULT_WEBSITE_MEDIA.hero_bg_url);
   });
 
-  it("5. Vercel vs Local parity: /api/upload & /api/upload-image wrappers exist and upload.js degrades cleanly on Vercel read-only FS", async () => {
-    assert.ok(fs.existsSync(path.join(ROOT_DIR, "api/upload.js")), "api/upload.js Vercel wrapper must exist");
-    assert.ok(fs.existsSync(path.join(ROOT_DIR, "api/upload-image.js")), "api/upload-image.js Vercel wrapper must exist");
+  it("5. Vercel vs Local parity: unified api/index.js routes /api/upload & /api/upload-image within Hobby 12-function limit and upload.js degrades cleanly on Vercel read-only FS", async () => {
+    const apiFiles = fs.readdirSync(path.join(ROOT_DIR, "api")).filter((f) => /\.(js|mjs|cjs|ts)$/i.test(f));
+    assert.ok(apiFiles.length <= 12, `api/ must stay <= 12 functions for Vercel Hobby plan (found ${apiFiles.length})`);
+    const routerSrc = fs.readFileSync(path.join(ROOT_DIR, "api/index.js"), "utf8");
+    assert.ok(routerSrc.includes("../backend/api/upload.js"), "api/index.js must statically import backend/api/upload.js");
+    assert.ok(routerSrc.includes("upload:") && routerSrc.includes('"upload-image":'), "api/index.js must register both upload and upload-image routes");
     const serverSrc = fs.readFileSync(path.join(ROOT_DIR, "backend/server.js"), "utf8");
     assert.ok(serverSrc.includes('"/api/upload"'), "server.js must mount /api/upload");
     assert.ok(serverSrc.includes('"/api/upload-image"'), "server.js must mount /api/upload-image");

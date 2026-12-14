@@ -113,14 +113,25 @@ for (const routeFile of EXPECTED_ROUTES) {
   });
 }
 
+test("2.0 Vercel api/ directory stays within Hobby 12-function limit via unified api/index.js router", () => {
+  const apiDir = path.join(ROOT_DIR, "api");
+  const fnFiles = fs.readdirSync(apiDir).filter((f) => /\.(js|mjs|cjs|ts)$/i.test(f));
+  assert.ok(fnFiles.length >= 1 && fnFiles.length <= 12, `api/ must have <= 12 functions for Vercel Hobby plan (found ${fnFiles.length})`);
+  assert.ok(fs.existsSync(path.join(apiDir, "index.js")), "Unified Vercel router api/index.js must exist");
+});
+
 for (const routeFile of EXPECTED_ROUTES) {
-  test(`2. Delegate wrapper api/${routeFile} re-exports backend handler`, () => {
-    const wrapperPath = path.join(ROOT_DIR, "api", routeFile);
-    assert.ok(fs.existsSync(wrapperPath), `Vercel wrapper must exist: api/${routeFile}`);
-    const content = fs.readFileSync(wrapperPath, "utf-8");
+  test(`2. Unified Vercel router api/index.js maps ${routeFile} to backend handler`, () => {
+    const routerPath = path.join(ROOT_DIR, "api", "index.js");
+    const content = fs.readFileSync(routerPath, "utf-8");
+    const routeKey = routeFile.replace(/\.js$/i, "");
     assert.ok(
       content.includes(`../backend/api/${routeFile}`) || content.includes(`backend/api/${routeFile}`),
-      `Wrapper api/${routeFile} must import corresponding backend module`
+      `Router api/index.js must statically import backend/api/${routeFile}`
+    );
+    assert.ok(
+      content.includes(`"${routeKey}"`) || content.includes(`${routeKey}:`),
+      `Router api/index.js must register route key '${routeKey}'`
     );
   });
 }
