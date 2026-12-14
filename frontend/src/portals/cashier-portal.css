@@ -53,22 +53,22 @@
   color: #FFFFFF;
 }
 
-/* POS 2-Column Fixed Split-Pane Workstation (Side-by-side on all desktops & tablets >= 821px) */
+/* POS 2-Column Fixed Split-Pane Workstation (Pro Pixel-Budget Grid >= 821px) */
 .cp-pos-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.48fr) minmax(360px, 1fr);
+  grid-template-columns: minmax(0, 1.3fr) minmax(380px, 460px);
   gap: 12px;
   align-items: stretch;
-  height: calc(100dvh - var(--cp-header-h, 104px) - 20px);
-  max-height: calc(100dvh - var(--cp-header-h, 104px) - 20px);
+  height: calc(100dvh - var(--cp-header-h, 88px) - 20px);
+  max-height: calc(100dvh - var(--cp-header-h, 88px) - 20px);
   min-height: 460px;
   overflow: hidden;
 }
 
 @media (max-width: 1100px) and (min-width: 821px) {
   .cp-pos-grid {
-    grid-template-columns: minmax(0, 1.32fr) minmax(320px, 1fr);
-    gap: 12px;
+    grid-template-columns: minmax(0, 1.15fr) minmax(340px, 410px);
+    gap: 10px;
   }
 }
 
@@ -426,7 +426,7 @@
 
 .cp-bill-pane .cp-cart-card,
 .cp-cart-card {
-  position: static;
+  position: relative;
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -435,7 +435,180 @@
   max-height: 100%;
   min-height: 0;
   overflow: hidden;
+  padding: 8px 10px;
+}
+
+/* Ultra-Compact Single-Row Right Cart Topbar (~38px total) */
+.cp-bill-topbar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 36px;
+}
+
+.cp-bill-topbar .cp-order-types {
+  display: inline-flex;
+  background: #F1F5F9;
+  border: 1px solid #E2E8F0;
+  border-radius: 9px;
+  padding: 2px;
+  gap: 2px;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.cp-bill-topbar .cp-type-btn {
+  flex: 1 1 0%;
+  min-height: 30px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.cp-bill-topbar .cp-type-btn.active {
+  background: #0F172A;
+  color: #FFFFFF;
+  box-shadow: 0 1px 4px rgba(15, 23, 42, 0.22);
+}
+
+.cp-inline-table-sel {
+  height: 34px;
+  min-height: 34px;
+  max-width: 92px;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1.5px solid #CBD5E1;
+  background: #FFFFFF;
+  color: #0F172A;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 800;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.cp-cust-pill-btn {
+  height: 34px;
+  min-height: 34px;
+  max-width: 120px;
+  padding: 0 8px;
+  border-radius: 8px;
+  border: 1px solid #CBD5E1;
+  background: #F8FAFC;
+  color: #0F172A;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+}
+
+.cp-cust-pill-btn:hover,
+.cp-cust-pill-btn.active {
+  border-color: #0F172A;
+  background: #FFFFFF;
+}
+
+.cp-cust-pill-btn.filled {
+  border-color: #A7F3D0;
+  background: #ECFDF5;
+  color: #047857;
+}
+
+.cp-clear-icon-btn {
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  border-radius: 8px;
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  color: #DC2626;
+  font-size: 0.82rem;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cp-clear-icon-btn:hover {
+  background: #DC2626;
+  color: #FFFFFF;
+}
+
+/* Slim Delivery Summary Bar (28px height, shown ONLY on delivery) */
+.cp-deliv-mini-bar {
+  flex: 0 0 auto;
+  min-height: 28px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid #BAE6FD;
+  background: #F0F9FF;
+  color: #0369A1;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.cp-deliv-mini-bar:hover {
+  background: #E0F2FE;
+}
+
+/* Collapsible Customer & Delivery Details Popover Drawer (Zero permanent height loss!) */
+.cp-cust-drawer {
+  position: absolute;
+  top: 46px;
+  left: 10px;
+  right: 10px;
+  z-index: 25;
+  background: #FFFFFF;
+  border: 1.5px solid #CBD5E1;
+  border-radius: 12px;
   padding: 10px 12px;
+  box-shadow: 0 12px 28px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cp-cust-drawer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.8rem;
+  font-weight: 800;
+  color: #0F172A;
+}
+
+.cp-cust-drawer .lp-input,
+.cp-cust-drawer .lp-select {
+  min-height: 34px;
+  height: 34px;
+  padding: 4px 8px;
+  font-size: 0.8rem;
+  border-radius: 8px;
 }
 
 .cp-bill-head {
@@ -549,23 +722,138 @@
   padding: 2px 2px 0;
 }
 
-/* Guaranteed Generous Scrollable Cart Items Zone (Never Crushed on Table/Delivery/Takeaway) */
+/* Pro POS Tabular Cart Ledger (6-9 full rows visible on 720p laptop!) */
 .cp-cart-items,
-.cp-bill-scroll {
+.cp-bill-scroll,
+.cp-cart-ledger {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
   flex: 1 1 0% !important;
-  min-height: 150px;
+  min-height: 220px;
   max-height: none;
   overflow-y: auto;
   border: 1px solid #E2E8F0;
   border-radius: 10px;
-  background: #F8FAFC;
-  padding: 6px;
+  background: #FFFFFF;
+  padding: 0;
 }
 
-/* Compact Permanently Pinned Footer */
+.cp-ledger-head {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 8px;
+  background: #F8FAFC;
+  border-bottom: 1px solid #E2E8F0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 74px 62px 24px;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748B;
+}
+
+.cp-ledger-head span:nth-child(2) {
+  text-align: center;
+}
+
+.cp-ledger-head span:nth-child(3) {
+  text-align: right;
+}
+
+.cp-ledger-row {
+  min-height: 38px;
+  padding: 5px 8px;
+  border-bottom: 1px solid #F1F5F9;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto 24px;
+  align-items: center;
+  gap: 8px;
+  background: #FFFFFF;
+  transition: background 0.12s ease;
+}
+
+.cp-ledger-row:hover {
+  background: #F8FAFC;
+}
+
+.cp-ledger-row:last-child {
+  border-bottom: 0;
+}
+
+.cp-ledger-item-info {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.cp-ledger-name {
+  font-size: 0.82rem;
+  font-weight: 700;
+  color: #0F172A;
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-ledger-rate {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: #64748B;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-qty-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: #F1F5F9;
+  border: 1px solid #E2E8F0;
+  border-radius: 9999px;
+  padding: 2px;
+}
+
+.cp-qty-pill .cp-qty-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 9999px;
+  border: 0;
+  background: #FFFFFF;
+  color: #0F172A;
+  font-size: 0.82rem;
+  font-weight: 900;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.cp-qty-pill .cp-qty-btn:hover {
+  background: #0F172A;
+  color: #FFFFFF;
+}
+
+.cp-qty-pill .cp-qty-val {
+  min-width: 20px;
+  font-size: 0.8rem;
+  font-weight: 800;
+}
+
+.cp-ledger-amt {
+  font-size: 0.85rem;
+  font-weight: 800;
+  color: #0F172A;
+  text-align: right;
+  min-width: 54px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Ultra-Clean Pinned Footer (~96px total) */
 .cp-bill-footer {
   flex: 0 0 auto;
   margin-top: auto;
@@ -577,46 +865,100 @@
   background: #FFFFFF;
 }
 
-.cp-summary-compact {
+.cp-footer-totals-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
   background: #F8FAFC;
   border: 1px solid #E2E8F0;
-  border-radius: 9px;
-  padding: 6px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  font-size: 0.78rem;
+  border-radius: 10px;
   font-variant-numeric: tabular-nums;
 }
 
-.cp-summary-compact-row {
+.cp-footer-meta-col {
   display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.cp-footer-subline {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: #475569;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cp-disc-inline {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 4px;
   flex-wrap: wrap;
 }
 
-.cp-summary-compact-grand {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding-top: 4px;
-  border-top: 1px dashed #CBD5E1;
-  font-size: 1rem;
-  font-weight: 800;
-  color: #0F172A;
+.cp-disc-mode-seg {
+  display: inline-flex;
+  background: #E2E8F0;
+  border-radius: 7px;
+  padding: 2px;
+  gap: 2px;
 }
 
-.cp-summary-compact .lp-input {
-  min-height: 28px;
-  height: 28px;
-  padding: 2px 6px;
+.cp-disc-mode-btn {
+  min-width: 26px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #475569;
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 800;
+  cursor: pointer;
+}
+
+.cp-disc-mode-btn.active {
+  background: #0F172A;
+  color: #FFFFFF;
+}
+
+.cp-disc-inline .lp-input {
+  width: 58px;
+  min-height: 26px;
+  height: 26px;
+  padding: 0 6px;
   font-size: 0.78rem;
-  border-radius: 7px;
-  width: 68px;
+  font-weight: 800;
   text-align: center;
+  border-radius: 7px;
+}
+
+.cp-footer-grand-col {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  flex-shrink: 0;
+}
+
+.cp-footer-grand-label {
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #64748B;
+}
+
+.cp-footer-grand-val {
+  font-size: 1.2rem;
+  font-weight: 900;
+  color: #0F172A;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
 }
 
 .cp-bill-actions {
@@ -627,7 +969,7 @@
 }
 
 .cp-bill-actions .lp-btn {
-  min-height: 40px;
+  min-height: 42px;
   padding: 0 10px;
   font-size: 0.8rem;
   border-radius: 9px;
@@ -646,12 +988,12 @@
 }
 
 .cp-bill-actions .cp-settle-btn {
-  min-height: 40px;
+  min-height: 42px;
   background: #059669;
   color: #FFFFFF;
-  font-size: 0.85rem;
+  font-size: 0.88rem;
   font-weight: 800;
-  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.28);
+  box-shadow: 0 3px 12px rgba(5, 150, 105, 0.3);
 }
 
 .cp-bill-actions .cp-settle-btn:hover:not(:disabled) {
@@ -1523,4 +1865,101 @@
 
 .cp-hold-actions .cp-hold-confirm-btn:hover:not(:disabled) {
   background: #047857;
+}
+
+/* ==========================================================================
+   Full Hold Order Editor Modal (Item Add/Qty/Remove + % / ₹ Flat Discount)
+   ========================================================================== */
+.cp-hold-editor-modal {
+  width: 100%;
+  max-width: 660px;
+  max-height: 92dvh;
+  background: #FFFFFF;
+  border-radius: 18px;
+  box-shadow: 0 24px 60px rgba(15, 23, 42, 0.3);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.cp-hold-editor-head {
+  flex: 0 0 auto;
+  padding: 14px 18px;
+  background: #0F172A;
+  color: #FFFFFF;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.cp-hold-editor-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.cp-hold-add-search {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cp-hold-add-results {
+  max-height: 175px;
+  overflow-y: auto;
+  border: 1px solid #CBD5E1;
+  border-radius: 10px;
+  background: #FFFFFF;
+  box-shadow: 0 6px 18px rgba(15, 23, 42, 0.1);
+}
+
+.cp-hold-add-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid #F1F5F9;
+  font-size: 0.82rem;
+}
+
+.cp-hold-add-row:last-child {
+  border-bottom: 0;
+}
+
+.cp-hold-edit-items {
+  border: 1px solid #E2E8F0;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #FFFFFF;
+}
+
+.cp-hold-edit-totals {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 12px;
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.84rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-hold-edit-footer {
+  flex: 0 0 auto;
+  padding: 12px 18px;
+  background: #F8FAFC;
+  border-top: 1px solid #E2E8F0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
 }

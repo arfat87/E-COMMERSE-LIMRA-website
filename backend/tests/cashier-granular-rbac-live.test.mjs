@@ -25,6 +25,7 @@ import {
   DEFAULT_CASHIER_TOGGLES,
   CASHIER_HEARTBEAT_INTERVAL_MS,
   mergeLiveCashierAccess,
+  computeFlexibleDiscountPct,
   evaluateCashierDiscountPolicy,
   resolveCashierStockAccess,
   clampDateRangeToDayLimit,
@@ -738,19 +739,93 @@ describe("PHASE 3: 16 GRANULAR CASHIER TOGGLES, GUARDRAILS, REALTIME SYNC & ALER
     assert.match(combinedHtml, /page-break-after:\s*always/);
     assert.match(combinedHtml, /TAX INVOICE \/ CUSTOMER BILL/);
 
-    // 11c. Dedicated Hold Orders tab, compact Right Cart markup & print triggers in cashier-portal.js
+    // 11c. Dedicated Hold Orders tab, Pro POS Right Cart markup & print triggers in cashier-portal.js
     const cashierSrc = read("frontend/src/portals/cashier-portal.js");
     assert.match(cashierSrc, /\{\s*id:\s*'hold',\s*label:\s*'Hold Orders'[\s\S]*?toggle:\s*'cashier\.hold_orders'\s*\}/);
     assert.match(cashierSrc, /renderHoldOrdersTab/);
     assert.match(cashierSrc, /cp-hold-grid/);
     assert.match(cashierSrc, /cp-hold-discount-row/);
     assert.match(cashierSrc, /cp-hold-confirm-btn/);
-    assert.match(cashierSrc, /cp-bill-top-controls/);
-    assert.match(cashierSrc, /cp-form-grid-compact/);
-    assert.match(cashierSrc, /cp-cart-count-bar/);
-    assert.match(cashierSrc, /cp-summary-compact/);
+    assert.match(cashierSrc, /cp-bill-topbar/);
+    assert.match(cashierSrc, /cp-cart-ledger/);
+    assert.match(cashierSrc, /cp-ledger-row/);
+    assert.match(cashierSrc, /cp-footer-totals-strip/);
     assert.match(cashierSrc, /cp-bill-actions/);
     assert.match(cashierSrc, /cp-autoprint-pill/);
     assert.match(cashierSrc, /type:\s*'KOT_AND_BILL'/);
+  });
+
+  it("12. Sprint #84 Pro POS Cart Ledger, Zero POS Clutter & Full Hold Order Editor (% and ₹ flat discounts)", () => {
+    // 12a. computeFlexibleDiscountPct supports % (2%) and flat ₹ (₹2, ₹5, ₹50) + caps safely at subtotal
+    const dPct = computeFlexibleDiscountPct({ mode: "pct", value: 2, subtotal: 500 });
+    assert.equal(dPct.mode, "pct");
+    assert.equal(dPct.discountPct, 2);
+    assert.equal(dPct.discountAmount, 10);
+    assert.equal(dPct.effectivePct, 2);
+
+    const dFlat2 = computeFlexibleDiscountPct({ mode: "flat", value: 2, subtotal: 100 });
+    assert.equal(dFlat2.mode, "flat");
+    assert.equal(dFlat2.discountPct, 0);
+    assert.equal(dFlat2.discountAmount, 2);
+    assert.equal(dFlat2.effectivePct, 2);
+
+    const dFlat5 = computeFlexibleDiscountPct({ mode: "flat", value: 5, subtotal: 250 });
+    assert.equal(dFlat5.discountAmount, 5);
+    assert.equal(dFlat5.effectivePct, 2);
+
+    const dCapped = computeFlexibleDiscountPct({ mode: "flat", value: 500, subtotal: 150 });
+    assert.equal(dCapped.discountAmount, 150);
+    assert.equal(dCapped.effectivePct, 100);
+
+    // 12b. Guardrail enforcement for flat ₹ discount via evaluateCashierDiscountPolicy
+    const okFlat = evaluateCashierDiscountPolicy({
+      role: "cashier",
+      toggles: { "cashier.void_discount": false },
+      guardrails: { max_discount_pct: 10 },
+      requestedPct: 0,
+      requestedAmt: dFlat5.discountAmount,
+      subtotal: 250
+    });
+    assert.equal(okFlat.allowedWithoutPin, true);
+    assert.equal(okFlat.requiresPin, false);
+
+    const pinFlat = evaluateCashierDiscountPolicy({
+      role: "cashier",
+      toggles: { "cashier.void_discount": false },
+      guardrails: { max_discount_pct: 10 },
+      requestedPct: 0,
+      requestedAmt: 50,
+      subtotal: 200
+    });
+    assert.equal(pinFlat.allowedWithoutPin, false);
+    assert.equal(pinFlat.requiresPin, true);
+
+    // 12c. renderPosTab contains ZERO .cp-held-bar or .cp-draft-banner / Offline Draft Restored clutter
+    const cashierSrc = read("frontend/src/portals/cashier-portal.js");
+    assert.doesNotMatch(cashierSrc, /cp-held-bar/, "POS Billing must not render .cp-held-bar clutter above menu");
+    assert.doesNotMatch(cashierSrc, /cp-draft-banner|Offline Draft Restored/, "POS Billing must not render draft restore banner above menu");
+
+    // 12d. Pro POS collapsible drawer + tabular ledger + full Hold Order Editor modal present
+    for (const marker of [
+      "cp-bill-topbar",
+      "cp-inline-table-sel",
+      "cp-cust-pill-btn",
+      "cp-cust-drawer",
+      "cp-deliv-mini-bar",
+      "cp-cart-ledger",
+      "cp-ledger-head",
+      "cp-ledger-row",
+      "cp-qty-pill",
+      "cp-disc-mode-seg",
+      "openHoldOrderEditorModal",
+      "cp-hold-editor-modal",
+      "cp-hold-add-search",
+      "cp-hold-edit-items",
+      "persistHoldOrderMutation",
+      "cp-he-print-bill",
+      "cp-he-settle"
+    ]) {
+      assert.ok(cashierSrc.includes(marker), `cashier-portal.js missing Sprint #84 marker: ${marker}`);
+    }
   });
 });
