@@ -56,11 +56,12 @@
 /* POS 2-Column Fixed Split-Pane Workstation (Side-by-side on all desktops & tablets >= 821px) */
 .cp-pos-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.48fr) minmax(350px, 1fr);
-  gap: 14px;
+  grid-template-columns: minmax(0, 1.48fr) minmax(360px, 1fr);
+  gap: 12px;
   align-items: stretch;
-  height: calc(100dvh - var(--cp-header-h, 108px) - 24px);
-  min-height: 480px;
+  height: calc(100dvh - var(--cp-header-h, 104px) - 20px);
+  max-height: calc(100dvh - var(--cp-header-h, 104px) - 20px);
+  min-height: 460px;
   overflow: hidden;
 }
 
@@ -418,6 +419,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  max-height: 100%;
   min-height: 0;
   overflow: hidden;
 }
@@ -428,10 +430,12 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 6px;
   height: 100%;
+  max-height: 100%;
   min-height: 0;
   overflow: hidden;
+  padding: 10px 12px;
 }
 
 .cp-bill-head {
@@ -439,23 +443,31 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  flex-shrink: 0;
+  flex: 0 0 auto;
+  margin-bottom: 0;
 }
 
 .cp-bill-close-btn {
   display: none;
-  min-height: 36px;
-  min-width: 36px;
-  padding: 0 10px;
-  border-radius: 10px;
+  min-height: 32px;
+  min-width: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
   border: 1px solid #E2E8F0;
   background: #F8FAFC;
   color: #0F172A;
-  font-size: 0.9rem;
+  font-size: 0.85rem;
   font-weight: 800;
   cursor: pointer;
   align-items: center;
   justify-content: center;
+}
+
+.cp-bill-top-controls {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .cp-bill-pane > .lp-card-title,
@@ -465,35 +477,27 @@
 .cp-cart-card > .cp-order-types,
 .cp-cart-card > .cp-form-grid,
 .cp-bill-footer {
-  flex-shrink: 0;
-}
-
-.cp-bill-footer {
-  margin-top: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 8px;
-  border-top: 1px solid #E2E8F0;
-  background: #FFFFFF;
+  flex: 0 0 auto;
 }
 
 .cp-order-types {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
-  gap: 6px;
+  gap: 5px;
 }
 
 .cp-type-btn {
-  min-height: 38px;
-  border-radius: 10px;
+  min-height: 32px;
+  padding: 4px 6px;
+  border-radius: 8px;
   border: 1.5px solid var(--lp-border);
   background: var(--lp-surface-alt);
   color: var(--lp-ink);
   font-family: inherit;
-  font-size: 0.82rem;
+  font-size: 0.78rem;
   font-weight: 700;
   cursor: pointer;
+  white-space: nowrap;
 }
 
 .cp-type-btn.active {
@@ -502,10 +506,28 @@
   color: #fff;
 }
 
-.cp-form-grid {
+.cp-form-grid,
+.cp-form-grid-compact {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
+  gap: 6px;
+}
+
+.cp-form-grid-compact .lp-input,
+.cp-form-grid-compact .lp-select,
+.cp-bill-top-controls .lp-input,
+.cp-bill-top-controls .lp-select {
+  min-height: 32px;
+  height: 32px;
+  padding: 4px 8px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+}
+
+.cp-form-grid-compact .lp-field-label,
+.cp-bill-top-controls .lp-field-label {
+  margin-bottom: 2px;
+  font-size: 0.72rem;
 }
 
 @media (max-width: 540px) {
@@ -514,16 +536,135 @@
   }
 }
 
+/* Clear Cart Count Header Bar above Scrollable Cart Items */
+.cp-cart-count-bar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: #0F172A;
+  padding: 2px 2px 0;
+}
+
+/* Guaranteed Generous Scrollable Cart Items Zone (Never Crushed on Table/Delivery/Takeaway) */
 .cp-cart-items,
 .cp-bill-scroll {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  flex: 1;
-  min-height: 0;
+  gap: 6px;
+  flex: 1 1 0% !important;
+  min-height: 150px;
   max-height: none;
   overflow-y: auto;
-  padding-right: 4px;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  background: #F8FAFC;
+  padding: 6px;
+}
+
+/* Compact Permanently Pinned Footer */
+.cp-bill-footer {
+  flex: 0 0 auto;
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid #E2E8F0;
+  background: #FFFFFF;
+}
+
+.cp-summary-compact {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 9px;
+  padding: 6px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.78rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-summary-compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-summary-compact-grand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px dashed #CBD5E1;
+  font-size: 1rem;
+  font-weight: 800;
+  color: #0F172A;
+}
+
+.cp-summary-compact .lp-input {
+  min-height: 28px;
+  height: 28px;
+  padding: 2px 6px;
+  font-size: 0.78rem;
+  border-radius: 7px;
+  width: 68px;
+  text-align: center;
+}
+
+.cp-bill-actions {
+  display: grid;
+  grid-template-columns: auto auto 1fr;
+  gap: 6px;
+  align-items: stretch;
+}
+
+.cp-bill-actions .lp-btn {
+  min-height: 40px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+
+.cp-bill-actions .cp-hold-btn {
+  background: #FFFBEB;
+  color: #B45309;
+  border: 1.5px solid #FDE68A;
+}
+
+.cp-bill-actions .cp-hold-btn:hover:not(:disabled) {
+  background: #FEF3C7;
+  border-color: #D97706;
+}
+
+.cp-bill-actions .cp-settle-btn {
+  min-height: 40px;
+  background: #059669;
+  color: #FFFFFF;
+  font-size: 0.85rem;
+  font-weight: 800;
+  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.28);
+}
+
+.cp-bill-actions .cp-settle-btn:hover:not(:disabled) {
+  background: #047857;
+}
+
+@media (max-width: 420px) {
+  .cp-bill-actions {
+    grid-template-columns: 1fr 1fr;
+  }
+  .cp-bill-actions .cp-settle-btn {
+    grid-column: 1 / -1;
+  }
 }
 
 /* Mobile Fixed Bottom Bill Bar & Slide-Up Bill Drawer (<= 820px) */
@@ -631,11 +772,33 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
-  padding: 8px 10px;
-  border-radius: 10px;
-  background: var(--lp-surface-alt);
-  border: 1px solid var(--lp-border);
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  flex-shrink: 0;
+}
+
+.cp-cart-remove-btn {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid #FECACA;
+  background: #FEF2F2;
+  color: #DC2626;
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cp-cart-remove-btn:hover {
+  background: #DC2626;
+  color: #FFFFFF;
 }
 
 .cp-qty-box {
@@ -645,14 +808,17 @@
 }
 
 .cp-qty-btn {
-  width: 30px;
-  height: 30px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   border: 1px solid var(--lp-border);
-  background: #fff;
+  background: #FFFFFF;
   color: var(--lp-ink);
   font-weight: 800;
   cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .cp-qty-btn:hover {
@@ -661,21 +827,22 @@
 }
 
 .cp-qty-val {
-  min-width: 24px;
+  min-width: 22px;
   text-align: center;
   font-weight: 800;
-  font-size: 0.86rem;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .cp-totals-box {
   background: var(--lp-surface-alt);
   border: 1px solid var(--lp-border);
-  border-radius: 12px;
-  padding: 10px 12px;
+  border-radius: 10px;
+  padding: 7px 10px;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 0.85rem;
+  gap: 4px;
+  font-size: 0.8rem;
 }
 
 .cp-tot-row {
@@ -687,9 +854,9 @@
 
 .cp-tot-grand {
   border-top: 1.5px dashed #CBD5E1;
-  margin-top: 4px;
-  padding-top: 8px;
-  font-size: 1.15rem;
+  margin-top: 2px;
+  padding-top: 5px;
+  font-size: 1.02rem;
   font-weight: 800;
   color: #0F172A;
   font-variant-numeric: tabular-nums;
@@ -697,18 +864,17 @@
 
 .cp-action-bar {
   display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
+  grid-template-columns: auto auto 1fr;
+  gap: 6px;
 }
 
 .cp-action-bar .cp-settle-btn {
-  grid-column: 1 / -1;
-  min-height: 48px;
+  min-height: 40px;
   background: #059669;
   color: #FFFFFF;
-  font-size: 0.96rem;
+  font-size: 0.85rem;
   font-weight: 800;
-  box-shadow: 0 4px 14px rgba(5, 150, 105, 0.28);
+  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.28);
 }
 
 .cp-action-bar .cp-settle-btn:hover:not(:disabled) {
@@ -1218,4 +1384,143 @@
 .cp-stk-in-btn:active:not(:disabled),
 .cp-stk-out-btn:active:not(:disabled) {
   transform: scale(0.97);
+}
+
+/* ==========================================================================
+   Dedicated Hold Orders Tab (.cp-hold-*) & Auto-Print Toggle Pill
+   ========================================================================== */
+.cp-autoprint-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: 9999px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(5, 150, 105, 0.22);
+  color: #FFFFFF;
+  font-family: inherit;
+  font-size: 0.75rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.cp-autoprint-pill.on {
+  background: #059669;
+  border-color: #34D399;
+}
+
+.cp-autoprint-pill.off {
+  background: rgba(148, 163, 184, 0.22);
+  border-color: rgba(255, 255, 255, 0.25);
+  color: #CBD5E1;
+}
+
+.cp-hold-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr));
+  gap: 14px;
+  align-items: start;
+}
+
+.cp-hold-card {
+  background: #FFFFFF;
+  border: 1px solid #E2E8F0;
+  border-top: 4px solid #D97706;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  box-shadow: 0 3px 12px rgba(15, 23, 42, 0.06);
+}
+
+.cp-hold-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cp-hold-items {
+  background: #F8FAFC;
+  border: 1px solid #E2E8F0;
+  border-radius: 10px;
+  padding: 8px 10px;
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-hold-item-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 4px;
+  border-bottom: 1px dashed #E2E8F0;
+}
+
+.cp-hold-item-row:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
+}
+
+.cp-hold-discount-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 7px 9px;
+  background: #FFFBEB;
+  border: 1px solid #FDE68A;
+  border-radius: 10px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: #92400E;
+}
+
+.cp-hold-discount-row .lp-input {
+  width: 78px;
+  min-height: 34px;
+  height: 34px;
+  padding: 0 8px;
+  font-size: 0.82rem;
+  font-weight: 800;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.cp-hold-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.cp-hold-actions .lp-btn {
+  min-height: 40px;
+  padding: 0 10px;
+  font-size: 0.8rem;
+  border-radius: 9px;
+}
+
+.cp-hold-actions .cp-hold-confirm-btn {
+  grid-column: 1 / -1;
+  min-height: 44px;
+  background: #059669;
+  color: #FFFFFF;
+  font-size: 0.88rem;
+  font-weight: 800;
+  box-shadow: 0 3px 10px rgba(5, 150, 105, 0.25);
+}
+
+.cp-hold-actions .cp-hold-confirm-btn:hover:not(:disabled) {
+  background: #047857;
 }

@@ -21,6 +21,7 @@ import {
 import {
   calculateOrderBilling,
   formatNotesBillingMetadata,
+  parseNotesBillingMetadata,
   round2
 } from '../lib/billing-engine.js';
 import { buildEscPosBill, buildEscPosKOT } from '../lib/escpos.js';
@@ -40,6 +41,7 @@ import {
 } from '../data/menu.js';
 
 export const CASHIER_DRAFT_KEY = 'limra_pos_cart_draft';
+export const CASHIER_AUTOPRINT_KEY = 'limra_cashier_autoprint';
 export const CASHIER_HEARTBEAT_INTERVAL_MS = 60_000;
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 10000;
@@ -580,7 +582,14 @@ export function filterCashierCatalog(items = [], { query = '', category = 'all',
     if (!item) return false;
     if (cat && cat !== 'all') {
       const itemCat = String(item.category || '').toLowerCase();
-      if (cat === 'noodles') {
+      if (cat === 'combo' || cat === 'combos') {
+        const isComboItem =
+          item.isCombo === true ||
+          itemCat === 'combo' ||
+          itemCat === 'combos' ||
+          String(item.id || '').startsWith('combo-');
+        if (!isComboItem) return false;
+      } else if (cat === 'noodles') {
         if (itemCat !== 'noodles' && itemCat !== 'chinese-noodles') return false;
       } else if (itemCat !== cat) {
         return false;
@@ -613,6 +622,233 @@ export function resolveDishImageUrls(item = {}) {
     return { primary: `/media/items/${rawId}.jpg`, fallback };
   }
   return { primary: fallback, fallback };
+}
+
+/**
+ * Builds crisp 80mm (or 58mm) thermal-formatted HTML for browser hidden-iframe printing.
+ * Supports `type`: `'KOT'`, `'BILL'`, or `'KOT_AND_BILL'` (2-section print job with
+ * `page-break-after: always` between Kitchen Copy and Customer Bill Copy).
+ */
+export function buildPrintableThermalHtml({
+  order = {},
+  items = [],
+  type = 'BILL',
+  printerSettings = {}
+} = {}) {
+  const mode = String(type || 'BILL').toUpperCase();
+  const paperWidth =
+    mode === 'KOT'
+      ? Number(printerSettings?.kot_paper_width || 80)
+      : Number(printerSettings?.bill_paper_width || 80);
+  const widthMm = paperWidth === 58 ? 58 : 80;
+  const restName = String(printerSettings?.restaurant_name || 'LIMRA RESTAURANT').trim();
+  const restAddr = String(printerSettings?.address || printerSettings?.restaurant_address || '').trim();
+  const restPhone = String(printerSettings?.phone || printerSettings?.restaurant_phone || '').trim();
+  const restGstin = String(printerSettings?.gstin || '').trim();
+  const footerMsg = String(printerSettings?.footer_text || 'Thank you for dining with LIMRA!').trim();
+
+  const orderNum = order.order_number || String(order.id || 'COUNTER').slice(0, 8);
+  const orderType = String(order.order_type || 'takeaway').toLowerCase();
+  const channelLabel =
+    orderType === 'table' && order.table_number
+      ? `TABLE ${order.table_number}`
+      : orderType === 'delivery'
+      ? 'DELIVERY'
+      : 'TAKEAWAY';
+  const timeStr = new Date(order.created_at || Date.now()).toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: true
+  });
+
+  const normalizedItems = (Array.isArray(items) ? items : []).map((it) => {
+    const qty = Number(it.quantity ?? it.qty ?? 1) || 1;
+    const rate = Number(it.unit_price ?? it.price ?? 0) || 0;
+    const amt = Number(it.line_total ?? round2(qty * rate));
+    const name = String(it.item_name || it.name || 'Item');
+    const note = String(it.notes || it.note || '').trim();
+    return { qty, rate, amt, name, note };
+  });
+
+  const parsedMeta = parseNotesBillingMetadata(order.notes || '');
+  const billing = calculateOrderBilling({
+    items: normalizedItems.map((it) => ({ name: it.name, price: it.rate, qty: it.qty })),
+    deliveryFee: Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0) || 0,
+    discountPct: Number(order.discount_pct ?? parsedMeta.discountPct ?? 0) || 0,
+    discountAmt:
+      Number(order.discount_pct ?? parsedMeta.discountPct ?? 0) > 0
+        ? 0
+        : Number(order.discount_amount ?? parsedMeta.discountAmt ?? 0) || 0,
+    cgstRate: Number(printerSettings?.cgst_rate ?? parsedMeta.cgstRate ?? 2.5),
+    sgstRate: Number(printerSettings?.sgst_rate ?? parsedMeta.sgstRate ?? 2.5)
+  });
+
+  const cleanOrderNotes = String(order.notes || '')
+    .replace(/\[[A-Z0-9_]+:[^\]]*\]/g, '')
+    .trim();
+
+  const renderKotSection = () => `
+    <section class="tp-slip tp-kot">
+      <div class="tp-center tp-bold tp-title">${esc(restName)}</div>
+      <div class="tp-center tp-banner">*** KITCHEN ORDER TICKET (KOT) ***</div>
+      <div class="tp-meta">
+        <div><b>Order #${esc(orderNum)}</b> · <b>${esc(channelLabel)}</b></div>
+        <div>${esc(timeStr)}</div>
+        ${order.customer_name ? `<div>Guest: ${esc(order.customer_name)}</div>` : ''}
+      </div>
+      <div class="tp-sep"></div>
+      <table class="tp-table">
+        <thead><tr><th class="l">ITEM</th><th class="r">QTY</th></tr></thead>
+        <tbody>
+          ${normalizedItems
+            .map(
+              (it) => `
+            <tr>
+              <td class="l">
+                <div class="tp-bold">${esc(it.name)}</div>
+                ${it.note ? `<div class="tp-note">↳ ${esc(it.note)}</div>` : ''}
+              </td>
+              <td class="r tp-bold tp-qty">×${it.qty}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+      ${cleanOrderNotes ? `<div class="tp-sep"></div><div class="tp-note"><b>NOTE:</b> ${esc(cleanOrderNotes)}</div>` : ''}
+      <div class="tp-sep"></div>
+      <div class="tp-center tp-small">Total Qty: ${normalizedItems.reduce((s, x) => s + x.qty, 0)}</div>
+    </section>
+  `;
+
+  const renderBillSection = () => `
+    <section class="tp-slip tp-bill">
+      <div class="tp-center tp-bold tp-title">${esc(restName)}</div>
+      ${restAddr ? `<div class="tp-center tp-small">${esc(restAddr)}</div>` : ''}
+      ${restPhone ? `<div class="tp-center tp-small">Ph: ${esc(restPhone)}</div>` : ''}
+      ${restGstin ? `<div class="tp-center tp-small">GSTIN: ${esc(restGstin)}</div>` : ''}
+      <div class="tp-center tp-banner">TAX INVOICE / CUSTOMER BILL</div>
+      <div class="tp-meta">
+        <div><b>Bill #${esc(orderNum)}</b> · <b>${esc(channelLabel)}</b></div>
+        <div>${esc(timeStr)}</div>
+        ${order.customer_name ? `<div>Customer: ${esc(order.customer_name)}${order.customer_phone ? ` (${esc(order.customer_phone)})` : ''}</div>` : ''}
+        ${order.delivery_notes ? `<div>Addr: ${esc(order.delivery_notes)}</div>` : ''}
+      </div>
+      <div class="tp-sep"></div>
+      <table class="tp-table">
+        <thead><tr><th class="l">ITEM</th><th class="r">QTY</th><th class="r">AMT</th></tr></thead>
+        <tbody>
+          ${normalizedItems
+            .map(
+              (it) => `
+            <tr>
+              <td class="l">${esc(it.name)}<div class="tp-small">@ ₹${it.rate}</div></td>
+              <td class="r">${it.qty}</td>
+              <td class="r">₹${round2(it.amt).toFixed(2)}</td>
+            </tr>`
+            )
+            .join('')}
+        </tbody>
+      </table>
+      <div class="tp-sep"></div>
+      <div class="tp-totals">
+        <div class="tp-trow"><span>Subtotal</span><span>₹${billing.subtotal.toFixed(2)}</span></div>
+        ${billing.discountAmt > 0 ? `<div class="tp-trow"><span>Discount${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>` : ''}
+        <div class="tp-trow"><span>CGST (${billing.cgstRate}%)</span><span>₹${billing.cgstAmt.toFixed(2)}</span></div>
+        <div class="tp-trow"><span>SGST (${billing.sgstRate}%)</span><span>₹${billing.sgstAmt.toFixed(2)}</span></div>
+        ${billing.deliveryFee > 0 ? `<div class="tp-trow"><span>Delivery Fee</span><span>₹${billing.deliveryFee.toFixed(2)}</span></div>` : ''}
+        ${billing.roundOff !== 0 ? `<div class="tp-trow"><span>Round-Off</span><span>${billing.roundOff > 0 ? '+' : ''}₹${billing.roundOff.toFixed(2)}</span></div>` : ''}
+        <div class="tp-trow tp-grand"><span>GRAND TOTAL</span><span>₹${billing.grandTotal.toFixed(2)}</span></div>
+      </div>
+      <div class="tp-sep"></div>
+      <div class="tp-center tp-small">
+        Payment: <b>${esc(String(order.payment_method || 'CASH').toUpperCase())}</b> · <b>${esc(String(order.payment_status || 'UNPAID').toUpperCase())}</b>
+      </div>
+      <div class="tp-center tp-small" style="margin-top:6px;">${esc(footerMsg)}</div>
+    </section>
+  `;
+
+  let bodyHtml = '';
+  if (mode === 'KOT') {
+    bodyHtml = renderKotSection();
+  } else if (mode === 'KOT_AND_BILL') {
+    bodyHtml = `${renderKotSection()}<div class="cp-page-break" style="page-break-after: always; break-after: page;"></div>${renderBillSection()}`;
+  } else {
+    bodyHtml = renderBillSection();
+  }
+
+  return `<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>${esc(mode)} #${esc(orderNum)}</title>
+  <style>
+    @page { size: ${widthMm}mm auto; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; background: #fff; color: #000; font-family: 'Courier New', Courier, monospace; font-size: ${widthMm === 58 ? '11px' : '12px'}; line-height: 1.32; }
+    .tp-slip { width: ${widthMm}mm; padding: 3mm 2.5mm 5mm; margin: 0 auto; }
+    .tp-center { text-align: center; }
+    .tp-bold { font-weight: 700; }
+    .tp-title { font-size: 14px; letter-spacing: 0.4px; }
+    .tp-banner { margin: 4px 0; padding: 3px 0; border-top: 1px dashed #000; border-bottom: 1px dashed #000; font-weight: 700; font-size: 11px; }
+    .tp-small { font-size: 10.5px; }
+    .tp-meta { margin: 4px 0; font-size: 11px; }
+    .tp-sep { border-top: 1px dashed #000; margin: 5px 0; }
+    .tp-table { width: 100%; border-collapse: collapse; }
+    .tp-table th, .tp-table td { padding: 2px 0; vertical-align: top; }
+    .tp-table th { border-bottom: 1px solid #000; font-size: 10.5px; }
+    .tp-table .l { text-align: left; }
+    .tp-table .r { text-align: right; white-space: nowrap; padding-left: 6px; }
+    .tp-qty { font-size: 13px; }
+    .tp-note { font-size: 10.5px; margin-top: 1px; }
+    .tp-totals { display: flex; flex-direction: column; gap: 2px; }
+    .tp-trow { display: flex; justify-content: space-between; font-size: 11.5px; }
+    .tp-grand { font-size: 14px; font-weight: 800; border-top: 1px solid #000; padding-top: 3px; margin-top: 2px; }
+    .cp-page-break { page-break-after: always; break-after: page; height: 1px; }
+  </style>
+</head>
+<body>${bodyHtml}</body>
+</html>`;
+}
+
+/** Prints thermal HTML via a hidden iframe (zero popup blockers). */
+function printViaBrowserIframe({ order, items, type = 'BILL', printerSettings = {} } = {}) {
+  if (typeof document === 'undefined' || typeof window === 'undefined') return false;
+  try {
+    const html = buildPrintableThermalHtml({ order, items, type, printerSettings });
+    const iframe = document.createElement('iframe');
+    iframe.setAttribute('aria-hidden', 'true');
+    iframe.style.cssText = 'position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;pointer-events:none;';
+    document.body.appendChild(iframe);
+    const doc = iframe.contentWindow?.document;
+    if (!doc) {
+      iframe.remove();
+      return false;
+    }
+    doc.open();
+    doc.write(html);
+    doc.close();
+    const cleanup = () => {
+      try { iframe.remove(); } catch {}
+    };
+    const triggerPrint = () => {
+      try {
+        iframe.contentWindow?.focus();
+        iframe.contentWindow?.print();
+      } catch {
+        // Non-fatal
+      } finally {
+        setTimeout(cleanup, 1500);
+      }
+    };
+    setTimeout(triggerPrint, 120);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** Guarded localStorage persistence for reload-safe POS cart draft. */
@@ -774,6 +1010,7 @@ export function mountCashierPortal({
   // Tabs gated by Admin section toggles (POS Billing is CORE · ALWAYS ON)
   const ALL_TABS = [
     { id: 'pos', label: 'POS Billing', icon: '🧾', always: true },
+    { id: 'hold', label: 'Hold Orders', icon: '⏸️', toggle: 'cashier.hold_orders' },
     { id: 'daily', label: 'Daily Sales', icon: '📊', toggle: 'cashier.daily_data_only' },
     { id: 'item_report', label: 'Item Report', icon: '📋', toggle: 'cashier.item_report' },
     { id: 'full_sales', label: 'Full Sales', icon: '📈', toggle: 'cashier.full_sales' },
@@ -797,9 +1034,21 @@ export function mountCashierPortal({
   const initialDraft = loadCashierDraft();
   const hasRestoredItems = Array.isArray(initialDraft?.cart) && initialDraft.cart.length > 0;
 
+  const readAutoPrintPref = () => {
+    try {
+      if (typeof localStorage === 'undefined') return true;
+      const v = localStorage.getItem(CASHIER_AUTOPRINT_KEY);
+      return v === null ? true : v !== 'false';
+    } catch {
+      return true;
+    }
+  };
+
   const state = {
     activeTab: 'pos',
     online: typeof navigator !== 'undefined' ? navigator.onLine : true,
+    autoPrint: readAutoPrintPref(),
+    showExtraFields: Boolean(initialDraft?.notes || initialDraft?.coupon),
     activeShift: null,
     printerSettings: {
       restaurant_name: 'LIMRA RESTAURANT',
@@ -1137,8 +1386,8 @@ export function mountCashierPortal({
     }
   };
 
-  // ── Thermal Printing Helpers ──────────────────────────────────────────────
-  const dispatchToPrintQueue = async ({ order, items, type = 'BILL', title = 'Thermal Receipt' }) => {
+  // ── Thermal Printing Helpers (WS Bridge + 80mm Browser Iframe Fallback) ──
+  const sendSingleEscPosJob = async ({ order, items, type }) => {
     const rawBuffer =
       type === 'KOT'
         ? buildEscPosKOT(order, items, state.printerSettings)
@@ -1149,7 +1398,8 @@ export function mountCashierPortal({
         ? state.printerSettings?.kot_paper_width || 80
         : state.printerSettings?.bill_paper_width || 80;
 
-    const job = await printQueue.enqueue(
+    let spooledToBridge = false;
+    await printQueue.enqueue(
       {
         orderId: order.id || `draft-${Date.now()}`,
         orderNumber: order.order_number || 'COUNTER',
@@ -1191,13 +1441,64 @@ export function mountCashierPortal({
               resolve(false);
             }
           });
-          if (sent) return { success: true, spooled: true };
+          if (sent) {
+            spooledToBridge = true;
+            return { success: true, spooled: true };
+          }
         }
         return { success: true };
       }
     );
+    return { rawBuffer, paperWidth, spooledToBridge };
+  };
 
-    openThermalModal({ title, rawBuffer, paperWidth, job });
+  const dispatchToPrintQueue = async ({
+    order,
+    items,
+    type = 'BILL',
+    title = 'Thermal Receipt',
+    forceBrowserPrint = false
+  }) => {
+    const mode = String(type || 'BILL').toUpperCase();
+    const shouldPrint = forceBrowserPrint || state.autoPrint;
+
+    if (mode === 'KOT_AND_BILL') {
+      const kotRes = await sendSingleEscPosJob({ order, items, type: 'KOT' });
+      const billRes = await sendSingleEscPosJob({ order, items, type: 'BILL' });
+      if (kotRes.spooledToBridge && billRes.spooledToBridge) {
+        toast(`🖨️ KOT + Customer Bill #${order?.order_number || ''} sent to thermal printer!`);
+        return;
+      }
+      if (shouldPrint) {
+        const printed = printViaBrowserIframe({
+          order,
+          items,
+          type: 'KOT_AND_BILL',
+          printerSettings: state.printerSettings
+        });
+        if (!printed) {
+          openThermalModal({ title, rawBuffer: billRes.rawBuffer, paperWidth: billRes.paperWidth });
+        }
+      }
+      return;
+    }
+
+    const res = await sendSingleEscPosJob({ order, items, type: mode });
+    if (res.spooledToBridge) {
+      toast(`🖨️ ${mode} #${order?.order_number || ''} sent to thermal printer!`);
+      return;
+    }
+    if (shouldPrint) {
+      const printed = printViaBrowserIframe({
+        order,
+        items,
+        type: mode,
+        printerSettings: state.printerSettings
+      });
+      if (!printed) {
+        openThermalModal({ title, rawBuffer: res.rawBuffer, paperWidth: res.paperWidth });
+      }
+    }
   };
 
   // ── Modals Infrastructure ─────────────────────────────────────────────────
@@ -1545,6 +1846,114 @@ export function mountCashierPortal({
     });
   };
 
+  /** Persists newly added or quantity-updated items & recalculated totals onto an existing held/loaded order. */
+  const syncEditedOrderItemsToDb = async (orderId, { extraNotes = '', statusOverride = null, ticketStatusOverride = null } = {}) => {
+    const billing = getCurrentBilling();
+    const notePayload = buildOrderNotesPayload(extraNotes);
+    const newItemsToInsert = [];
+    const kotDeltaItems = [];
+
+    for (const c of state.cart) {
+      const displayName = c.variantName ? `${c.name} (${c.variantName})` : c.name;
+      if (!c.dbItemId) {
+        newItemsToInsert.push({
+          order_id: orderId,
+          menu_item_id: c.menu_item_id || null,
+          item_name: displayName,
+          unit_price: Number(c.price || 0),
+          quantity: Number(c.qty || 1),
+          line_total: round2(Number(c.price || 0) * Number(c.qty || 1)),
+          notes: c.note || null
+        });
+        kotDeltaItems.push({
+          item_name: displayName,
+          quantity: c.qty,
+          unit_price: c.price,
+          notes: c.note || ''
+        });
+      } else if (Number(c.qty) !== Number(c.originalQty || 0)) {
+        try {
+          await staffFetch('/api/db', {
+            method: 'POST',
+            body: {
+              action: 'update',
+              table: 'order_items',
+              filter: { id: c.dbItemId },
+              data: {
+                quantity: Number(c.qty),
+                unit_price: Number(c.price || 0),
+                line_total: round2(Number(c.price || 0) * Number(c.qty || 1))
+              }
+            }
+          });
+        } catch {
+          // Non-fatal fallback
+        }
+        const delta = round2(Number(c.qty) - Number(c.originalQty || 0));
+        if (delta > 0) {
+          kotDeltaItems.push({
+            item_name: displayName,
+            quantity: delta,
+            unit_price: c.price,
+            notes: c.note || 'ADD-ON'
+          });
+        }
+      }
+    }
+
+    if (newItemsToInsert.length > 0) {
+      try {
+        await staffFetch('/api/db', {
+          method: 'POST',
+          body: { action: 'insert', table: 'order_items', data: newItemsToInsert }
+        });
+      } catch {
+        // Non-fatal fallback
+      }
+    }
+
+    const orderTotalsPatch = {
+      total_amount: billing.grandTotal,
+      subtotal_amount: billing.subtotal,
+      discount_pct: billing.discountPct,
+      discount_amount: billing.discountAmt,
+      taxable_amount: billing.taxableAmount,
+      cgst_amount: billing.cgstAmt,
+      sgst_amount: billing.sgstAmt,
+      delivery_fee: billing.deliveryFee,
+      round_off_amount: billing.roundOff,
+      notes: notePayload,
+      ...(statusOverride ? { status: statusOverride } : {}),
+      ...(ticketStatusOverride ? { ticket_status: ticketStatusOverride } : {}),
+      updated_at: new Date().toISOString()
+    };
+
+    try {
+      await staffFetch('/api/db', {
+        method: 'POST',
+        body: { action: 'update', table: 'orders', filter: { id: orderId }, data: orderTotalsPatch }
+      });
+    } catch {
+      // Schema-safe fallback if extended columns aren't migrated
+      await staffFetch('/api/db', {
+        method: 'POST',
+        body: {
+          action: 'update',
+          table: 'orders',
+          filter: { id: orderId },
+          data: {
+            total_amount: billing.grandTotal,
+            notes: notePayload,
+            ...(statusOverride ? { status: statusOverride } : {}),
+            updated_at: new Date().toISOString()
+          }
+        }
+      }).catch(() => {});
+    }
+
+    return { billing, kotDeltaItems };
+  };
+
   const triggerHoldBill = async () => {
     if (!allowed('cashier.hold_orders')) {
       toast('Hold Bill is turned OFF by Administrator.', true);
@@ -1554,13 +1963,27 @@ export function mountCashierPortal({
       toast('Add items to the cart before holding a bill.', true);
       return;
     }
+    const allItemsSnapshot = state.cart.map((c) => ({
+      item_name: c.variantName ? `${c.name} (${c.variantName})` : c.name,
+      quantity: c.qty,
+      unit_price: c.price,
+      line_total: round2(c.qty * c.price),
+      notes: c.note || ''
+    }));
+    const billingSnap = getCurrentBilling();
     try {
       let targetOrder = null;
+      let kotItemsToPrint = allItemsSnapshot;
       if (state.activeOrderId) {
+        const { kotDeltaItems } = await syncEditedOrderItemsToDb(state.activeOrderId, {
+          statusOverride: 'hold',
+          ticketStatusOverride: 'HOLD'
+        });
         targetOrder = await staffFetch('/api/orders', {
           method: 'PATCH',
           body: { id: state.activeOrderId, status: 'hold', ticket_status: 'HOLD', notes: buildOrderNotesPayload() }
         });
+        if (kotDeltaItems.length > 0) kotItemsToPrint = kotDeltaItems;
       } else {
         const created = await createBackendOrder({ paymentMethod: 'cash', paymentStatus: 'unpaid' });
         targetOrder = await staffFetch('/api/orders', {
@@ -1568,10 +1991,25 @@ export function mountCashierPortal({
           body: { id: created.id, status: 'hold', ticket_status: 'HOLD' }
         });
       }
-      toast(`Bill #${targetOrder?.order_number || ''} placed on HOLD`);
+      const printOrder = {
+        ...(targetOrder || {}),
+        order_number: targetOrder?.order_number || state.activeOrderNumber || 'HOLD',
+        order_type: targetOrder?.order_type || state.orderType,
+        table_number: targetOrder?.table_number || (state.orderType === 'table' ? state.tableNumber : null),
+        customer_name: targetOrder?.customer_name || state.customerName || 'Walk-in Guest',
+        total_amount: billingSnap.grandTotal,
+        notes: buildOrderNotesPayload()
+      };
+      toast(`⏸️ Bill #${printOrder.order_number} placed on HOLD · Printing KOT…`);
       resetCartDraft();
       renderActiveTabBody();
       await refreshOrdersAndTabs();
+      await dispatchToPrintQueue({
+        order: printOrder,
+        items: kotItemsToPrint,
+        type: 'KOT',
+        title: `KOT #${printOrder.order_number}`
+      });
     } catch (e) {
       toast(e.message || 'Failed to hold bill', true);
     }
@@ -1602,6 +2040,7 @@ export function mountCashierPortal({
         notes: state.notes.trim(),
         created_at: new Date().toISOString()
       };
+      let kotItems = itemsSnapshot;
       if (!state.activeOrderId && state.online) {
         const created = await createBackendOrder({ paymentMethod: 'cash', paymentStatus: 'unpaid' });
         await staffFetch('/api/orders', {
@@ -1613,12 +2052,23 @@ export function mountCashierPortal({
         state.loadedOrderIds = [created.id];
         persistDraft();
         orderObj = { ...orderObj, ...created };
-        toast(`KOT #${created.order_number} sent to Kitchen!`);
+        toast(`🖨️ KOT #${created.order_number} sent to Kitchen!`);
+        refreshOrdersAndTabs();
+      } else if (state.activeOrderId && state.online) {
+        const { kotDeltaItems } = await syncEditedOrderItemsToDb(state.activeOrderId);
+        if (kotDeltaItems.length > 0) kotItems = kotDeltaItems;
+        toast(`🖨️ KOT #${orderObj.order_number} printed!`);
         refreshOrdersAndTabs();
       } else {
-        toast(`KOT #${orderObj.order_number} printed!`);
+        toast(`🖨️ KOT #${orderObj.order_number} printed!`);
       }
-      await dispatchToPrintQueue({ order: orderObj, items: itemsSnapshot, type: 'KOT', title: `KOT #${orderObj.order_number}` });
+      await dispatchToPrintQueue({
+        order: orderObj,
+        items: kotItems,
+        type: 'KOT',
+        title: `KOT #${orderObj.order_number}`,
+        forceBrowserPrint: true
+      });
     } catch (e) {
       toast(e.message || 'KOT error — printing local slip', true);
       await dispatchToPrintQueue({
@@ -1630,7 +2080,8 @@ export function mountCashierPortal({
         },
         items: itemsSnapshot,
         type: 'KOT',
-        title: 'Offline KOT Slip'
+        title: 'Offline KOT Slip',
+        forceBrowserPrint: true
       });
     }
   };
@@ -1820,6 +2271,9 @@ export function mountCashierPortal({
           }));
 
           if (state.loadedOrderIds.length > 0) {
+            if (state.activeOrderId) {
+              await syncEditedOrderItemsToDb(state.activeOrderId, { extraNotes: splitNote });
+            }
             const notePayload = buildOrderNotesPayload(splitNote);
             for (const oid of state.loadedOrderIds) {
               settledOrder = await staffFetch('/api/orders', {
@@ -1857,7 +2311,7 @@ export function mountCashierPortal({
           }
 
           closeModal();
-          toast(`Bill #${settledOrder?.order_number || ''} settled via ${paymentMethod.toUpperCase()}!`);
+          toast(`✅ Bill #${settledOrder?.order_number || ''} settled (${paymentMethod.toUpperCase()}) · Printing KOT & Bill…`);
           const receiptOrder = {
             ...(settledOrder || {}),
             order_number: settledOrder?.order_number || state.activeOrderNumber || 'BILL',
@@ -1865,9 +2319,11 @@ export function mountCashierPortal({
             table_number: settledOrder?.table_number || (state.orderType === 'table' ? state.tableNumber : null),
             customer_name: settledOrder?.customer_name || state.customerName || 'Walk-in Guest',
             customer_phone: settledOrder?.customer_phone || state.customerPhone || '',
+            delivery_notes: settledOrder?.delivery_notes || state.customerAddress || '',
             payment_method: paymentMethod,
             payment_status: 'paid',
             total_amount: billing.grandTotal,
+            discount_pct: billing.discountPct,
             discount_amount: billing.discountAmt,
             delivery_fee: billing.deliveryFee,
             notes: buildOrderNotesPayload(splitNote)
@@ -1875,11 +2331,12 @@ export function mountCashierPortal({
           resetCartDraft();
           renderActiveTabBody();
           await refreshOrdersAndTabs();
+          // Create Bill & Settle auto-prints KOT first, then Customer Bill
           await dispatchToPrintQueue({
             order: receiptOrder,
             items: itemsForPrint,
-            type: 'BILL',
-            title: `Receipt #${receiptOrder.order_number}`
+            type: 'KOT_AND_BILL',
+            title: `KOT & Receipt #${receiptOrder.order_number}`
           });
         } catch (e) {
           toast(e.message || 'Settlement failed', true);
@@ -1893,6 +2350,7 @@ export function mountCashierPortal({
     const arr = Array.isArray(ordersList) ? ordersList : [ordersList].filter(Boolean);
     if (!arr.length) return;
     const primary = arr[0];
+    const parsedMeta = parseNotesBillingMetadata(primary.notes || '');
     state.cart = [];
     for (const ord of arr) {
       for (const it of ord.items || []) {
@@ -1900,8 +2358,10 @@ export function mountCashierPortal({
         const price = Number(it.unit_price ?? it.price ?? 0);
         const name = it.item_name || it.name || 'Item';
         state.cart.push({
-          key: `${it.menu_item_id || it.id || name}::${qty}::${Math.random().toString(36).slice(2, 6)}`,
+          key: `${it.menu_item_id || it.id || name}::${it.id || qty}::${Math.random().toString(36).slice(2, 6)}`,
           id: it.menu_item_id || it.id,
+          dbItemId: it.id || null,
+          originalQty: qty,
           menu_item_id: it.menu_item_id || null,
           combo_id: null,
           name,
@@ -1917,12 +2377,24 @@ export function mountCashierPortal({
     state.customerName = primary.customer_name || '';
     state.customerPhone = primary.customer_phone === '9999999999' ? '' : primary.customer_phone || '';
     state.customerAddress = primary.delivery_notes || primary.landmark || '';
+    state.deliveryFee = Number(primary.delivery_fee ?? parsedMeta.deliveryFee ?? 0) || 0;
+    const discPct = Number(primary.discount_pct ?? parsedMeta.discountPct ?? 0) || 0;
+    const discAmt = Number(primary.discount_amount ?? parsedMeta.discountAmt ?? 0) || 0;
+    if (discPct > 0) {
+      state.discountType = 'pct';
+      state.discountValue = discPct;
+    } else if (discAmt > 0) {
+      state.discountType = 'amt';
+      state.discountValue = discAmt;
+    } else {
+      state.discountValue = 0;
+    }
     state.activeOrderId = primary.id;
     state.activeOrderNumber = primary.order_number;
     state.loadedOrderIds = arr.map((o) => o.id);
     persistDraft();
     switchTab('pos');
-    toast(`Loaded #${primary.order_number || ''} into POS Billing`);
+    toast(`Loaded #${primary.order_number || ''} into POS Billing — add items & press Hold + KOT or Settle`);
   };
 
   // ── Header & Navigation ───────────────────────────────────────────────────
@@ -2072,6 +2544,9 @@ export function mountCashierPortal({
                 <span class="cp-status-dot"></span>
                 <span>${state.online ? 'Online' : 'Offline Draft Safe'}</span>
               </span>
+              <button type="button" id="cp-autoprint-pill" class="cp-autoprint-pill ${state.autoPrint ? 'on' : 'off'}" aria-pressed="${state.autoPrint}" title="Toggle automatic 80mm KOT & Customer Bill printing">
+                🖨️ Auto-Print: ${state.autoPrint ? 'ON' : 'OFF'}
+              </button>
               <button type="button" id="cp-shift-pill" class="lp-badge brand" style="border:none;cursor:${canManageShift ? 'pointer' : 'default'};" title="${canManageShift ? 'Click to open or close cash shift' : 'Shift management restricted to Manager/Admin'}">💼 ${esc(shiftLabel)}</button>
               <span class="lp-badge brand">👤 ${esc(liveMe?.email || 'Cashier')} (${esc(liveMe?.role || 'cashier')})</span>
               <button type="button" class="lp-btn ghost" id="cp-logout-btn">Logout</button>
@@ -2086,6 +2561,16 @@ export function mountCashierPortal({
 
     root.querySelector('#cp-logout-btn')?.addEventListener('click', async () => {
       if (typeof onLogout === 'function') await onLogout();
+    });
+    root.querySelector('#cp-autoprint-pill')?.addEventListener('click', (e) => {
+      state.autoPrint = !state.autoPrint;
+      try { localStorage.setItem(CASHIER_AUTOPRINT_KEY, state.autoPrint ? 'true' : 'false'); } catch {}
+      const btn = e.currentTarget;
+      btn.classList.toggle('on', state.autoPrint);
+      btn.classList.toggle('off', !state.autoPrint);
+      btn.setAttribute('aria-pressed', String(state.autoPrint));
+      btn.textContent = `🖨️ Auto-Print: ${state.autoPrint ? 'ON' : 'OFF'}`;
+      toast(state.autoPrint ? '🖨️ Auto-Print enabled (80mm KOT & Bill)' : '🖨️ Auto-Print paused (manual Print buttons still active)');
     });
     root.querySelector('#cp-shift-pill')?.addEventListener('click', () => {
       if (allowed('cashier.shift_management')) openShiftManagementModal();
@@ -2121,6 +2606,12 @@ export function mountCashierPortal({
         : '💼 Counter Ready';
     }
 
+    const heldOrdersCount = state.allRecentOrders.filter((o) => {
+      const st = String(o.status || '').toLowerCase();
+      const ts = String(o.ticket_status || '').toUpperCase();
+      return (st === 'hold' || ts === 'HOLD') && o.payment_status !== 'paid' && st !== 'cancelled' && st !== 'delivered';
+    }).length;
+
     const pendingOnlineCount = state.allRecentOrders.filter(
       (o) =>
         ['delivery', 'takeaway', 'pickup'].includes(String(o.order_type || '').toLowerCase()) &&
@@ -2138,6 +2629,7 @@ export function mountCashierPortal({
       b.textContent = String(count);
       b.classList.toggle('lp-hidden', count <= 0);
     };
+    setBadge('hold', heldOrdersCount);
     setBadge('online', pendingOnlineCount);
     setBadge('tables', occupiedTablesCount);
   };
@@ -2204,7 +2696,11 @@ export function mountCashierPortal({
 
     host.className = '';
     if (!filtered.length) {
-      host.innerHTML = `<div class="lp-card lp-muted" style="text-align:center;">No dishes match "${esc(state.catSearch)}".</div>`;
+      const emptyMsg =
+        state.catCategory === 'combos' || state.catCategory === 'combo'
+          ? '🍱 No active combos configured yet.'
+          : `No dishes match "${esc(state.catSearch)}".`;
+      host.innerHTML = `<div class="lp-card lp-muted" style="text-align:center;padding:24px;">${emptyMsg}</div>`;
       return;
     }
 
@@ -2318,16 +2814,23 @@ export function mountCashierPortal({
     const canEditPrice = allowed('cashier.edit_item_price');
     const canLookupCustomer = allowed('cashier.customer_lookup');
 
+    const totalQty = round2(state.cart.reduce((s, c) => s + (Number(c.qty) || 0), 0));
+    const totalGst = round2((billing.cgstAmt || 0) + (billing.sgstAmt || 0));
+
     panel.classList.toggle('mobile-open', state.mobileBillOpen);
     panel.innerHTML = `
       <div class="lp-card cp-cart-card">
-        <div class="cp-bill-head">
-          <div class="lp-card-title" style="margin-bottom:0;">
-            <span>🧾 Current Bill ${state.activeOrderNumber ? `· #${esc(state.activeOrderNumber)}` : ''}</span>
-            <div style="display:flex;align-items:center;gap:6px;">
+        <div class="cp-bill-top-controls">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+            <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+              <strong style="font-size:0.86rem;color:#0F172A;white-space:nowrap;">🧾 Bill ${state.activeOrderNumber ? `#${esc(state.activeOrderNumber)}` : ''}</strong>
+              ${state.activeOrderId ? '<span class="lp-badge warn" style="font-size:0.7rem;">Editing Hold</span>' : ''}
+            </div>
+            <div style="display:flex;align-items:center;gap:5px;">
+              <button type="button" class="lp-btn sm ghost" id="cp-toggle-extra-btn" style="min-height:26px;padding:0 8px;font-size:0.74rem;">${state.showExtraFields ? '▲ Hide Note/Coupon' : '+ Note / Coupon'}</button>
               ${
                 state.cart.length
-                  ? `<button type="button" class="lp-btn sm ghost" id="cp-clear-cart-btn" style="color:var(--lp-red);border-color:#fecaca;">Void / Clear</button>`
+                  ? `<button type="button" class="lp-btn sm ghost" id="cp-clear-cart-btn" style="min-height:26px;padding:0 8px;font-size:0.74rem;color:var(--lp-red);border-color:#fecaca;">Clear</button>`
                   : ''
               }
               <button type="button" class="lp-btn sm ghost cp-bill-close-btn" id="cp-close-mobile-bill-btn" aria-label="Close bill drawer">✕</button>
@@ -2335,50 +2838,54 @@ export function mountCashierPortal({
           </div>
 
           <div class="cp-order-types">
-            <button type="button" class="cp-type-btn ${state.orderType === 'table' ? 'active' : ''}" data-otype="table">🪑 Table 1–19</button>
+            <button type="button" class="cp-type-btn ${state.orderType === 'table' ? 'active' : ''}" data-otype="table">🍽️ Table</button>
             <button type="button" class="cp-type-btn ${state.orderType === 'takeaway' ? 'active' : ''}" data-otype="takeaway">🥡 Takeaway</button>
             <button type="button" class="cp-type-btn ${state.orderType === 'delivery' ? 'active' : ''}" data-otype="delivery">🛵 Delivery</button>
           </div>
 
-          <div class="cp-form-grid">
-            ${
-              state.orderType === 'table'
-                ? `<div>
-                     <label class="lp-field-label" for="cp-table-sel">Table #</label>
-                     <select id="cp-table-sel" class="lp-select">
-                       ${Array.from({ length: TABLE_COUNT }, (_, i) => i + 1)
-                         .map((n) => `<option value="${n}" ${n === state.tableNumber ? 'selected' : ''}>Table ${n}</option>`)
-                         .join('')}
-                     </select>
-                   </div>`
-                : ''
-            }
-            <div>
-              <label class="lp-field-label" for="cp-cust-phone">Customer Phone${state.orderType === 'delivery' ? ' *' : ''}${canLookupCustomer ? ' (Auto-Fill)' : ''}</label>
-              <input id="cp-cust-phone" class="lp-input" type="tel" placeholder="${canLookupCustomer ? '10-digit mobile (auto-fill)' : '10-digit mobile'}" value="${esc(state.customerPhone)}" />
-            </div>
-            <div>
-              <label class="lp-field-label" for="cp-cust-name">Customer Name${state.orderType === 'delivery' ? ' *' : ''}</label>
-              <input id="cp-cust-name" class="lp-input" placeholder="Walk-in / Guest name" value="${esc(state.customerName)}" />
-            </div>
-            ${
-              state.orderType === 'delivery'
-                ? `<div>
-                     <label class="lp-field-label" for="cp-deliv-fee">Delivery Fee (₹)</label>
-                     <input id="cp-deliv-fee" class="lp-input" type="number" min="0" step="5" value="${esc(state.deliveryFee)}" />
-                   </div>`
-                : ''
-            }
-          </div>
+          ${
+            state.orderType === 'table'
+              ? `<div class="cp-form-grid-compact">
+                   <select id="cp-table-sel" class="lp-select" aria-label="Table number">
+                     ${Array.from({ length: TABLE_COUNT }, (_, i) => i + 1)
+                       .map((n) => `<option value="${n}" ${n === state.tableNumber ? 'selected' : ''}>Table ${n}</option>`)
+                       .join('')}
+                   </select>
+                   <input id="cp-cust-phone" class="lp-input" type="tel" placeholder="${canLookupCustomer ? 'Guest phone (auto-fill)' : 'Guest phone (opt)'}" value="${esc(state.customerPhone)}" />
+                 </div>`
+              : state.orderType === 'takeaway'
+              ? `<div class="cp-form-grid-compact">
+                   <input id="cp-cust-name" class="lp-input" placeholder="Customer name (opt)" value="${esc(state.customerName)}" />
+                   <input id="cp-cust-phone" class="lp-input" type="tel" placeholder="${canLookupCustomer ? 'Phone (auto-fill)' : 'Phone (opt)'}" value="${esc(state.customerPhone)}" />
+                 </div>`
+              : `<div class="cp-form-grid-compact">
+                   <input id="cp-cust-name" class="lp-input" placeholder="Customer name *" value="${esc(state.customerName)}" />
+                   <input id="cp-cust-phone" class="lp-input" type="tel" placeholder="${canLookupCustomer ? 'Phone * (auto-fill)' : 'Phone *'}" value="${esc(state.customerPhone)}" />
+                   <input id="cp-cust-addr" class="lp-input" placeholder="Area / Address / Landmark" value="${esc(state.customerAddress)}" />
+                   <input id="cp-deliv-fee" class="lp-input" type="number" min="0" step="5" placeholder="Delivery Fee ₹" value="${state.deliveryFee || ''}" />
+                 </div>`
+          }
 
           ${
-            state.orderType === 'delivery'
-              ? `<div>
-                   <label class="lp-field-label" for="cp-cust-addr">Delivery Address / Landmark</label>
-                   <input id="cp-cust-addr" class="lp-input" placeholder="Flat, street, nearby landmark" value="${esc(state.customerAddress)}" />
+            state.showExtraFields
+              ? `<div class="cp-form-grid-compact" style="grid-template-columns:1fr;">
+                   <input id="cp-kitchen-notes" class="lp-input" placeholder="📝 Kitchen / Bill note (optional)…" value="${esc(state.notes)}" />
+                   <div class="cp-inline-row">
+                     <input id="cp-coupon-input" class="lp-input" placeholder="🏷️ Promo coupon code" value="${esc(state.couponCodeInput)}" ${state.coupon ? 'readonly' : ''} style="min-height:30px;padding:3px 8px;font-size:0.78rem;" />
+                     ${
+                       state.coupon
+                         ? `<button type="button" class="lp-btn sm warn" id="cp-remove-coupon" style="min-height:30px;">✕ ${esc(state.coupon.discount_pct)}%</button>`
+                         : `<button type="button" class="lp-btn sm ghost" id="cp-apply-coupon" style="min-height:30px;">Apply</button>`
+                     }
+                   </div>
                  </div>`
               : ''
           }
+        </div>
+
+        <div class="cp-cart-count-bar">
+          <span>🛒 Added Items (${state.cart.length}${totalQty > 0 ? ` · ${totalQty} qty` : ''})</span>
+          <span>${inr(billing.subtotal)}</span>
         </div>
 
         <div class="cp-cart-items cp-bill-scroll">
@@ -2389,68 +2896,58 @@ export function mountCashierPortal({
                     (c, idx) => `
                   <div class="cp-cart-item">
                     <div style="min-width:0;flex:1;">
-                      <div style="font-weight:700;font-size:0.84rem;">
+                      <div style="font-weight:700;font-size:0.82rem;line-height:1.25;color:#0F172A;">
                         ${esc(c.name)} ${c.variantName ? `<span class="lp-badge">${esc(c.variantName)}</span>` : ''}
                       </div>
                       <div class="lp-muted" style="font-size:0.75rem;display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
                         <span>${inr(c.price)} × ${c.qty} = <b>${inr(round2(c.price * c.qty))}</b></span>
-                        ${canEditPrice ? `<button type="button" class="lp-btn sm ghost" data-edit-price="${idx}" style="padding:1px 6px;font-size:0.75rem;">✎ Price</button>` : ''}
+                        ${canEditPrice ? `<button type="button" class="lp-btn sm ghost" data-edit-price="${idx}" style="padding:0 5px;min-height:20px;font-size:0.72rem;">✎ ₹</button>` : ''}
                         ${c.note ? `<span>· <i>${esc(c.note)}</i></span>` : ''}
                       </div>
                     </div>
                     <div class="cp-qty-box">
-                      <button type="button" class="cp-qty-btn" data-cdec="${idx}">−</button>
+                      <button type="button" class="cp-qty-btn" data-cdec="${idx}" aria-label="Decrease quantity">−</button>
                       <span class="cp-qty-val">${c.qty}</span>
-                      <button type="button" class="cp-qty-btn" data-cinc="${idx}">+</button>
+                      <button type="button" class="cp-qty-btn" data-cinc="${idx}" aria-label="Increase quantity">+</button>
+                      <button type="button" class="cp-cart-remove-btn" data-crem="${idx}" title="Remove item" aria-label="Remove item">✕</button>
                     </div>
                   </div>`
                   )
                   .join('')
-              : `<div class="lp-muted" style="text-align:center;padding:18px 8px;font-size:0.85rem;">Tap dishes on the left to build a bill. Draft auto-saves offline.</div>`
+              : `<div class="lp-muted" style="text-align:center;padding:24px 10px;font-size:0.84rem;">Tap dishes on the left to add items. Draft auto-saves offline.</div>`
           }
         </div>
 
         <div class="cp-bill-footer">
-          <div>
-            <label class="lp-field-label" for="cp-kitchen-notes">Kitchen / Bill Notes</label>
-            <input id="cp-kitchen-notes" class="lp-input" placeholder="Special instructions..." value="${esc(state.notes)}" />
+          <div class="cp-summary-compact">
+            <div class="cp-summary-compact-row">
+              <span>Sub: <b>${inr(billing.subtotal)}</b> · GST (${billing.cgstRate + billing.sgstRate}%): <b>${inr(totalGst)}</b>${billing.deliveryFee > 0 ? ` · Del: <b>${inr(billing.deliveryFee)}</b>` : ''}${billing.discountAmt > 0 ? ` · Disc: <b style="color:#059669;">−${inr(billing.discountAmt)}</b>` : ''}</span>
+            </div>
+            <div class="cp-summary-compact-row" style="gap:6px;">
+              <div style="display:flex;align-items:center;gap:4px;flex:1;min-width:0;">
+                <select id="cp-disc-type" class="lp-select" style="width:68px;min-height:28px;padding:2px 4px;font-size:0.75rem;" ${!canEditDiscount ? 'disabled' : ''}>
+                  <option value="pct" ${state.discountType === 'pct' ? 'selected' : ''}>Disc %</option>
+                  <option value="amt" ${state.discountType === 'amt' ? 'selected' : ''}>Disc ₹</option>
+                </select>
+                <input id="cp-disc-val" class="lp-input" type="number" min="0" step="1" style="width:74px;" placeholder="${!canEditDiscount ? 'PIN' : Number(guardrails.max_discount_pct || 0) > 0 && !state.pinUnlockedBy && !isPrivileged() ? `≤${guardrails.max_discount_pct}%` : '0'}" value="${state.discountValue || ''}" ${!canEditDiscount ? 'readonly' : ''} />
+                ${
+                  !canEditDiscount || discPolicy.requiresPin
+                    ? `<button type="button" class="lp-btn sm warn" id="cp-unlock-disc" style="min-height:28px;padding:0 7px;font-size:0.74rem;">🔐 PIN</button>`
+                    : state.pinUnlockedBy
+                    ? `<span class="lp-badge ok" style="font-size:0.72rem;">PIN OK</span>`
+                    : ''
+                }
+              </div>
+              <div class="cp-summary-compact-grand">
+                <span>Total:</span>
+                <span>${inr(billing.grandTotal)}</span>
+              </div>
+            </div>
           </div>
 
-          <div class="cp-inline-row">
-            <input id="cp-coupon-input" class="lp-input" placeholder="Promo coupon code" value="${esc(state.couponCodeInput)}" ${state.coupon ? 'readonly' : ''} />
-            ${
-              state.coupon
-                ? `<button type="button" class="lp-btn sm warn" id="cp-remove-coupon">Remove (${esc(state.coupon.discount_pct)}%)</button>`
-                : `<button type="button" class="lp-btn sm ghost" id="cp-apply-coupon">Apply Coupon</button>`
-            }
-          </div>
-
-          <div class="cp-inline-row">
-            <select id="cp-disc-type" class="lp-select" style="max-width:110px;" ${!canEditDiscount ? 'disabled' : ''}>
-              <option value="pct" ${state.discountType === 'pct' ? 'selected' : ''}>Disc %</option>
-              <option value="amt" ${state.discountType === 'amt' ? 'selected' : ''}>Disc ₹</option>
-            </select>
-            <input id="cp-disc-val" class="lp-input" type="number" min="0" step="1" placeholder="${!canEditDiscount ? 'PIN locked' : Number(guardrails.max_discount_pct || 0) > 0 && !state.pinUnlockedBy && !isPrivileged() ? `Max ${guardrails.max_discount_pct}% w/o PIN` : 'Manual discount'}" value="${state.discountValue || ''}" ${!canEditDiscount ? 'readonly' : ''} />
-            ${
-              !canEditDiscount || discPolicy.requiresPin
-                ? `<button type="button" class="lp-btn sm warn" id="cp-unlock-disc">🔐 PIN</button>`
-                : `<span class="lp-badge ok">${state.pinUnlockedBy ? `PIN: ${esc(state.pinUnlockedBy.name)}` : Number(guardrails.max_discount_pct || 0) > 0 && !isPrivileged() ? `Cap ≤${guardrails.max_discount_pct}%` : 'Discount OK'}</span>`
-            }
-          </div>
-
-          <div class="cp-totals-box">
-            <div class="cp-tot-row"><span>Subtotal (${billing.itemCount} items)</span><b>${inr(billing.subtotal)}</b></div>
-            ${billing.discountAmt > 0 ? `<div class="cp-tot-row" style="color:var(--lp-green);"><span>Discount</span><b>−${inr(billing.discountAmt)}</b></div>` : ''}
-            <div class="cp-tot-row"><span>CGST (${billing.cgstRate}%)</span><span>${inr(billing.cgstAmt)}</span></div>
-            <div class="cp-tot-row"><span>SGST (${billing.sgstRate}%)</span><span>${inr(billing.sgstAmt)}</span></div>
-            ${billing.deliveryFee > 0 ? `<div class="cp-tot-row"><span>Delivery Fee</span><span>${inr(billing.deliveryFee)}</span></div>` : ''}
-            ${billing.roundOff !== 0 ? `<div class="cp-tot-row lp-muted"><span>Round-Off</span><span>${billing.roundOff > 0 ? '+' : ''}${inr(billing.roundOff)}</span></div>` : ''}
-            <div class="cp-tot-row cp-tot-grand"><span>Grand Total</span><span>${inr(billing.grandTotal)}</span></div>
-          </div>
-
-          <div class="cp-action-bar">
-            ${canHold ? `<button type="button" class="lp-btn warn" id="cp-hold-btn">⏸️ (F1) Hold Bill</button>` : ''}
-            ${canKot ? `<button type="button" class="lp-btn ghost" id="cp-kot-btn">🔥 Fire KOT</button>` : ''}
+          <div class="cp-bill-actions">
+            ${canHold ? `<button type="button" class="lp-btn warn cp-hold-btn" id="cp-hold-btn">⏸️ (F1) Hold + KOT</button>` : ''}
+            ${canKot ? `<button type="button" class="lp-btn ghost" id="cp-kot-btn">🖨️ KOT</button>` : ''}
             <button type="button" class="lp-btn success cp-settle-btn" id="cp-settle-btn" style="background:#059669;border-color:#059669;color:#ffffff;">✅ (F2) Create Bill &amp; Settle</button>
           </div>
         </div>
@@ -2458,6 +2955,11 @@ export function mountCashierPortal({
     `;
 
     updateMobileBillBar(billing);
+
+    panel.querySelector('#cp-toggle-extra-btn')?.addEventListener('click', () => {
+      state.showExtraFields = !state.showExtraFields;
+      renderPosRightPanel();
+    });
 
     panel.querySelector('#cp-close-mobile-bill-btn')?.addEventListener('click', () => {
       setMobileBillOpen(false);
@@ -2527,6 +3029,17 @@ export function mountCashierPortal({
     );
     panel.querySelectorAll('[data-cinc]').forEach((b) =>
       b.addEventListener('click', () => changeCartQty(Number(b.dataset.cinc), 1))
+    );
+    panel.querySelectorAll('[data-crem]').forEach((b) =>
+      b.addEventListener('click', () => {
+        const idx = Number(b.dataset.crem);
+        if (state.cart[idx]) {
+          state.cart.splice(idx, 1);
+          persistDraft();
+          renderPosRightPanel();
+          syncCatalogCartBadges();
+        }
+      })
     );
     panel.querySelectorAll('[data-edit-price]').forEach((b) => {
       b.addEventListener('click', () => {
@@ -2683,7 +3196,7 @@ export function mountCashierPortal({
     const categoryButtons = [
       { id: 'all', label: 'All Items', emoji: '🍽️' },
       ...categoryTabOrder.map((c) => ({
-        id: c,
+        id: c === 'combo' ? 'combos' : c,
         label: categoryLabels[c] || c,
         emoji: categoryEmojis[c] || '🍽️'
       }))
@@ -2788,6 +3301,322 @@ export function mountCashierPortal({
 
     renderPosCatalog();
     renderPosRightPanel();
+  };
+
+  // ── Tab 1b: Dedicated Hold Orders Tab (Add Items, Discount, KOT, Bill, Confirm & Settle) ──
+  const renderHoldOrdersTab = (container) => {
+    if (!allowed('cashier.hold_orders')) {
+      container.innerHTML = `<div class="lp-card lp-muted" style="text-align:center;padding:28px;">Hold Orders is turned OFF by Administrator.</div>`;
+      return;
+    }
+
+    const heldOrders = state.allRecentOrders.filter((o) => {
+      const st = String(o.status || '').toLowerCase();
+      const ts = String(o.ticket_status || '').toUpperCase();
+      return (st === 'hold' || ts === 'HOLD') && o.payment_status !== 'paid' && st !== 'cancelled' && st !== 'delivered';
+    });
+
+    const guardrails = getGuardrails();
+    const canKot = allowed('cashier.kot_print');
+
+    const computeHoldOrderBilling = (ord, overrideDiscPct = null) => {
+      const parsedMeta = parseNotesBillingMetadata(ord.notes || '');
+      const items = (ord.items || []).map((it) => ({
+        name: it.item_name || it.name || 'Item',
+        price: Number(it.unit_price ?? it.price ?? 0),
+        qty: Number(it.quantity ?? it.qty ?? 1)
+      }));
+      const discPct =
+        overrideDiscPct !== null
+          ? overrideDiscPct
+          : Number(ord.discount_pct ?? parsedMeta.discountPct ?? 0) || 0;
+      const discAmt =
+        discPct > 0 ? 0 : Number(ord.discount_amount ?? parsedMeta.discountAmt ?? 0) || 0;
+      return calculateOrderBilling({
+        items,
+        deliveryFee: Number(ord.delivery_fee ?? parsedMeta.deliveryFee ?? 0) || 0,
+        discountPct: discPct,
+        discountAmt: discAmt,
+        cgstRate: Number(state.printerSettings?.cgst_rate ?? parsedMeta.cgstRate ?? 2.5),
+        sgstRate: Number(state.printerSettings?.sgst_rate ?? parsedMeta.sgstRate ?? 2.5)
+      });
+    };
+
+    container.innerHTML = `
+      <div class="lp-card" style="margin-bottom:14px;">
+        <div class="lp-card-title" style="margin-bottom:0;flex-wrap:wrap;gap:8px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span>⏸️ Active Hold Orders (${heldOrders.length})</span>
+            <span class="lp-muted" style="font-size:0.8rem;">Add items, apply discount, print KOT/Bill, or Confirm &amp; Settle</span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button type="button" class="lp-btn sm" id="cp-hold-new-btn">➕ New Order</button>
+            <button type="button" class="lp-btn sm ghost" id="cp-hold-refresh-btn">↻ Refresh</button>
+          </div>
+        </div>
+      </div>
+
+      ${
+        heldOrders.length
+          ? `<div class="cp-hold-grid">
+              ${heldOrders
+                .map((ord) => {
+                  const billing = computeHoldOrderBilling(ord);
+                  const orderNum = ord.order_number || String(ord.id).slice(0, 6);
+                  const oType = String(ord.order_type || (ord.table_number ? 'table' : 'takeaway')).toLowerCase();
+                  const channelBadge =
+                    oType === 'table' && ord.table_number
+                      ? `🍽️ Table ${esc(ord.table_number)}`
+                      : oType === 'delivery'
+                      ? '🛵 Delivery'
+                      : '🥡 Takeaway';
+                  const heldTime = new Date(ord.created_at || Date.now()).toLocaleTimeString('en-IN', {
+                    timeZone: 'Asia/Kolkata',
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    hour12: true
+                  });
+                  const items = Array.isArray(ord.items) ? ord.items : [];
+                  return `
+                    <article class="cp-hold-card" data-hold-card="${esc(ord.id)}">
+                      <div class="cp-hold-card-head">
+                        <div>
+                          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                            <strong style="font-size:0.96rem;color:#0F172A;">#${esc(orderNum)}</strong>
+                            <span class="lp-badge brand">${channelBadge}</span>
+                          </div>
+                          <div class="lp-muted" style="font-size:0.78rem;margin-top:2px;">
+                            ${esc(ord.customer_name || 'Walk-in Guest')}${ord.customer_phone && ord.customer_phone !== '9999999999' ? ` · ${esc(ord.customer_phone)}` : ''} · 🕒 ${esc(heldTime)}
+                          </div>
+                        </div>
+                        <span class="lp-badge warn">HOLD</span>
+                      </div>
+
+                      <div class="cp-hold-items">
+                        ${
+                          items.length
+                            ? items
+                                .map((it) => {
+                                  const q = Number(it.quantity ?? it.qty ?? 1);
+                                  const p = Number(it.unit_price ?? it.price ?? 0);
+                                  const amt = Number(it.line_total ?? round2(q * p));
+                                  return `
+                                    <div class="cp-hold-item-row">
+                                      <span><b>${q}×</b> ${esc(it.item_name || it.name || 'Item')}</span>
+                                      <b>${inr(amt)}</b>
+                                    </div>`;
+                                })
+                                .join('')
+                            : `<div class="lp-muted" style="font-size:0.8rem;">No items synced yet.</div>`
+                        }
+                      </div>
+
+                      <div style="display:flex;flex-direction:column;gap:3px;font-size:0.8rem;padding:6px 8px;border-radius:8px;background:#F8FAFC;border:1px solid #E2E8F0;">
+                        <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><b>${inr(billing.subtotal)}</b></div>
+                        ${billing.discountAmt > 0 ? `<div style="display:flex;justify-content:space-between;color:#059669;"><span>Discount${billing.discountPct > 0 ? ` (${billing.discountPct}%)` : ''}</span><b>−${inr(billing.discountAmt)}</b></div>` : ''}
+                        <div style="display:flex;justify-content:space-between;"><span>GST (${billing.cgstRate + billing.sgstRate}%)</span><span>${inr(round2(billing.cgstAmt + billing.sgstAmt))}</span></div>
+                        ${billing.deliveryFee > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Delivery Fee</span><span>${inr(billing.deliveryFee)}</span></div>` : ''}
+                        <div style="display:flex;justify-content:space-between;font-size:0.95rem;font-weight:800;color:#0F172A;border-top:1px solid #CBD5E1;padding-top:4px;margin-top:2px;">
+                          <span>Grand Total</span>
+                          <span>${inr(billing.grandTotal)}</span>
+                        </div>
+                      </div>
+
+                      <div class="cp-hold-discount-row">
+                        <label style="font-size:0.78rem;font-weight:700;color:#334155;">Disc %:</label>
+                        <input type="number" class="lp-input" min="0" max="100" step="1" value="${billing.discountPct || ''}" placeholder="${Number(guardrails.max_discount_pct || 0) > 0 && !isPrivileged() ? `≤${guardrails.max_discount_pct}%` : '0'}" data-hold-disc-inp="${esc(ord.id)}" style="width:78px;min-height:32px;padding:3px 8px;" />
+                        <button type="button" class="lp-btn sm ghost" data-hold-disc-apply="${esc(ord.id)}">Apply Discount</button>
+                      </div>
+
+                      <div class="cp-hold-actions">
+                        <button type="button" class="lp-btn sm ghost" data-hold-add="${esc(ord.id)}">➕ Add More Items</button>
+                        ${canKot ? `<button type="button" class="lp-btn sm ghost" data-hold-kot="${esc(ord.id)}">🖨️ Print KOT</button>` : ''}
+                        <button type="button" class="lp-btn sm ghost" data-hold-bill="${esc(ord.id)}">🖨️ Print Bill</button>
+                        <button type="button" class="lp-btn success cp-hold-confirm-btn" data-hold-settle="${esc(ord.id)}" style="background:#059669;border-color:#059669;color:#ffffff;">✅ Confirm &amp; Settle Bill (${inr(billing.grandTotal)})</button>
+                      </div>
+                    </article>`;
+                })
+                .join('')}
+            </div>`
+          : `<div class="lp-card lp-muted" style="text-align:center;padding:32px;">
+               <div style="font-size:1.8rem;margin-bottom:6px;">⏸️</div>
+               <div>No active hold orders right now. Press <b>(F1) Hold + KOT</b> in POS Billing to park an order.</div>
+             </div>`
+      }
+    `;
+
+    container.querySelector('#cp-hold-new-btn')?.addEventListener('click', () => {
+      resetCartDraft();
+      switchTab('pos');
+    });
+    container.querySelector('#cp-hold-refresh-btn')?.addEventListener('click', () => refreshOrdersAndTabs());
+
+    // 1. Add More Items -> load into POS Billing
+    container.querySelectorAll('[data-hold-add]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ord = heldOrders.find((h) => String(h.id) === String(btn.dataset.holdAdd));
+        if (ord) loadOrdersIntoPosCart([ord]);
+      });
+    });
+
+    // 2. Inline Discount % Apply (respecting max_discount_pct & Manager PIN gate)
+    container.querySelectorAll('[data-hold-disc-apply]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ordId = String(btn.dataset.holdDiscApply || '');
+        const ord = heldOrders.find((h) => String(h.id) === ordId);
+        if (!ord) return;
+        const inp = container.querySelector(`[data-hold-disc-inp="${ordId}"]`);
+        const reqPct = Math.min(100, Math.max(0, Number(inp?.value || 0)));
+        const currentBilling = computeHoldOrderBilling(ord);
+
+        const persistHoldDiscount = async (pinStaff = null) => {
+          const nextBilling = computeHoldOrderBilling(ord, reqPct);
+          const existingMeta = parseNotesBillingMetadata(ord.notes || '');
+          const cleanBaseNotes = String(ord.notes || '')
+            .replace(/\[(?:DISC_PCT|DISC_AMT|COUPON|DELIVERY_FEE|CGST_RATE|SGST_RATE|PIN_AUTH):[^\]]*\]/gi, '')
+            .trim();
+          const newMeta = formatNotesBillingMetadata({
+            discountPct: reqPct,
+            discountAmt: 0,
+            couponCode: existingMeta.couponCode || null,
+            deliveryFee: Number(ord.delivery_fee ?? existingMeta.deliveryFee ?? 0) || 0,
+            cgstRate: nextBilling.cgstRate,
+            sgstRate: nextBilling.sgstRate
+          });
+          const pinTag = pinStaff ? `[PIN_AUTH: ${pinStaff.name || 'Manager'}]` : '';
+          const nextNotes = [newMeta, pinTag, cleanBaseNotes].filter(Boolean).join(' ').trim();
+
+          try {
+            await staffFetch('/api/db', {
+              method: 'POST',
+              body: {
+                action: 'update',
+                table: 'orders',
+                filter: { id: ord.id },
+                data: {
+                  discount_pct: reqPct,
+                  discount_amount: nextBilling.discountAmt,
+                  taxable_amount: nextBilling.taxableAmount,
+                  cgst_amount: nextBilling.cgstAmt,
+                  sgst_amount: nextBilling.sgstAmt,
+                  round_off_amount: nextBilling.roundOff,
+                  total_amount: nextBilling.grandTotal,
+                  notes: nextNotes,
+                  updated_at: new Date().toISOString()
+                }
+              }
+            }).catch(async () => {
+              await staffFetch('/api/orders', {
+                method: 'PATCH',
+                body: { id: ord.id, notes: nextNotes }
+              });
+            });
+            toast(`Applied ${reqPct}% discount to #${ord.order_number || ''} · New Total: ${inr(nextBilling.grandTotal)}`);
+            await refreshOrdersAndTabs();
+          } catch (e) {
+            toast(e.message || 'Could not update discount', true);
+          }
+        };
+
+        const check = evaluateCashierDiscountPolicy({
+          role: liveMe?.role,
+          toggles: liveMe?.sectionToggles,
+          guardrails,
+          requestedPct: reqPct,
+          requestedAmt: 0,
+          subtotal: currentBilling.subtotal,
+          pinUnlocked: false
+        });
+        if (check.requiresPin) {
+          openManagerPinModal({
+            actionLabel: `Manager PIN for ${reqPct}% Discount on #${ord.order_number || ''}`,
+            onVerified: (staff) => persistHoldDiscount(staff)
+          });
+        } else {
+          persistHoldDiscount(null);
+        }
+      });
+    });
+
+    // 3. Print KOT immediately
+    container.querySelectorAll('[data-hold-kot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ord = heldOrders.find((h) => String(h.id) === String(btn.dataset.holdKot));
+        if (!ord) return;
+        dispatchToPrintQueue({
+          order: ord,
+          items: ord.items || [],
+          type: 'KOT',
+          title: `KOT #${ord.order_number || ''}`,
+          forceBrowserPrint: true
+        });
+      });
+    });
+
+    // 4. Print Customer Bill / Proforma immediately
+    container.querySelectorAll('[data-hold-bill]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ord = heldOrders.find((h) => String(h.id) === String(btn.dataset.holdBill));
+        if (!ord) return;
+        const billing = computeHoldOrderBilling(ord);
+        dispatchToPrintQueue({
+          order: { ...ord, total_amount: billing.grandTotal, discount_pct: billing.discountPct, discount_amount: billing.discountAmt },
+          items: ord.items || [],
+          type: 'BILL',
+          title: `Bill #${ord.order_number || ''}`,
+          forceBrowserPrint: true
+        });
+      });
+    });
+
+    // 5. Confirm & Settle Bill -> opens Settle modal -> auto-prints final Customer Bill
+    container.querySelectorAll('[data-hold-settle]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const ord = heldOrders.find((h) => String(h.id) === String(btn.dataset.holdSettle));
+        if (!ord) return;
+        const billing = computeHoldOrderBilling(ord);
+        openSettleModal({
+          grandTotal: billing.grandTotal,
+          onConfirm: async ({ paymentMethod, txnRef, splitNote }) => {
+            try {
+              const nextNotes = [ord.notes || '', splitNote || ''].filter(Boolean).join(' ').trim();
+              const settled = await staffFetch('/api/orders', {
+                method: 'PATCH',
+                body: {
+                  id: ord.id,
+                  status: 'delivered',
+                  payment_status: 'paid',
+                  ticket_status: 'CLOSED',
+                  payment_method: paymentMethod,
+                  ...(txnRef ? { txn_ref: txnRef } : {}),
+                  ...(nextNotes ? { notes: nextNotes } : {}),
+                  idempotencyKey: makeIdempotencyKey('hold-settle')
+                }
+              });
+              closeModal();
+              toast(`✅ Hold Order #${ord.order_number || ''} confirmed & settled (${paymentMethod.toUpperCase()}) · Printing Bill…`);
+              await refreshOrdersAndTabs();
+              await dispatchToPrintQueue({
+                order: {
+                  ...(settled || ord),
+                  payment_method: paymentMethod,
+                  payment_status: 'paid',
+                  total_amount: billing.grandTotal,
+                  discount_pct: billing.discountPct,
+                  discount_amount: billing.discountAmt,
+                  notes: nextNotes
+                },
+                items: ord.items || [],
+                type: 'BILL',
+                title: `Customer Bill #${ord.order_number || ''}`
+              });
+            } catch (e) {
+              toast(e.message || 'Failed to settle held order', true);
+            }
+          }
+        });
+      });
+    });
   };
 
   // ── Shared Refund Closed Bill Helper (PIN-gated when cashier.refund_closed is OFF) ──
@@ -2933,7 +3762,7 @@ export function mountCashierPortal({
                             <td><b>${showMoney ? inr(o.total_amount) : '<span class="cp-sales-hidden-mask">Hidden</span>'}</b></td>
                             <td>
                               <div style="display:flex;gap:6px;flex-wrap:wrap;">
-                                ${canReprint ? `<button type="button" class="lp-btn sm ghost" data-daily-print="${esc(o.id)}">🖨️ Receipt</button>` : '<span class="lp-muted" style="font-size:0.75rem;">Reprint Off</span>'}
+                                ${canReprint ? `<button type="button" class="lp-btn sm ghost" data-daily-kot="${esc(o.id)}">🖨️ KOT</button><button type="button" class="lp-btn sm ghost" data-daily-print="${esc(o.id)}">🖨️ Bill</button>` : '<span class="lp-muted" style="font-size:0.75rem;">Reprint Off</span>'}
                                 ${paid && !refunded ? `<button type="button" class="lp-btn sm ${canRefundDirect ? 'danger' : 'warn'}" data-daily-refund="${esc(o.id)}">${canRefundDirect ? '↩️ Refund' : '🔐 Refund'}</button>` : ''}
                               </div>
                             </td>
@@ -2966,6 +3795,21 @@ export function mountCashierPortal({
       await fetchDailyOrders();
       renderDailyTab(container);
     });
+    container.querySelectorAll('[data-daily-kot]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (!allowed('cashier.reprint_bill') && !allowed('cashier.kot_print')) return toast('KOT reprint is disabled by Administrator.', true);
+        const ord = state.dailyOrders.find((x) => String(x.id) === String(btn.dataset.dailyKot));
+        if (ord) {
+          dispatchToPrintQueue({
+            order: ord,
+            items: ord.items || [],
+            type: 'KOT',
+            title: `KOT #${ord.order_number || ''}`,
+            forceBrowserPrint: true
+          });
+        }
+      });
+    });
     container.querySelectorAll('[data-daily-print]').forEach((btn) => {
       btn.addEventListener('click', () => {
         if (!allowed('cashier.reprint_bill')) return toast('Reprint is disabled by Administrator.', true);
@@ -2975,7 +3819,8 @@ export function mountCashierPortal({
             order: ord,
             items: ord.items || [],
             type: 'BILL',
-            title: `Receipt #${ord.order_number || ''}`
+            title: `Receipt #${ord.order_number || ''}`,
+            forceBrowserPrint: true
           });
         }
       });
@@ -4006,6 +4851,7 @@ export function mountCashierPortal({
     const body = root.querySelector('#cp-tab-body');
     if (!body) return;
     if (state.activeTab === 'pos') renderPosTab(body);
+    else if (state.activeTab === 'hold') renderHoldOrdersTab(body);
     else if (state.activeTab === 'daily') renderDailyTab(body);
     else if (state.activeTab === 'item_report') renderItemReportTab(body);
     else if (state.activeTab === 'full_sales') renderFullSalesTab(body);

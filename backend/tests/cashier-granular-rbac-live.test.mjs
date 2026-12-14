@@ -29,7 +29,9 @@ import {
   resolveCashierStockAccess,
   clampDateRangeToDayLimit,
   buildCategoryItemReport,
-  resolveDishImageUrls
+  resolveDishImageUrls,
+  filterCashierCatalog,
+  buildPrintableThermalHtml
 } from "../../frontend/src/portals/cashier-portal.js";
 import {
   extractOrderCoords,
@@ -678,5 +680,77 @@ describe("PHASE 3: 16 GRANULAR CASHIER TOGGLES, GUARDRAILS, REALTIME SYNC & ALER
     const adminSrc = read("frontend/src/admin.js");
     assert.match(adminSrc, /skipEnterpriseAutoRender/, "admin.js switchPanel must prevent double-render race conditions");
     assert.match(adminSrc, /const isUuid = \/\^\[0-9a-f\]\{8\}-/, "admin.js checkAdminAccess must UUID-guard admin_users.user_id query");
+  });
+
+  it("11. Sprint #78 Cashier POS: strict Combos filter, Hold Orders tab, compact Right Cart & 80mm thermal KOT/Bill HTML", () => {
+    // 11a. Combos & Deals filter strictly returns ONLY combo items (never non-combo dishes!)
+    const catalog = [
+      { id: 1, name: "Chicken Biryani", category: "biryani", price: 190 },
+      { id: 2, name: "Paneer Tikka", category: "veg-starters", price: 210 },
+      { id: "combo-10", name: "Family Biryani Feast", category: "combo", price: 499, isCombo: true },
+      { id: "combo-11", name: "Tandoor Duo", category: "combos", price: 349, isCombo: true }
+    ];
+    const combosOnly1 = filterCashierCatalog(catalog, { category: "combos" });
+    const combosOnly2 = filterCashierCatalog(catalog, { category: "combo" });
+    assert.equal(combosOnly1.length, 2);
+    assert.equal(combosOnly2.length, 2);
+    assert.equal(combosOnly1.every((it) => it.isCombo === true), true);
+
+    const noCombos = filterCashierCatalog(catalog.slice(0, 2), { category: "combos" });
+    assert.equal(noCombos.length, 0, "Combos filter must return [] when no combos exist");
+
+    // 11b. 80mm thermal HTML builder renders KOT, BILL, and combined KOT_AND_BILL with page-break
+    const sampleOrder = {
+      id: "ord-78",
+      order_number: "7801",
+      order_type: "table",
+      table_number: 5,
+      customer_name: "Arjun",
+      payment_method: "upi",
+      payment_status: "paid",
+      discount_pct: 10,
+      notes: "[DISC_PCT: 10] Extra raita"
+    };
+    const sampleItems = [
+      { item_name: "Chicken Biryani", quantity: 2, unit_price: 200, notes: "Less spicy" },
+      { item_name: "Butter Naan", quantity: 3, unit_price: 40 }
+    ];
+
+    const kotHtml = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "KOT" });
+    assert.match(kotHtml, /@page\s*\{\s*size:\s*80mm auto;/);
+    assert.match(kotHtml, /KITCHEN ORDER TICKET/);
+    assert.match(kotHtml, /TABLE 5/);
+    assert.match(kotHtml, /Chicken Biryani/);
+    assert.match(kotHtml, /Less spicy/);
+    assert.doesNotMatch(kotHtml, /TAX INVOICE \/ CUSTOMER BILL/);
+
+    const billHtml = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "BILL" });
+    assert.match(billHtml, /TAX INVOICE \/ CUSTOMER BILL/);
+    assert.match(billHtml, /Subtotal/);
+    assert.match(billHtml, /Discount \(10%\)/);
+    assert.match(billHtml, /CGST \(2\.5%\)/);
+    assert.match(billHtml, /SGST \(2\.5%\)/);
+    assert.match(billHtml, /GRAND TOTAL/);
+    assert.doesNotMatch(billHtml, /KITCHEN ORDER TICKET/);
+
+    const combinedHtml = buildPrintableThermalHtml({ order: sampleOrder, items: sampleItems, type: "KOT_AND_BILL" });
+    assert.match(combinedHtml, /KITCHEN ORDER TICKET/);
+    assert.match(combinedHtml, /page-break-after:\s*always/);
+    assert.match(combinedHtml, /TAX INVOICE \/ CUSTOMER BILL/);
+
+    // 11c. Dedicated Hold Orders tab, compact Right Cart markup & print triggers in cashier-portal.js
+    const cashierSrc = read("frontend/src/portals/cashier-portal.js");
+    assert.match(cashierSrc, /\{\s*id:\s*'hold',\s*label:\s*'Hold Orders'[\s\S]*?toggle:\s*'cashier\.hold_orders'\s*\}/);
+    assert.match(cashierSrc, /renderHoldOrdersTab/);
+    assert.match(cashierSrc, /cp-hold-grid/);
+    assert.match(cashierSrc, /cp-hold-discount-row/);
+    assert.match(cashierSrc, /cp-hold-confirm-btn/);
+    assert.match(cashierSrc, /cp-bill-top-controls/);
+    assert.match(cashierSrc, /cp-form-grid-compact/);
+    assert.match(cashierSrc, /cp-cart-count-bar/);
+    assert.match(cashierSrc, /cp-summary-compact/);
+    assert.match(cashierSrc, /cp-bill-actions/);
+    assert.match(cashierSrc, /cp-autoprint-pill/);
+    assert.match(cashierSrc, /type:\s*'KOT_AND_BILL'/);
   });
 });
