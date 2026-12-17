@@ -6,6 +6,7 @@ import { compressDishImage, formatFileSize, COMPRESSION_LIMITS } from './lib/ima
 import { PaymentService } from './lib/payments.js';
 import { menuItems, categoryImages, categoryLabels, categoryEmojis, categoryTabOrder } from './data/menu.js';
 import { getAdminLoginUrl } from './lib/admin-routes.js';
+import { initPwaInstall } from './lib/pwa-install.js';
 import { fetchMyAccess } from './lib/staff-api.js';
 import { sendEmailNotification, generateOrderConfirmedHtml, generateOrderCancelledHtml } from './lib/email-service.js';
 import QRCode from 'qrcode';
@@ -28844,6 +28845,13 @@ try { initDashboardAuth(); } catch(e) { console.warn('initDashboardAuth error:',
 try { initDashboardUI(); } catch(e) { console.warn('initDashboardUI error:', e); }
 try { initAuth(); } catch(e) { console.warn('initAuth error:', e); }
 try { loadPrinterSettingsFromDB(); } catch(e) { console.warn('loadPrinterSettingsFromDB error:', e); }
+try {
+  initPwaInstall({
+    buttonId: 'install-btn',
+    hiddenClasses: ['hidden', 'adm-hidden'],
+    onAppInstalled: () => showAdminToast('LIMRA App installed!', 'success')
+  });
+} catch (e) { console.warn('initPwaInstall error:', e); }
 
 
 

@@ -1858,3 +1858,32 @@ textarea.loc-locked-field[readonly] {
     font-size: 0.78rem;
   }
 }
+
+/* ── PWA Install Button ────────────────── */
+.pwa-install-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  background: var(--color-accent-bg, #fef8ee);
+  color: var(--color-accent-light, #a16207);
+  border: 1.5px solid var(--color-accent-border, rgba(200, 134, 10, 0.35));
+  white-space: nowrap;
+}
+
+.pwa-install-btn:hover {
+  background: var(--color-accent, #c8860a);
+  color: #ffffff;
+  border-color: var(--color-accent, #c8860a);
+}
+
+.pwa-install-btn:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
+.pwa-install-btn.hidden,
+.pwa-install-btn.adm-hidden,
+.pwa-install-btn[hidden] {
+  display: none !important;
+}

@@ -172,6 +172,14 @@
         </div>
       </div>
 
+      <!-- PWA Install App Button (initially hidden; revealed on beforeinstallprompt) -->
+      <button type="button" id="install-btn" hidden aria-hidden="true" aria-label="Install App" title="Install LIMRA App" class="pwa-install-btn hidden items-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl font-extrabold text-xs transition-all shadow-xs active:scale-95 cursor-pointer">
+        <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M4 16v2a2 2 0 002 2h12a2 2 0 002-2v-2M7 10l5 5m0 0l5-5m-5 5V3"/>
+        </svg>
+        <span class="hidden sm:inline">Install App</span>
+      </button>
+
       <!-- Header Cart Pill Button (LIMRA Royal Amber) -->
       <button id="cart-toggle-btn" aria-label="Cart" class="flex items-center gap-1.5 px-3 sm:px-4 py-2 rounded-xl font-extrabold text-xs text-white transition-all shadow-sm hover:opacity-90 active:scale-95 cursor-pointer" style="background:var(--color-accent)">
         <svg class="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5">
@@ -2618,6 +2626,13 @@
 
 <script type="module" src="/src/main.js"></script>
 <script>
+  // Early capture for beforeinstallprompt in case it fires before main.js finishes loading
+  window.addEventListener('beforeinstallprompt', (e) => {
+    if (window.__pwaInstallInitialized) return;
+    e.preventDefault();
+    window.__deferredPwaPrompt = e;
+  });
+
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').then(() => {

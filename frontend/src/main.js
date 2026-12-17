@@ -6,6 +6,7 @@ import { sendEmailNotification, generateOrderPlacedHtml } from './lib/email-serv
 import { NotificationService } from './lib/notifications.js';
 import { initLanguageSystem, applyTranslations, t, getLanguage, setLanguage } from './lib/i18n.js';
 import { resolveApiUrl } from './lib/api-base.js';
+import { initPwaInstall } from './lib/pwa-install.js';
 import {
   LIMRA_COORDS,
   ACTIVE_LOCATION_STORAGE_KEY,
@@ -8047,7 +8048,17 @@ function setupProductDetailModalListeners() {
 
 // Execute setup
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', setupProductDetailModalListeners);
+  document.addEventListener('DOMContentLoaded', () => {
+    setupProductDetailModalListeners();
+    initPwaInstall({
+      buttonId: 'install-btn',
+      onAppInstalled: () => showCartToast('LIMRA App installed!', 'success')
+    });
+  });
 } else {
   setupProductDetailModalListeners();
+  initPwaInstall({
+    buttonId: 'install-btn',
+    onAppInstalled: () => showCartToast('LIMRA App installed!', 'success')
+  });
 }
