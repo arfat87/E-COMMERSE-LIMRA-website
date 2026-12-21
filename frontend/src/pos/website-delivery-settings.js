@@ -27,6 +27,8 @@ export const DEFAULT_DELIVERY_PRICING = Object.freeze({
   min_delivery_fee: 10,
   max_delivery_distance_km: 15,
   free_delivery_above: 0,
+  min_order_above_5km: 500,
+  min_order_above_10km: 1500,
   late_night_enabled: true,
   late_night_start_hour: 22,
   late_night_end_hour: 5,
@@ -120,6 +122,8 @@ export function normalizeDeliveryPricingDraft(raw = {}) {
     min_delivery_fee: Math.round(clampNum(src.min_delivery_fee, DEFAULT_DELIVERY_PRICING.min_delivery_fee, 0, 500) * 100) / 100,
     max_delivery_distance_km: Math.round(clampNum(src.max_delivery_distance_km, DEFAULT_DELIVERY_PRICING.max_delivery_distance_km, 1, 100) * 10) / 10,
     free_delivery_above: Math.round(clampNum(src.free_delivery_above, DEFAULT_DELIVERY_PRICING.free_delivery_above, 0, 100000) * 100) / 100,
+    min_order_above_5km: Math.round(clampNum(src.min_order_above_5km, DEFAULT_DELIVERY_PRICING.min_order_above_5km, 0, 100000) * 100) / 100,
+    min_order_above_10km: Math.round(clampNum(src.min_order_above_10km, DEFAULT_DELIVERY_PRICING.min_order_above_10km, 0, 100000) * 100) / 100,
     late_night_enabled: src.late_night_enabled !== undefined ? Boolean(src.late_night_enabled) : DEFAULT_DELIVERY_PRICING.late_night_enabled,
     late_night_start_hour: clampInt(src.late_night_start_hour, DEFAULT_DELIVERY_PRICING.late_night_start_hour, 0, 23),
     late_night_end_hour: clampInt(src.late_night_end_hour, DEFAULT_DELIVERY_PRICING.late_night_end_hour, 0, 23),
@@ -147,6 +151,12 @@ export function simulateDeliveryPricing(distanceKm = 3.5, pricingConfig = DEFAUL
   const lateNightExtra = cfg.late_night_enabled ? Math.round(cfg.late_night_surcharge) : 0;
   const lateNightFee = daytimeFee + lateNightExtra;
 
+  let requiredMinOrder = 0;
+  if (dist > 10) requiredMinOrder = cfg.min_order_above_10km;
+  else if (dist > 5) requiredMinOrder = cfg.min_order_above_5km;
+  const minOrderMet = requiredMinOrder <= 0 || sub >= requiredMinOrder;
+  const minOrderShortfall = Math.max(0, Math.round((requiredMinOrder - sub) * 100) / 100);
+
   const summaryText = withinRange
     ? `${dist.toFixed(1)} km → Daytime: ₹${daytimeFee} · Late Night: ₹${lateNightFee}`
     : `${dist.toFixed(1)} km exceeds max radius (${cfg.max_delivery_distance_km} km)`;
@@ -160,6 +170,9 @@ export function simulateDeliveryPricing(distanceKm = 3.5, pricingConfig = DEFAUL
     daytimeFee,
     lateNightExtra,
     lateNightFee,
+    requiredMinOrder,
+    minOrderMet,
+    minOrderShortfall,
     summaryText
   };
 }
@@ -219,6 +232,8 @@ export async function renderWebsiteDeliverySettingsPanel(containerOrId = 'websit
       min_delivery_fee: val('wd-min-fee', pricingDraft.min_delivery_fee),
       max_delivery_distance_km: val('wd-max-dist', pricingDraft.max_delivery_distance_km),
       free_delivery_above: val('wd-free-above', pricingDraft.free_delivery_above),
+      min_order_above_5km: val('wd-min-order-5km', pricingDraft.min_order_above_5km),
+      min_order_above_10km: val('wd-min-order-10km', pricingDraft.min_order_above_10km),
       late_night_enabled: chk('wd-ln-enabled', pricingDraft.late_night_enabled),
       late_night_start_hour: val('wd-ln-start', pricingDraft.late_night_start_hour),
       late_night_end_hour: val('wd-ln-end', pricingDraft.late_night_end_hour),
@@ -255,6 +270,13 @@ export async function renderWebsiteDeliverySettingsPanel(containerOrId = 'websit
       return;
     }
 
+    const minOrderBadge =
+      sim.requiredMinOrder > 0
+        ? sim.minOrderMet
+          ? `<span style="padding:4px 10px;border-radius:999px;background:#ECFDF5;color:#047857;border:1px solid #A7F3D0;font-size:0.82rem;">✅ Min Food Order ₹${sim.requiredMinOrder} Met</span>`
+          : `<span style="padding:4px 10px;border-radius:999px;background:#FEF2F2;color:#B91C1C;border:1px solid #FECACA;font-size:0.82rem;">⚠️ Min Food Order ₹${sim.requiredMinOrder} (Add ₹${sim.minOrderShortfall} more)</span>`
+        : '';
+
     simResultEl.innerHTML = `
       <span style="padding:4px 10px;border-radius:999px;background:#ECFDF5;color:#047857;border:1px solid #A7F3D0;font-size:0.84rem;">
         ☀️ Daytime: ₹${sim.daytimeFee}${sim.freeDeliveryApplied ? ' (FREE)' : ''}
@@ -262,6 +284,7 @@ export async function renderWebsiteDeliverySettingsPanel(containerOrId = 'websit
       <span style="padding:4px 10px;border-radius:999px;background:#1E1B4B;color:#FEF08A;border:1px solid rgba(254,240,138,0.35);font-size:0.84rem;">
         🌙 Late Night (${escapeHtml(windowLabel)}): ₹${sim.lateNightFee}${sim.lateNightExtra > 0 ? ` (+₹${sim.lateNightExtra})` : ' (Off)'}
       </span>
+      ${minOrderBadge}
     `;
   };
 
@@ -418,6 +441,25 @@ export async function renderWebsiteDeliverySettingsPanel(containerOrId = 'websit
             <div>
               <label for="wd-free-above" style="display:block;font-size:0.8rem;font-weight:700;margin-bottom:4px;">Free Delivery Above (₹, 0 = Off)</label>
               <input id="wd-free-above" type="number" min="0" max="100000" step="50" class="adm-input" value="${pricingDraft.free_delivery_above}" style="width:100%;" />
+            </div>
+          </div>
+
+          <div style="padding:1rem;border-radius:12px;background:#FFFBEB;border:1px solid #FDE68A;display:flex;flex-direction:column;gap:0.75rem;">
+            <div>
+              <strong style="font-size:0.9rem;color:#92400E;">📦 Distance-Based Minimum Food Order (Excludes Delivery Charge)</strong>
+              <p style="margin:3px 0 0;font-size:0.78rem;color:#78350F;">
+                Enforced on food item subtotal only (excluding delivery &amp; late-night fees) for long-distance deliveries. Set to 0 to disable a tier.
+              </p>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:0.85rem;">
+              <div>
+                <label for="wd-min-order-5km" style="display:block;font-size:0.8rem;font-weight:700;margin-bottom:4px;color:#78350F;">Min Food Order Beyond 5 km (₹, 5–10 km)</label>
+                <input id="wd-min-order-5km" type="number" min="0" max="100000" step="50" class="adm-input" value="${pricingDraft.min_order_above_5km}" style="width:100%;" />
+              </div>
+              <div>
+                <label for="wd-min-order-10km" style="display:block;font-size:0.8rem;font-weight:700;margin-bottom:4px;color:#78350F;">Min Food Order Beyond 10 km (₹, &gt; 10 km)</label>
+                <input id="wd-min-order-10km" type="number" min="0" max="100000" step="50" class="adm-input" value="${pricingDraft.min_order_above_10km}" style="width:100%;" />
+              </div>
             </div>
           </div>
 
@@ -581,6 +623,8 @@ export async function renderWebsiteDeliverySettingsPanel(containerOrId = 'websit
       '#wd-min-fee',
       '#wd-max-dist',
       '#wd-free-above',
+      '#wd-min-order-5km',
+      '#wd-min-order-10km',
       '#wd-ln-enabled',
       '#wd-ln-start',
       '#wd-ln-end',

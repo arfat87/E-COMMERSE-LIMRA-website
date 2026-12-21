@@ -5400,9 +5400,11 @@ async function toggleOrderHoldStatus(orderId, targetActionOrStatus) {
     renderAll();
   } else if (targetActionOrStatus === 'release' || targetActionOrStatus === 'confirmed') {
     // 1. Immediately update local state in-memory
+    const nowIso = new Date().toISOString();
     order.status = 'confirmed';
     order.ticket_status = 'OPEN';
-    order.updated_at = new Date().toISOString();
+    order.updated_at = nowIso;
+    if (!order.accepted_at) order.accepted_at = nowIso;
     const hasHoldTag = String(order.notes || '').includes('[HOLD]');
     if (hasHoldTag) {
       order.notes = stripHoldTagFromNotes(order.notes);
@@ -5413,6 +5415,7 @@ async function toggleOrderHoldStatus(orderId, targetActionOrStatus) {
       const releasePayload = {
         status: 'confirmed',
         ticket_status: 'OPEN',
+        accepted_at: order.accepted_at,
         updated_at: order.updated_at,
         ...(hasHoldTag ? { notes: order.notes } : {})
       };
@@ -5420,9 +5423,10 @@ async function toggleOrderHoldStatus(orderId, targetActionOrStatus) {
         .from('orders')
         .update(releasePayload)
         .eq('id', order.id);
-      if (error && (error.message || '').toLowerCase().includes('ticket_status')) {
+      if (error && ((error.message || '').toLowerCase().includes('ticket_status') || (error.message || '').toLowerCase().includes('accepted_at'))) {
         const retryPayload = { ...releasePayload };
-        delete retryPayload.ticket_status;
+        if ((error.message || '').toLowerCase().includes('ticket_status')) delete retryPayload.ticket_status;
+        if ((error.message || '').toLowerCase().includes('accepted_at')) delete retryPayload.accepted_at;
         const retry = await insforge.database
           .from('orders')
           .update(retryPayload)
@@ -5433,6 +5437,13 @@ async function toggleOrderHoldStatus(orderId, targetActionOrStatus) {
     } catch (err) {
       console.warn('[Release Order] Offline/network release update:', err);
     }
+
+    await broadcastAndPersistOrderStatusNotification(order, 'confirmed', {
+      updatedAt: order.updated_at,
+      acceptedAt: order.accepted_at,
+      ticketStatus: 'OPEN',
+      deliveryStatus: order.delivery_status || null
+    });
 
     persistOrdersCache();
     showAdminToast(`Order #${formatDailyOrderNumber(order)} released from Hold ▶️`, 'success');
@@ -5700,6 +5711,13 @@ async function cancelOrderRecord(ord) {
     canonical.ticket_status = 'CANCELLED';
     canonical.updated_at = cancelPayload.updated_at;
   }
+
+  await broadcastAndPersistOrderStatusNotification(canonical, 'cancelled', {
+    updatedAt: cancelPayload.updated_at,
+    ticketStatus: 'CANCELLED',
+    deliveryStatus: canonical.delivery_status || null
+  });
+
   return canonical;
 }
 
@@ -5744,6 +5762,162 @@ window.isOrderPaidOrClosed = isOrderPaidOrClosed;
 window.cancelOrderRecord = cancelOrderRecord;
 window.cancelTableOrders = cancelTableOrders;
 
+function buildCustomerOrderStatusNotificationMeta(order, newStatus) {
+  const orderNum = order?.order_number || String(order?.id || '').slice(0, 6);
+  switch (String(newStatus || '').toLowerCase()) {
+    case 'confirmed':
+      return {
+        title: 'Order Accepted!',
+        message: `Your order #${orderNum} has been accepted by LIMRA Restaurant and is being prepared.`,
+        notifType: 'order_confirmed'
+      };
+    case 'preparing':
+      return {
+        title: 'Order Accepted & Preparing',
+        message: `Your order #${orderNum} has been accepted and is now being prepared in the kitchen.`,
+        notifType: 'order_preparing'
+      };
+    case 'ready':
+      return {
+        title: 'Order Ready',
+        message: `Your order #${orderNum} is freshly packed and ready!`,
+        notifType: 'order_ready'
+      };
+    case 'out_for_delivery':
+      return {
+        title: 'Out For Delivery',
+        message: `Your order #${orderNum} is on the way!`,
+        notifType: 'out_for_delivery'
+      };
+    case 'delivered':
+      return {
+        title: 'Order Delivered',
+        message: `Your order #${orderNum} has been delivered. Enjoy your meal!`,
+        notifType: 'delivered'
+      };
+    case 'cancelled':
+      return {
+        title: 'Order Cancelled',
+        message: `Your order #${orderNum} has been cancelled.`,
+        notifType: 'order_rejected'
+      };
+    default:
+      return {
+        title: 'Order Update',
+        message: `Your order #${orderNum} status is now ${newStatus}.`,
+        notifType: `order_${String(newStatus || 'updated').toLowerCase()}`
+      };
+  }
+}
+
+async function broadcastAndPersistOrderStatusNotification(order, newStatus, opts = {}) {
+  const orderId = order?.id;
+  if (!orderId) return;
+
+  const orderNum = order.order_number || String(orderId).slice(0, 6);
+  const nowIso = opts.updatedAt || order.updated_at || new Date().toISOString();
+  const normalizedStatus = String(newStatus || order.status || 'pending').toLowerCase();
+  const acceptedAt =
+    opts.acceptedAt ||
+    order.accepted_at ||
+    ((normalizedStatus === 'confirmed' || normalizedStatus === 'preparing') ? nowIso : null);
+  const ticketStatus = opts.ticketStatus !== undefined ? opts.ticketStatus : (order.ticket_status || null);
+  const deliveryStatus = opts.deliveryStatus !== undefined ? opts.deliveryStatus : (order.delivery_status || null);
+  const cleanPhone = String(order.customer_phone || '').replace(/\D/g, '').slice(-10);
+  const { title, message, notifType } = buildCustomerOrderStatusNotificationMeta(order, normalizedStatus);
+
+  const tasks = [];
+
+  // 1. ALWAYS broadcast on order-updates:${orderId} regardless of phone presence
+  if (insforge?.realtime?.publish) {
+    tasks.push(
+      insforge.realtime.publish(`order-updates:${orderId}`, 'order_status_updated', {
+        orderId,
+        id: orderId,
+        order_id: orderId,
+        order_number: orderNum,
+        status: normalizedStatus,
+        ticket_status: ticketStatus,
+        delivery_status: deliveryStatus,
+        accepted_at: acceptedAt,
+        updated_at: nowIso,
+        message
+      }).then((res) => {
+        console.log(`[Admin] Realtime status update broadcasted to order channel: order-updates:${orderId}`, res?.status || '');
+      }).catch((err) => {
+        console.warn('[Admin] Realtime order channel broadcast failed:', err?.message || err);
+      })
+    );
+
+    // 2. Broadcast on normalized 10-digit customer-notifications:${cleanPhone}
+    if (cleanPhone.length === 10 && cleanPhone !== '9999999999') {
+      tasks.push(
+        insforge.realtime.publish(`customer-notifications:${cleanPhone}`, 'notification_created', {
+          orderId,
+          id: orderId,
+          order_id: orderId,
+          order_number: orderNum,
+          status: normalizedStatus,
+          ticket_status: ticketStatus,
+          delivery_status: deliveryStatus,
+          accepted_at: acceptedAt,
+          title,
+          message,
+          type: notifType,
+          created_at: nowIso,
+          updated_at: nowIso
+        }).then((res) => {
+          console.log(`[Admin] Realtime status update broadcasted to customer channel: customer-notifications:${cleanPhone}`, res?.status || '');
+        }).catch((err) => {
+          console.warn('[Admin] Realtime customer channel broadcast failed:', err?.message || err);
+        })
+      );
+    }
+  }
+
+  // 3. Persist public.notifications row so both Realtime postgres_changes and customer polling see it immediately
+  if (insforge?.database && normalizedStatus !== 'hold' && (cleanPhone.length === 10 || order.user_id)) {
+    tasks.push(
+      (async () => {
+        try {
+          const notifPayload = {
+            type: notifType,
+            title,
+            message,
+            description: message,
+            is_read: false,
+            user_id: order.user_id || null,
+            customer_phone: cleanPhone || order.customer_phone || null,
+            order_id: orderId
+          };
+          let { error } = await insforge.database.from('notifications').insert([notifPayload]);
+          if (error && (error.code === 'PGRST204' || String(error.message || '').includes('user_id'))) {
+            const fallbackPayload = { ...notifPayload };
+            delete fallbackPayload.user_id;
+            const retry = await insforge.database.from('notifications').insert([fallbackPayload]);
+            error = retry.error;
+          }
+          if (error && cleanPhone.length === 10 && typeof insforge.database.rpc === 'function') {
+            await insforge.database.rpc('create_notification', {
+              p_customer_phone: cleanPhone,
+              p_order_id: orderId,
+              p_title: title,
+              p_message: message,
+              p_type: notifType
+            });
+          }
+        } catch (notifErr) {
+          console.warn('[Admin] Customer notification DB insert notice:', notifErr?.message || notifErr);
+        }
+      })()
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks);
+  }
+}
+
 async function updateOrderStatus(orderId, newStatus) {
   const existingOrder = orders.find(o => o.id === orderId);
   if (existingOrder) {
@@ -5765,7 +5939,14 @@ async function updateOrderStatus(orderId, newStatus) {
     }
   }
 
-  const updates = { status: newStatus };
+  const nowIso = new Date().toISOString();
+  const updates = { status: newStatus, updated_at: nowIso };
+  if (
+    newStatus === 'confirmed' ||
+    (newStatus === 'preparing' && (!existingOrder || existingOrder.status === 'pending' || !existingOrder.accepted_at))
+  ) {
+    updates.accepted_at = existingOrder?.accepted_at || nowIso;
+  }
   if (newStatus === 'cancelled') {
     updates.ticket_status = 'CANCELLED';
     if (existingOrder && String(existingOrder.notes || '').includes('[HOLD]')) {
@@ -5793,13 +5974,14 @@ async function updateOrderStatus(orderId, newStatus) {
   try {
     let res = null;
     let missingTicketStatus = false;
-    for (let attempt = 0; attempt < 4; attempt++) {
+    for (let attempt = 0; attempt < 5; attempt++) {
       let query = insforge.database.from('orders').update(appliedUpdates).eq('id', orderId);
       if (newStatus === 'cancelled') {
         query = missingTicketStatus ? query.neq('payment_status', 'paid') : query.neq('ticket_status', 'CLOSED').neq('payment_status', 'paid');
       }
       res = await query;
       if (!res.error) break;
+      const errMsgLower = String(res.error.message || '').toLowerCase();
       if (isOrderStatusConstraintError(res.error) && appliedUpdates.status === 'hold') {
         appliedUpdates = {
           ...appliedUpdates,
@@ -5810,12 +5992,16 @@ async function updateOrderStatus(orderId, newStatus) {
         else delete appliedUpdates.ticket_status;
         continue;
       }
-      if ((res.error.message || '').toLowerCase().includes('ticket_status') && !missingTicketStatus) {
+      if (errMsgLower.includes('ticket_status') && !missingTicketStatus) {
         missingTicketStatus = true;
         delete appliedUpdates.ticket_status;
         if (newStatus === 'hold') {
           appliedUpdates.notes = ensureHoldTagInNotes(appliedUpdates.notes ?? existingOrder?.notes);
         }
+        continue;
+      }
+      if (errMsgLower.includes('accepted_at') && 'accepted_at' in appliedUpdates) {
+        delete appliedUpdates.accepted_at;
         continue;
       }
       break;
@@ -5861,65 +6047,13 @@ async function updateOrderStatus(orderId, newStatus) {
       }
     }
 
-    // Broadcast real-time order status update to client channel
-    try {
-      const cleanPhone = String(order.customer_phone).replace(/\D/g, '').slice(-10);
-      if (cleanPhone.length >= 10) {
-        let title = 'Order Update';
-        let message = `Your order #${order.order_number} status is now ${newStatus}.`;
-        let notifType = `order_${newStatus}`;
-        
-        switch (newStatus) {
-          case 'confirmed':
-            title = 'Order Confirmed';
-            message = `Your order #${order.order_number} has been confirmed and is now being prepared.`;
-            notifType = 'order_confirmed';
-            break;
-          case 'preparing':
-            title = 'Order Preparing';
-            message = `Your order #${order.order_number} is being prepared in the kitchen.`;
-            notifType = 'order_preparing';
-            break;
-          case 'ready':
-            title = 'Out For Delivery';
-            message = `Your order #${order.order_number} is ready and out for delivery.`;
-            notifType = 'out_for_delivery';
-            break;
-          case 'delivered':
-            title = 'Order Delivered';
-            message = `Your order #${order.order_number} has been delivered. Enjoy your meal!`;
-            notifType = 'delivered';
-            break;
-          case 'cancelled':
-            title = 'Order Rejected';
-            message = `Your order #${order.order_number} has been cancelled.`;
-            notifType = 'order_rejected';
-            break;
-        }
-
-        await insforge.realtime.publish(`customer-notifications:${cleanPhone}`, 'notification_created', {
-          title,
-          message,
-          order_id: orderId,
-          type: notifType,
-          created_at: new Date().toISOString()
-        });
-        console.log(`[Admin] Realtime status update broadcasted to customer channel: customer-notifications:${cleanPhone}`);
-
-        // Also publish to specific order tracking channel
-        try {
-          await insforge.realtime.publish(`order-updates:${orderId}`, 'order_status_updated', {
-            order_id: orderId,
-            status: newStatus
-          });
-          console.log(`[Admin] Realtime status update broadcasted to order channel: order-updates:${orderId}`);
-        } catch (orderRtErr) {
-          console.warn('[Admin] Realtime order channel broadcast failed:', orderRtErr);
-        }
-      }
-    } catch (rtErr) {
-      console.warn('[Admin] Realtime status update broadcast failed:', rtErr);
-    }
+    // Broadcast real-time order status update + persist customer notification row
+    await broadcastAndPersistOrderStatusNotification(order, newStatus, {
+      updatedAt: nowIso,
+      acceptedAt: appliedUpdates.accepted_at || updates.accepted_at || order.accepted_at || null,
+      ticketStatus: appliedUpdates.ticket_status || order.ticket_status || null,
+      deliveryStatus: order.delivery_status || null
+    });
 
     // Auto-mark notifications for this order as read when order is closed or updated
     if (newStatus === 'delivered' || newStatus === 'cancelled' || newStatus === 'paid') {
@@ -5927,7 +6061,7 @@ async function updateOrderStatus(orderId, newStatus) {
     }
   }
   renderAll();
-  if (selectedOrderId === orderId && getActivePanelId() === 'order-detail') renderOrderDetail(orderId);
+  if (selectedOrderId === orderId && (getActivePanelId() === 'order-detail' || isOrderDetailDrawerOpen())) renderOrderDetail(orderId);
   return true;
 }
 
@@ -7192,7 +7326,7 @@ async function renderOrderDetail(orderId) {
   const itemsSubtotal = items.reduce((s, i) => s + Number(i.line_total), 0);
   const steps = [
     { label: 'Order Created', done: true, time: order.created_at },
-    { label: 'Confirmed', done: ['confirmed', 'preparing', 'ready', 'delivered'].includes(order.status), time: null },
+    { label: 'Confirmed', done: ['confirmed', 'preparing', 'ready', 'delivered'].includes(order.status), time: order.accepted_at || null },
     { label: 'Preparing', done: ['preparing', 'ready', 'delivered'].includes(order.status), time: null },
     { label: 'Ready / Out for delivery', done: ['ready', 'delivered'].includes(order.status), time: null },
     { label: 'Delivered', done: order.status === 'delivered', time: order.status === 'delivered' ? order.updated_at : null },
@@ -7606,38 +7740,9 @@ async function renderOrderDetail(orderId) {
 
   content.querySelector('.btn-detail-create-pos-bill')?.addEventListener('click', () => createBillForOrder(order.id));
   content.querySelector('.detail-delete-order-btn')?.addEventListener('click', () => deleteUniversalOrder(order.id));
-  content.querySelector('.accept-order')?.addEventListener('click', async () => {
-    await updateOrderStatus(order.id, 'preparing');
-    order.status = 'preparing';
-    order.ticket_status = 'OPEN';
-    let items = getItemsForOrder(order.id);
-    try {
-      await printKOT(order, items);
-      showAdminToast(`Order #${formatDailyOrderNumber(order)} accepted! KOT printed for kitchen. 🍳`, 'success');
-    } catch(e) {
-      showAdminToast(`Order #${formatDailyOrderNumber(order)} accepted! Order placed on hold in preparation.`, 'success');
-    }
-    renderHoldOrdersPanel();
-    renderOrdersTable();
-    renderKitchenPanel();
-    renderOverview();
-    renderOrderDetail(order.id);
-  });
-  content.querySelector('.reject-order')?.addEventListener('click', async () => {
-    if (confirm(`Reject and cancel Order #${formatDailyOrderNumber(order)}?`)) {
-      await updateOrderStatus(order.id, 'cancelled');
-      order.status = 'cancelled';
-      order.ticket_status = 'CANCELLED';
-      showAdminToast(`Order #${formatDailyOrderNumber(order)} rejected.`, 'info');
-      renderHoldOrdersPanel();
-      renderOrdersTable();
-      renderOverview();
-      renderOrderDetail(order.id);
-    }
-  });
+  // Note: .accept-order, .reject-order, .ready-order, .deliver-order already invoke canonical inline handlers
+  // (handleAcceptOnlineOrder / handleRejectOnlineOrder / handleMarkOnlineOrderReady / handleCompleteOnlineOrder).
   content.querySelector('.prep-order')?.addEventListener('click', () => updateOrderStatus(order.id, 'preparing'));
-  content.querySelector('.ready-order')?.addEventListener('click', () => updateOrderStatus(order.id, 'ready'));
-  content.querySelector('.deliver-order')?.addEventListener('click', () => updateOrderStatus(order.id, 'delivered'));
   content.querySelector('.cancel-order')?.addEventListener('click', () => {
     if (confirm('Cancel this order?')) updateOrderStatus(order.id, 'cancelled');
   });
@@ -12475,14 +12580,42 @@ async function updateKitchenOrderStatus(orderId, newStatus, toastMsg) {
   try {
     const o = orders.find(x => String(x.id) === String(orderId));
     const prevStatus = o ? o.status : 'pending';
+    const nowIso = new Date().toISOString();
+    const shouldStampAccepted =
+      (newStatus === 'confirmed' || newStatus === 'preparing') &&
+      (!o || o.status === 'pending' || !o.accepted_at);
+    const patch = {
+      status: newStatus,
+      updated_at: nowIso,
+      ...(shouldStampAccepted ? { accepted_at: o?.accepted_at || nowIso } : {})
+    };
 
-    const { error } = await insforge.database
+    let { error } = await insforge.database
       .from('orders')
-      .update({ status: newStatus, updated_at: new Date().toISOString() })
+      .update(patch)
       .eq('id', orderId);
+    if (error && String(error.message || '').toLowerCase().includes('accepted_at') && 'accepted_at' in patch) {
+      delete patch.accepted_at;
+      const retry = await insforge.database
+        .from('orders')
+        .update(patch)
+        .eq('id', orderId);
+      error = retry.error;
+    }
     if (error) throw error;
 
-    if (o) o.status = newStatus;
+    if (o) {
+      o.status = newStatus;
+      o.updated_at = nowIso;
+      if (patch.accepted_at) o.accepted_at = patch.accepted_at;
+    }
+
+    await broadcastAndPersistOrderStatusNotification(o || { id: orderId }, newStatus, {
+      updatedAt: nowIso,
+      acceptedAt: patch.accepted_at || o?.accepted_at || null,
+      ticketStatus: o?.ticket_status || null,
+      deliveryStatus: o?.delivery_status || null
+    });
 
     // Track in bump history for 1-click recall
     kdsBumpHistory.push({

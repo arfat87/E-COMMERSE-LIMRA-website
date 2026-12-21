@@ -1616,7 +1616,7 @@ export function mountCashierPortal({
   };
 
   // ── Realtime Customer Status Broadcast Helper (Bug 2) ─────────────────────
-  const publishCashierOrderStatusRealtime = async (ord, newStatus, { ticketStatus, deliveryStatus } = {}) => {
+  const publishCashierOrderStatusRealtime = async (ord, newStatus, { ticketStatus, deliveryStatus, acceptedAt } = {}) => {
     if (!ord?.id) return;
     try {
       const { supabase } = await import('../lib/supabase.js');
@@ -1624,38 +1624,68 @@ export function mountCashierPortal({
       const orderId = ord.id;
       const orderNum = ord.order_number || String(orderId).slice(0, 6);
       const cleanPhone = String(ord.customer_phone || '').replace(/\D/g, '').slice(-10);
+      const normalizedStatus = String(newStatus || ord.status || 'pending').toLowerCase();
+      const nowIso = ord.updated_at || new Date().toISOString();
+      const resolvedDeliveryStatus = deliveryStatus !== undefined ? deliveryStatus : (ord.delivery_status || null);
+      const resolvedTicketStatus = ticketStatus !== undefined ? ticketStatus : (ord.ticket_status || null);
+      const resolvedAcceptedAt =
+        acceptedAt ||
+        ord.accepted_at ||
+        ((normalizedStatus === 'confirmed' || normalizedStatus === 'preparing') ? nowIso : null);
 
-      await supabase.realtime.publish(`order-updates:${orderId}`, 'order_status_updated', {
-        order_id: orderId,
-        order_number: orderNum,
-        status: newStatus,
-        ticket_status: ticketStatus || ord.ticket_status || null,
-        delivery_status: deliveryStatus || ord.delivery_status || null,
-        updated_at: new Date().toISOString()
-      });
+      const statusTitles = {
+        confirmed: ['Order Accepted!', `Your order #${orderNum} has been accepted by LIMRA Restaurant.`, 'order_confirmed'],
+        preparing: ['Order Accepted & Preparing', `The kitchen is preparing your order #${orderNum}.`, 'order_preparing'],
+        ready: ['Order Ready', `Your order #${orderNum} is freshly packed and ready!`, 'order_ready'],
+        out_for_delivery: ['Out for Delivery', `Your order #${orderNum} is on the way!`, 'out_for_delivery'],
+        delivered: ['Order Delivered', `Your order #${orderNum} has been delivered. Enjoy your meal!`, 'order_delivered'],
+        cancelled: ['Order Cancelled', `Your order #${orderNum} has been cancelled.`, 'order_rejected']
+      };
+      const [title, message, notifType] =
+        resolvedDeliveryStatus === 'assigned' && deliveryStatus === 'assigned'
+          ? ['Rider Assigned', `A delivery partner has been assigned to your order #${orderNum}.`, 'delivery_assigned']
+          : statusTitles[normalizedStatus] || [
+              'Order Updated',
+              `Your order #${orderNum} status is now ${normalizedStatus}.`,
+              'order_status'
+            ];
 
-      if (cleanPhone && cleanPhone !== '9999999999') {
-        const statusTitles = {
-          confirmed: ['Order Confirmed', `Your order #${orderNum} has been confirmed by the restaurant.`, 'order_confirmed'],
-          preparing: ['Preparing Your Order', `The kitchen is preparing your order #${orderNum}.`, 'order_preparing'],
-          ready: ['Order Ready', `Your order #${orderNum} is ready!`, 'order_ready'],
-          delivered: ['Order Completed', `Your order #${orderNum} has been completed.`, 'order_delivered'],
-          cancelled: ['Order Cancelled', `Your order #${orderNum} has been cancelled.`, 'order_rejected']
-        };
-        const [title, message, notifType] = statusTitles[String(newStatus || '').toLowerCase()] || [
-          'Order Updated',
-          `Your order #${orderNum} status is now ${newStatus}.`,
-          'order_status'
-        ];
-        await supabase.realtime.publish(`customer-notifications:${cleanPhone}`, 'notification_created', {
-          title,
-          message,
+      const publishes = [
+        supabase.realtime.publish(`order-updates:${orderId}`, 'order_status_updated', {
+          orderId,
+          id: orderId,
           order_id: orderId,
-          status: newStatus,
-          type: notifType,
-          created_at: new Date().toISOString()
-        });
+          order_number: orderNum,
+          status: normalizedStatus,
+          ticket_status: resolvedTicketStatus,
+          delivery_status: resolvedDeliveryStatus,
+          accepted_at: resolvedAcceptedAt,
+          updated_at: nowIso,
+          message
+        })
+      ];
+
+      if (cleanPhone.length === 10 && cleanPhone !== '9999999999') {
+        publishes.push(
+          supabase.realtime.publish(`customer-notifications:${cleanPhone}`, 'notification_created', {
+            orderId,
+            id: orderId,
+            order_id: orderId,
+            order_number: orderNum,
+            status: normalizedStatus,
+            ticket_status: resolvedTicketStatus,
+            delivery_status: resolvedDeliveryStatus,
+            accepted_at: resolvedAcceptedAt,
+            title,
+            message,
+            type: notifType,
+            created_at: nowIso,
+            updated_at: nowIso
+          })
+        );
       }
+
+      await Promise.allSettled(publishes);
     } catch (rtErr) {
       console.warn('[Cashier Realtime Publish Warning]:', rtErr?.message || rtErr);
     }
@@ -2382,10 +2412,12 @@ export function mountCashierPortal({
       let kotItems = itemsSnapshot;
       if (!state.activeOrderId && state.online) {
         const created = await createBackendOrder({ paymentMethod: 'cash', paymentStatus: 'unpaid' });
-        await staffFetch('/api/orders', {
+        const confirmedOrd = await staffFetch('/api/orders', {
           method: 'PATCH',
           body: { id: created.id, status: 'confirmed' }
         });
+        const mergedConfirmed = { ...created, ...(confirmedOrd && typeof confirmedOrd === 'object' ? confirmedOrd : {}) };
+        await publishCashierOrderStatusRealtime(mergedConfirmed, 'confirmed', { acceptedAt: mergedConfirmed.accepted_at });
         state.activeOrderId = created.id;
         state.activeOrderNumber = created.order_number;
         state.loadedOrderIds = [created.id];
@@ -4211,7 +4243,11 @@ export function mountCashierPortal({
                 closeModal();
                 toast(`✅ Hold Order #${orderNum} settled (${paymentMethod.toUpperCase()}) · Printing Bill…`);
                 await refreshOrdersAndTabs();
-                await publishCashierOrderStatusRealtime(settled || ord, 'delivered', { ticketStatus: 'CLOSED' });
+                await publishCashierOrderStatusRealtime(
+                  { ...ord, ...(settled && typeof settled === 'object' ? settled : {}), customer_phone: draft.customerPhone || ord.customer_phone },
+                  'delivered',
+                  { ticketStatus: 'CLOSED' }
+                );
                 await dispatchToPrintQueue({
                   order: {
                     ...(settled || ord),
@@ -4518,7 +4554,11 @@ export function mountCashierPortal({
               closeModal();
               toast(`✅ Hold Order #${ord.order_number || ''} confirmed & settled (${paymentMethod.toUpperCase()}) · Printing Bill…`);
               await refreshOrdersAndTabs();
-              await publishCashierOrderStatusRealtime(settled || ord, 'delivered', { ticketStatus: 'CLOSED' });
+              await publishCashierOrderStatusRealtime(
+                { ...ord, ...(settled && typeof settled === 'object' ? settled : {}) },
+                'delivered',
+                { ticketStatus: 'CLOSED' }
+              );
               await dispatchToPrintQueue({
                 order: {
                   ...(settled || ord),
@@ -4572,7 +4612,7 @@ export function mountCashierPortal({
             if (reason.length < 3) return toast('Enter a valid refund reason (min 3 chars).', true);
             try {
               const pinTag = authorizedBy ? `[REFUND_PIN_AUTH: ${authorizedBy.name || 'Manager'}]` : '';
-              await staffFetch('/api/orders', {
+              const refundedOrd = await staffFetch('/api/orders', {
                 method: 'PATCH',
                 body: {
                   id: ord.id,
@@ -4587,6 +4627,11 @@ export function mountCashierPortal({
                   idempotencyKey: makeIdempotencyKey('refund')
                 }
               });
+              await publishCashierOrderStatusRealtime(
+                { ...ord, ...(refundedOrd && typeof refundedOrd === 'object' ? refundedOrd : {}) },
+                'cancelled',
+                { ticketStatus: 'CANCELLED' }
+              );
               closeModal();
               toast(`Bill #${ord.order_number || ''} marked REFUNDED.`);
               await refreshOrdersAndTabs();
@@ -5193,7 +5238,8 @@ export function mountCashierPortal({
         btn.disabled = true;
         try {
           const updatedOrd = await staffFetch('/api/orders', { method: 'PATCH', body: { id: ord.id, status: 'confirmed' } });
-          await publishCashierOrderStatusRealtime(updatedOrd || ord, 'confirmed');
+          const mergedOrd = { ...ord, ...(updatedOrd && typeof updatedOrd === 'object' ? updatedOrd : {}) };
+          await publishCashierOrderStatusRealtime(mergedOrd, 'confirmed', { acceptedAt: mergedOrd.accepted_at });
           toast(`Order #${ord.order_number} confirmed!`);
           await refreshOrdersAndTabs();
           if (allowed('cashier.kot_print')) {
@@ -5237,7 +5283,11 @@ export function mountCashierPortal({
                     notes: `${ord.notes || ''} [CANCEL_REASON: ${reason}]`.trim()
                   }
                 });
-                await publishCashierOrderStatusRealtime(cancelledOrd || ord, 'cancelled', { ticketStatus: 'CANCELLED' });
+                await publishCashierOrderStatusRealtime(
+                  { ...ord, ...(cancelledOrd && typeof cancelledOrd === 'object' ? cancelledOrd : {}) },
+                  'cancelled',
+                  { ticketStatus: 'CANCELLED' }
+                );
                 closeModal();
                 toast(`Order #${ord.order_number} cancelled.`);
                 await refreshOrdersAndTabs();
@@ -5356,6 +5406,11 @@ export function mountCashierPortal({
                           idempotencyKey: makeIdempotencyKey('tbl-settle')
                         }
                       });
+                      await publishCashierOrderStatusRealtime(
+                        { ...ord, ...(lastSettled && typeof lastSettled === 'object' ? lastSettled : {}) },
+                        'delivered',
+                        { ticketStatus: 'CLOSED' }
+                      );
                     }
                     closeModal();
                     toast(`Table ${tState.table} settled (${inr(combinedTotal)})!`);
@@ -5508,6 +5563,10 @@ export function mountCashierPortal({
         if (!sel.value) return;
         try {
           await deliveryAction('assign_partner', { orderId: sel.dataset.assignOrd, partnerId: sel.value });
+          const assignedOrd = orders.find((x) => String(x.id) === String(sel.dataset.assignOrd));
+          if (assignedOrd) {
+            await publishCashierOrderStatusRealtime(assignedOrd, assignedOrd.status || 'confirmed', { deliveryStatus: 'assigned' });
+          }
           toast('Delivery partner assigned');
           await loadDispatchData();
           renderDispatchTab(container);

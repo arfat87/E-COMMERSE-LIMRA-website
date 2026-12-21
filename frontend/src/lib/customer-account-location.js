@@ -22,6 +22,8 @@ export const DEFAULT_DELIVERY_PRICING = Object.freeze({
   min_delivery_fee: 10,
   max_delivery_distance_km: 15,
   free_delivery_above: 0,
+  min_order_above_5km: 500,
+  min_order_above_10km: 1500,
   late_night_enabled: true,
   late_night_start_hour: 22,
   late_night_end_hour: 5,
@@ -77,6 +79,8 @@ export function normalizeDeliveryPricingConfig(raw) {
     min_delivery_fee: Math.max(0, toFiniteNumber(src.min_delivery_fee, DEFAULT_DELIVERY_PRICING.min_delivery_fee)),
     max_delivery_distance_km: Math.max(1, toFiniteNumber(src.max_delivery_distance_km, DEFAULT_DELIVERY_PRICING.max_delivery_distance_km)),
     free_delivery_above: Math.max(0, toFiniteNumber(src.free_delivery_above, DEFAULT_DELIVERY_PRICING.free_delivery_above)),
+    min_order_above_5km: Math.max(0, toFiniteNumber(src.min_order_above_5km, DEFAULT_DELIVERY_PRICING.min_order_above_5km)),
+    min_order_above_10km: Math.max(0, toFiniteNumber(src.min_order_above_10km, DEFAULT_DELIVERY_PRICING.min_order_above_10km)),
     late_night_enabled: src.late_night_enabled !== undefined ? Boolean(src.late_night_enabled) : DEFAULT_DELIVERY_PRICING.late_night_enabled,
     late_night_start_hour: Math.min(23, Math.max(0, Math.floor(toFiniteNumber(src.late_night_start_hour, DEFAULT_DELIVERY_PRICING.late_night_start_hour)))),
     late_night_end_hour: Math.min(23, Math.max(0, Math.floor(toFiniteNumber(src.late_night_end_hour, DEFAULT_DELIVERY_PRICING.late_night_end_hour)))),
@@ -121,6 +125,66 @@ export function isLateNightIst(nowDate = new Date(), startHour = 22, endHour = 5
     return istHour >= s || istHour < e;
   }
   return istHour >= s && istHour < e;
+}
+
+/**
+ * Evaluates distance-based minimum FOOD order subtotal requirements
+ * (strictly excluding delivery fee, late-night surcharge, and taxes).
+ * Mirrors `backend/api/lib/delivery-pricing.js` identically.
+ */
+export function evaluateDistanceMinimumOrder({
+  distanceKm = null,
+  foodSubtotal = 0,
+  config = DEFAULT_DELIVERY_PRICING
+} = {}) {
+  const cfg = normalizeDeliveryPricingConfig(config);
+  const hasValidDistance =
+    distanceKm !== null &&
+    distanceKm !== undefined &&
+    distanceKm !== '' &&
+    Number.isFinite(Number(distanceKm)) &&
+    Number(distanceKm) >= 0;
+
+  const rawDist = hasValidDistance ? Number(distanceKm) : null;
+  const roundedDist = rawDist !== null ? Math.round(rawDist * 10) / 10 : null;
+  const numericFoodSubtotal = Math.max(0, Math.round((Number(foodSubtotal) || 0) * 100) / 100);
+
+  let requiredMin = 0;
+  let tierLabel = 'Within 5 km';
+  let tierKey = 'standard';
+  let thresholdKm = 0;
+
+  if (rawDist !== null && rawDist > 10) {
+    requiredMin = Number(cfg.min_order_above_10km ?? 1500);
+    tierLabel = 'Beyond 10 km';
+    tierKey = 'above_10km';
+    thresholdKm = 10;
+  } else if (rawDist !== null && rawDist > 5) {
+    requiredMin = Number(cfg.min_order_above_5km ?? 500);
+    tierLabel = 'Beyond 5 km';
+    tierKey = 'above_5km';
+    thresholdKm = 5;
+  }
+
+  const allowed = requiredMin <= 0 ? true : numericFoodSubtotal >= requiredMin;
+  const shortfall = Math.max(0, Math.round((requiredMin - numericFoodSubtotal) * 100) / 100);
+  const message = !allowed
+    ? `Minimum food order of ₹${requiredMin} (excluding delivery charge) is required for delivery beyond ${thresholdKm} km. Add ₹${shortfall} more.`
+    : requiredMin > 0
+      ? `Order acceptable for delivery (${roundedDist.toFixed(1)} km)`
+      : '';
+
+  return {
+    allowed,
+    requiredMin,
+    foodSubtotal: numericFoodSubtotal,
+    shortfall,
+    distanceKm: roundedDist,
+    tierLabel,
+    tierKey,
+    thresholdKm,
+    message
+  };
 }
 
 /**

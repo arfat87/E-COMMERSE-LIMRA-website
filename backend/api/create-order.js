@@ -3,7 +3,12 @@ import { supabase } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { calculateOrderBilling, safeNum } from "./lib/billing-engine.js";
 import { applyCorsAndHandleOptions } from "./lib/api-response.js";
-import { getDeliveryPricingAndMedia, computeDistanceDeliveryFee } from "./lib/delivery-pricing.js";
+import {
+  DEFAULT_DELIVERY_PRICING,
+  getDeliveryPricingAndMedia,
+  computeDistanceDeliveryFee,
+  evaluateDistanceMinimumOrder
+} from "./lib/delivery-pricing.js";
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -172,8 +177,9 @@ export default async function handler(req, res) {
 
       const explicitDeliveryFee = req.body?.deliveryFee ?? req.body?.delivery_fee;
       const explicitLateNightFee = safeNum(req.body?.lateNightFee ?? req.body?.late_night_fee, 0);
-      const rawLat = req.body?.latitude;
-      const rawLng = req.body?.longitude;
+      const gpsTagMatch = String(req.body?.notes || "").match(/\[GPS:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\]/i);
+      const rawLat = req.body?.latitude ?? (gpsTagMatch ? gpsTagMatch[1] : null);
+      const rawLng = req.body?.longitude ?? (gpsTagMatch ? gpsTagMatch[2] : null);
       const rawDist = req.body?.distance_km ?? req.body?.distanceKm;
       const orderType = String(req.body?.orderType || req.body?.order_type || "delivery").toLowerCase();
 
@@ -181,24 +187,61 @@ export default async function handler(req, res) {
       const hasExplicitDeliveryFee =
         explicitDeliveryFee !== undefined && explicitDeliveryFee !== null && explicitDeliveryFee !== "";
 
-      if (
-        orderType === "delivery" &&
-        !hasExplicitDeliveryFee &&
-        ((rawLat != null && rawLng != null && Number.isFinite(Number(rawLat)) && Number.isFinite(Number(rawLng))) ||
-          (rawDist != null && Number.isFinite(Number(rawDist))))
-      ) {
+      const hasCoords =
+        rawLat != null &&
+        rawLng != null &&
+        rawLat !== "" &&
+        rawLng !== "" &&
+        Number.isFinite(Number(rawLat)) &&
+        Number.isFinite(Number(rawLng));
+      const hasRawDist =
+        rawDist != null &&
+        rawDist !== "" &&
+        Number.isFinite(Number(rawDist)) &&
+        Number(rawDist) >= 0;
+
+      if (orderType === "delivery" && (hasCoords || hasRawDist)) {
+        let activeDeliveryPricing = DEFAULT_DELIVERY_PRICING;
         try {
           const { deliveryPricing } = await getDeliveryPricingAndMedia(supabase);
-          const preSub = validatedItems.reduce((s, it) => s + it.quantity * it.unit_price, 0);
-          const calc = computeDistanceDeliveryFee({
-            latitude: rawLat != null ? Number(rawLat) : null,
-            longitude: rawLng != null ? Number(rawLng) : null,
-            distanceKm: rawDist != null ? Number(rawDist) : null,
-            subtotal: preSub,
-            config: deliveryPricing
-          });
-          deliveryFee = calc.totalDeliveryFee;
+          if (deliveryPricing) activeDeliveryPricing = deliveryPricing;
         } catch {}
+
+        const preSub = Math.round(
+          validatedItems.reduce((s, it) => s + it.quantity * it.unit_price, 0) * 100
+        ) / 100;
+        const calc = computeDistanceDeliveryFee({
+          latitude: hasCoords ? Number(rawLat) : null,
+          longitude: hasCoords ? Number(rawLng) : null,
+          distanceKm: hasCoords ? null : Number(rawDist),
+          subtotal: preSub,
+          config: activeDeliveryPricing
+        });
+
+        if (calc.distanceKm !== null && calc.distanceKm > 5) {
+          const minOrderCheck = evaluateDistanceMinimumOrder({
+            distanceKm: calc.distanceKm,
+            foodSubtotal: preSub,
+            config: activeDeliveryPricing
+          });
+          if (!minOrderCheck.allowed) {
+            return res.status(400).json({
+              success: false,
+              code: "MIN_ORDER_DISTANCE_NOT_MET",
+              error: `Minimum food order of ₹${minOrderCheck.requiredMin} (excluding delivery charge) is required for delivery beyond ${minOrderCheck.distanceKm > 10 ? 10 : 5} km. Add ₹${minOrderCheck.shortfall} more.`,
+              details: {
+                distanceKm: minOrderCheck.distanceKm,
+                requiredMin: minOrderCheck.requiredMin,
+                currentSubtotal: minOrderCheck.foodSubtotal,
+                shortfall: minOrderCheck.shortfall
+              }
+            });
+          }
+        }
+
+        if (!hasExplicitDeliveryFee) {
+          deliveryFee = calc.totalDeliveryFee;
+        }
       }
 
       const hasTax = req.body?.include_tax || req.body?.tax || req.body?.cgstRate !== undefined || (typeof req.body?.notes === 'string' && req.body.notes.includes('GST')) || Boolean(req.body?.order_id);

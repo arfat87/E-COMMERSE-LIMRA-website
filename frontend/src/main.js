@@ -24,6 +24,7 @@ import {
   normalizeWebsiteMedia,
   isLateNightIst,
   parseValidGpsPair,
+  evaluateDistanceMinimumOrder,
   computeDistanceDeliveryFee,
   matchDeliveryAreaFromText,
   formatHeaderLocationSummary,
@@ -453,6 +454,60 @@ function getDeliveryCharge() {
   return calc.totalDeliveryFee;
 }
 
+const ACTIVE_LIVE_ORDER_STORAGE_KEY = 'limra_active_live_order';
+
+function normalizeCleanPhone10(rawPhone) {
+  const digits = String(rawPhone || '').replace(/\D/g, '').slice(-10);
+  return digits.length === 10 ? digits : '';
+}
+
+function evaluateCartDistanceMinOrder(distanceKm, foodSubtotal = getCartSubtotal()) {
+  return evaluateDistanceMinimumOrder({
+    distanceKm,
+    foodSubtotal,
+    config: liveDeliveryPricing
+  });
+}
+
+function renderDistanceMinOrderBanner(el, minEval, { isDeliveryMode = true, withinRange = true } = {}) {
+  if (!el) return;
+  if (!isDeliveryMode || !withinRange || !minEval || !(Number(minEval.requiredMin) > 0)) {
+    el.classList.add('hidden');
+    el.classList.remove('is-blocked', 'is-accepted');
+    el.innerHTML = '';
+    return;
+  }
+
+  el.classList.remove('hidden');
+  const distNum = Number(minEval.distanceKm || 0);
+  const tierKm = Number(minEval.thresholdKm || (distNum > 10 ? 10 : 5));
+  const reqFormatted = Math.round(Number(minEval.requiredMin || 0)).toLocaleString('en-IN');
+
+  if (!minEval.allowed) {
+    const shortfallFormatted = Math.ceil(Number(minEval.shortfall || 0)).toLocaleString('en-IN');
+    const foodFormatted = Math.round(Number(minEval.foodSubtotal || 0)).toLocaleString('en-IN');
+    el.classList.remove('is-accepted');
+    el.classList.add('is-blocked');
+    el.innerHTML = `
+      <span class="shrink-0 text-sm leading-none mt-0.5">⚠️</span>
+      <div class="min-w-0">
+        <div>Minimum ₹${reqFormatted} food order required (excluding delivery charge) for delivery beyond ${tierKm} km — <strong>Add ₹${shortfallFormatted} more</strong></div>
+        <div class="text-[10px] opacity-80 mt-0.5">Food subtotal: ₹${foodFormatted} · Delivery distance: ${distNum.toFixed(1)} km</div>
+      </div>
+    `;
+  } else {
+    el.classList.remove('is-blocked');
+    el.classList.add('is-accepted');
+    el.innerHTML = `
+      <span class="shrink-0 text-sm leading-none mt-0.5">✅</span>
+      <div class="min-w-0">
+        <div>✅ Order Acceptable for delivery (${distNum.toFixed(1)} km)</div>
+        <div class="text-[10px] opacity-85 mt-0.5">Meets ₹${reqFormatted} minimum food order (excluding delivery charge)</div>
+      </div>
+    `;
+  }
+}
+
 function updateProfileDeliveryFeeDisplay(area) {
   const badge = document.getElementById('profile-delivery-fee-badge');
   const amountSpan = document.getElementById('profile-delivery-charge-amount');
@@ -774,15 +829,18 @@ function updateCartUI() {
 
   // Sync Floating App Quick Cart Pill
   const floatingBar = document.getElementById('floating-cart-bar');
+  const liveOrderBarEl = document.getElementById('live-order-status-bar');
   if (floatingBar) {
     if (count > 0) {
       floatingBar.classList.add('visible');
+      liveOrderBarEl?.classList.add('above-cart-bar');
       const countEl = document.getElementById('floating-cart-count');
       const amtEl = document.getElementById('floating-cart-amount');
       if (countEl) countEl.textContent = `${count} ${count === 1 ? 'ITEM' : 'ITEMS'} IN CART`;
       if (amtEl) amtEl.textContent = formatBillAmount(total);
     } else {
       floatingBar.classList.remove('visible');
+      liveOrderBarEl?.classList.remove('above-cart-bar');
     }
   }
 
@@ -873,6 +931,41 @@ function updateCartUI() {
     }
   }
 
+  const distanceMinEval = (isDelivery && feeCalc.withinRange && feeCalc.distanceKm > 5)
+    ? evaluateCartDistanceMinOrder(feeCalc.distanceKm, subtotal)
+    : null;
+  renderDistanceMinOrderBanner(
+    document.getElementById('cart-address-min-order-banner'),
+    distanceMinEval,
+    { isDeliveryMode: isDelivery, withinRange: feeCalc.withinRange }
+  );
+  renderDistanceMinOrderBanner(
+    document.getElementById('cart-checkout-min-order-banner'),
+    distanceMinEval,
+    { isDeliveryMode: isDelivery, withinRange: feeCalc.withinRange }
+  );
+
+  // Dynamically refresh open location/map preview banners when cart subtotal changes
+  if (typeof pendingBlinkitLocation !== 'undefined' && pendingBlinkitLocation) {
+    renderBlinkitPreviewCard(pendingBlinkitLocation);
+  }
+  if (mapSelectedLat !== null && mapSelectedLng !== null && isDelivery) {
+    const mapMinCalc = computeDistanceDeliveryFee({
+      latitude: mapSelectedLat,
+      longitude: mapSelectedLng,
+      subtotal,
+      config: liveDeliveryPricing
+    });
+    const mapMinEval = mapMinCalc.withinRange && mapMinCalc.distanceKm > 5
+      ? evaluateCartDistanceMinOrder(mapMinCalc.distanceKm, subtotal)
+      : null;
+    renderDistanceMinOrderBanner(
+      document.getElementById('map-min-order-banner'),
+      mapMinEval,
+      { isDeliveryMode: true, withinRange: mapMinCalc.withinRange }
+    );
+  }
+
   // Step 5 Confirmation Breakdown
   const confSub = document.getElementById('confirm-subtotal');
   if (confSub) confSub.textContent = (Number(subtotal) || 0).toFixed(2);
@@ -900,6 +993,14 @@ function updateCartUI() {
     placeBtn.style.opacity = '0.65';
     placeBtn.style.cursor = 'not-allowed';
     placeBtn.innerHTML = `⚠️ Outside ${feeCalc.maxDistanceKm} km Delivery Range — Switch to Pickup`;
+  } else if (placeBtn && isDelivery && distanceMinEval && !distanceMinEval.allowed) {
+    placeBtn.disabled = true;
+    placeBtn.style.opacity = '0.65';
+    placeBtn.style.cursor = 'not-allowed';
+    const tierKm = Number(distanceMinEval.thresholdKm || (distanceMinEval.distanceKm > 10 ? 10 : 5));
+    const reqFmt = Math.round(Number(distanceMinEval.requiredMin || 0)).toLocaleString('en-IN');
+    const shortFmt = Math.ceil(Number(distanceMinEval.shortfall || 0)).toLocaleString('en-IN');
+    placeBtn.innerHTML = `⚠️ Add ₹${shortFmt} More Food (Min ₹${reqFmt} for &gt;${tierKm} km)`;
   } else if (placeBtn) {
     placeBtn.disabled = false;
     placeBtn.style.opacity = '';
@@ -2991,6 +3092,14 @@ document.addEventListener('DOMContentLoaded', () => {
             mapOutBox.classList.toggle('hidden', mapFeeCalc.withinRange);
             mapOutTxt.textContent = `⚠️ ${mapFeeCalc.distanceKm.toFixed(1)} km exceeds max ${mapFeeCalc.maxDistanceKm} km range.`;
           }
+          const mapMinEval = mapFeeCalc.withinRange && mapFeeCalc.distanceKm > 5
+            ? evaluateCartDistanceMinOrder(mapFeeCalc.distanceKm, getCartSubtotal())
+            : null;
+          renderDistanceMinOrderBanner(
+            document.getElementById('map-min-order-banner'),
+            mapMinEval,
+            { isDeliveryMode: true, withinRange: mapFeeCalc.withinRange }
+          );
         }
         if (confirmBtn) {
           confirmBtn.disabled = !mapFeeCalc.withinRange;
@@ -3727,13 +3836,88 @@ document.addEventListener('DOMContentLoaded', () => {
   const orderTrackingStore = new AntigravityStore({
     activeOrderId: null,
     orderNumber: '',
+    phone: '',
     status: 'pending',
-    isTracking: false
+    deliveryStatus: null,
+    acceptedAt: null,
+    updatedAt: null,
+    isTracking: false,
+    hasActiveOrder: false,
+    barDismissed: false,
+    orderData: null
   });
 
   let orderRealtimeChannel = null;
   let orderTrackingPollId = null;
   let orderRealtimeOff = null;
+  let orderNotifRealtimeOff = null;
+  let orderTrackingVisibilityBound = false;
+  const lastAnnouncedStageByOrder = new Map();
+
+  function saveActiveLiveOrderToStorage(state) {
+    if (!state?.activeOrderId) return;
+    try {
+      const compactData = state.orderData
+        ? {
+            id: state.orderData.id || state.activeOrderId,
+            order_number: state.orderData.order_number || state.orderNumber,
+            customer_phone: state.orderData.customer_phone || state.phone || '',
+            status: state.status || state.orderData.status || 'pending',
+            delivery_status: state.deliveryStatus ?? state.orderData.delivery_status ?? null,
+            payment_status: state.orderData.payment_status || 'unpaid',
+            payment_method: state.orderData.payment_method || 'cash',
+            order_type: state.orderData.order_type || 'delivery',
+            delivery_address: state.orderData.delivery_address || '',
+            total_amount: state.orderData.total_amount || 0,
+            items: Array.isArray(state.orderData.items)
+              ? state.orderData.items.slice(0, 20)
+              : (Array.isArray(state.orderData.order_items) ? state.orderData.order_items.slice(0, 20) : []),
+            accepted_at: state.acceptedAt || state.orderData.accepted_at || null,
+            updated_at: state.updatedAt || state.orderData.updated_at || new Date().toISOString()
+          }
+        : null;
+      localStorage.setItem(ACTIVE_LIVE_ORDER_STORAGE_KEY, JSON.stringify({
+        id: state.activeOrderId,
+        orderNumber: state.orderNumber || compactData?.order_number || 'N/A',
+        phone: normalizeCleanPhone10(state.phone || compactData?.customer_phone || getActiveCustomerPhone()),
+        status: state.status || 'pending',
+        deliveryStatus: state.deliveryStatus ?? null,
+        acceptedAt: state.acceptedAt || null,
+        updatedAt: state.updatedAt || new Date().toISOString(),
+        savedAt: Date.now(),
+        orderData: compactData
+      }));
+    } catch (e) {}
+  }
+
+  function loadActiveLiveOrderFromStorage() {
+    try {
+      const raw = localStorage.getItem(ACTIVE_LIVE_ORDER_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      if (!parsed || !parsed.id) return null;
+      const stage = resolveCanonicalTrackingStage(parsed.status, parsed.deliveryStatus);
+      const ageMs = Date.now() - Number(parsed.savedAt || 0);
+      // Drop stale terminal orders (> 20 min) or very old abandoned orders (> 12 hours)
+      if ((stage === 'delivered' || stage === 'cancelled') && ageMs > 20 * 60 * 1000) {
+        localStorage.removeItem(ACTIVE_LIVE_ORDER_STORAGE_KEY);
+        return null;
+      }
+      if (ageMs > 12 * 60 * 60 * 1000) {
+        localStorage.removeItem(ACTIVE_LIVE_ORDER_STORAGE_KEY);
+        return null;
+      }
+      return parsed;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function clearActiveLiveOrderStorage() {
+    try {
+      localStorage.removeItem(ACTIVE_LIVE_ORDER_STORAGE_KEY);
+    } catch (e) {}
+  }
 
   function resolveCanonicalTrackingStage(rawStatus, rawDeliveryStatus = null) {
     const st = String(rawStatus || 'pending').toLowerCase().replace(/\s+/g, '_').trim();
@@ -3747,28 +3931,164 @@ document.addEventListener('DOMContentLoaded', () => {
     return 'pending';
   }
 
-  async function subscribeToOrderUpdates(orderId, orderNumber, orderData = null) {
-    // Gracefully handle null or placeholder IDs to prevent websocket failures
-    if (!orderId || orderId === '#N/A' || orderId === 'null' || orderId === 'undefined') {
-      console.warn('[RealtimeTracking] Invalid tracking reference ID:', orderId);
-      orderTrackingStore.state = {
-        activeOrderId: null,
-        orderNumber: orderNumber || 'N/A',
-        isTracking: false,
-        status: 'pending',
-        deliveryStatus: null,
-        orderData: null
-      };
-      return;
+  function extractStatusFromNotificationPayload(payload) {
+    if (!payload || typeof payload !== 'object') return null;
+    if (payload.status) return payload.status;
+    const nType = String(payload.type || '').toLowerCase();
+    if (nType === 'order_confirmed' || nType === 'order_accepted') return 'confirmed';
+    if (nType === 'order_preparing') return 'preparing';
+    if (nType === 'order_ready') return 'ready';
+    if (nType === 'out_for_delivery') return 'out_for_delivery';
+    if (nType === 'delivered') return 'delivered';
+    if (nType === 'order_rejected' || nType === 'order_cancelled') return 'cancelled';
+    return null;
+  }
+
+  async function fetchTrackedOrderStatusSafe(orderId, cleanPhone) {
+    const phone10 = normalizeCleanPhone10(cleanPhone);
+    // 1. Primary RLS-safe guest & logged-in tracking endpoint
+    if (orderId && phone10.length === 10) {
+      try {
+        const res = await fetch(
+          resolveApiUrl(`/api/orders?trackId=${encodeURIComponent(orderId)}&phone=${encodeURIComponent(phone10)}`),
+          { cache: 'no-store' }
+        );
+        if (res.ok) {
+          const json = await res.json().catch(() => null);
+          const tracked = json?.data || json?.order || null;
+          if (tracked && tracked.id) {
+            return tracked;
+          }
+        }
+      } catch (e) {
+        console.warn('[RealtimeTracking] RLS-safe track endpoint error:', e?.message || e);
+      }
     }
 
+    // 2. Fallback direct query only if phone is unavailable
+    if (orderId) {
+      try {
+        const { data, error } = await insforge.database
+          .from('orders')
+          .select('id, order_number, status, delivery_status, payment_status, ticket_status, order_type, accepted_at, updated_at, created_at')
+          .eq('id', orderId)
+          .maybeSingle();
+        if (!error && data) return data;
+      } catch (e) {}
+    }
+    return null;
+  }
+
+  function applyLiveOrderStatusPatch(nextStatus, nextDeliveryStatus = null, extraPatch = null) {
+    const prev = orderTrackingStore.state;
+    if (!prev?.activeOrderId) return;
+
+    const mergedData = extraPatch
+      ? { ...(prev.orderData || {}), ...extraPatch }
+      : prev.orderData;
+    const effectiveStatus = nextStatus || mergedData?.status || prev.status || 'pending';
+    const effectiveDeliveryStatus = nextDeliveryStatus !== undefined && nextDeliveryStatus !== null
+      ? nextDeliveryStatus
+      : (mergedData?.delivery_status ?? prev.deliveryStatus ?? null);
+    const effectiveAcceptedAt = extraPatch?.accepted_at || mergedData?.accepted_at || prev.acceptedAt || null;
+    const effectiveUpdatedAt = extraPatch?.updated_at || mergedData?.updated_at || new Date().toISOString();
+
+    const prevStage = resolveCanonicalTrackingStage(prev.status, prev.deliveryStatus);
+    const nextStage = resolveCanonicalTrackingStage(effectiveStatus, effectiveDeliveryStatus);
+    const stageOrder = ['pending', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'];
+    const prevIdx = stageOrder.indexOf(prevStage);
+    const nextIdx = stageOrder.indexOf(nextStage);
+    const orderNum = prev.orderNumber || mergedData?.order_number || 'N/A';
+
+    const statusChanged =
+      effectiveStatus !== prev.status ||
+      effectiveDeliveryStatus !== prev.deliveryStatus ||
+      nextStage !== prevStage;
+
+    const nextState = {
+      ...prev,
+      status: effectiveStatus,
+      deliveryStatus: effectiveDeliveryStatus,
+      acceptedAt: effectiveAcceptedAt,
+      updatedAt: effectiveUpdatedAt,
+      hasActiveOrder: true,
+      barDismissed: statusChanged && nextStage !== 'pending' ? false : prev.barDismissed,
+      orderData: mergedData
+    };
+
+    orderTrackingStore.state = nextState;
+    saveActiveLiveOrderToStorage(nextState);
+
+    const lastAnnounced = lastAnnouncedStageByOrder.get(String(prev.activeOrderId)) || prevStage;
+    const lastAnnouncedIdx = stageOrder.indexOf(lastAnnounced);
+    let announced = false;
+
+    // Trigger unmistakable live "Order Accepted!" alerts when transitioning from pending -> confirmed OR preparing
+    if (nextStage !== lastAnnounced) {
+      if ((nextStage === 'confirmed' || (nextStage === 'preparing' && lastAnnouncedIdx < 1)) && lastAnnouncedIdx < 1) {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+        announced = true;
+        playCustomerNotificationChime();
+        showToast(`✅ Order #${orderNum} Accepted by LIMRA Restaurant!`, 'success', 6000);
+        showCustomerNotificationToast(
+          '✅ Order Accepted!',
+          `✅ Order #${orderNum} Accepted by LIMRA Restaurant! Preparing your food...`
+        );
+      } else if (nextStage === 'preparing' && lastAnnouncedIdx < 2) {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+        announced = true;
+        playCustomerNotificationChime();
+        showToast(`👨‍🍳 Order #${orderNum} is now being prepared in LIMRA Kitchen!`, 'success', 4500);
+      } else if (nextStage === 'ready' && lastAnnouncedIdx < 3) {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+        announced = true;
+        playCustomerNotificationChime();
+        showToast(`📦 Order #${orderNum} is freshly packed and ready!`, 'success', 4500);
+      } else if (nextStage === 'out_for_delivery' && lastAnnouncedIdx < 4) {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+        announced = true;
+        playCustomerNotificationChime();
+        showToast(`🛵 Order #${orderNum} is Out for Delivery!`, 'success', 5000);
+      } else if (nextStage === 'delivered' && lastAnnounced !== 'delivered') {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+        announced = true;
+        playCustomerNotificationChime();
+        showToast(`🎉 Order #${orderNum} Delivered! Enjoy your meal from LIMRA!`, 'success', 5500);
+      } else if (nextStage === 'cancelled' && lastAnnounced !== 'cancelled') {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+        announced = true;
+        showToast(`❌ Order #${orderNum} was cancelled.`, 'error', 5500);
+      } else if (nextIdx > lastAnnouncedIdx) {
+        lastAnnouncedStageByOrder.set(String(prev.activeOrderId), nextStage);
+      }
+    }
+
+    // Auto-refresh "My Orders" history list live on any transition
+    if (statusChanged && typeof loadUserHistory === 'function' && (currentUser || prev.phone)) {
+      loadUserHistory().catch(() => {});
+    }
+
+    // Stop polling cleanly once terminal (delivered or cancelled)
+    if (nextStage === 'delivered' || nextStage === 'cancelled') {
+      stopOrderTrackingStreams({ keepBar: true });
+    }
+
+    return { changed: statusChanged, announced };
+  }
+
+  function stopOrderTrackingStreams({ keepBar = true } = {}) {
     if (orderRealtimeOff) {
       try { orderRealtimeOff(); } catch (e) {}
       orderRealtimeOff = null;
     }
+    if (orderNotifRealtimeOff) {
+      try { orderNotifRealtimeOff(); } catch (e) {}
+      orderNotifRealtimeOff = null;
+    }
     if (orderRealtimeChannel) {
+      const channelName = `order-updates:${orderRealtimeChannel}`;
       try {
-        await insforge.realtime.unsubscribe(`order-updates:${orderRealtimeChannel}`);
+        insforge.realtime.unsubscribe(channelName);
       } catch (e) {}
       orderRealtimeChannel = null;
     }
@@ -3776,59 +4096,205 @@ document.addEventListener('DOMContentLoaded', () => {
       clearInterval(orderTrackingPollId);
       orderTrackingPollId = null;
     }
+    if (!keepBar) {
+      clearActiveLiveOrderStorage();
+      orderTrackingStore.state = {
+        ...orderTrackingStore.state,
+        isTracking: false,
+        hasActiveOrder: false,
+        barDismissed: true
+      };
+    }
+  }
+
+  function openOrderTrackingModal() {
+    const prev = orderTrackingStore.state;
+    if (!prev?.activeOrderId) return;
+    orderTrackingStore.state = {
+      ...prev,
+      isTracking: true
+    };
+  }
+
+  function closeOrderTrackingModal() {
+    const prev = orderTrackingStore.state;
+    orderTrackingStore.state = {
+      ...prev,
+      isTracking: false
+    };
+  }
+
+  function renderFloatingLiveOrderBar(state) {
+    const bar = document.getElementById('live-order-status-bar');
+    if (!bar) return;
+
+    const shouldShow = Boolean(state?.hasActiveOrder && state?.activeOrderId && !state?.barDismissed);
+    if (!shouldShow) {
+      bar.classList.remove('visible');
+      return;
+    }
+
+    const stage = resolveCanonicalTrackingStage(
+      state.status,
+      state.deliveryStatus || state.orderData?.delivery_status
+    );
+    const num = state.orderNumber || state.orderData?.order_number || 'Order';
+
+    const iconEl = document.getElementById('live-order-bar-icon');
+    const dotEl = document.getElementById('live-order-bar-dot');
+    const titleEl = document.getElementById('live-order-bar-title');
+    const subEl = document.getElementById('live-order-bar-sub');
+
+    bar.classList.remove('state-accepted', 'state-preparing', 'state-out', 'state-cancelled');
+    if (dotEl) {
+      dotEl.className = 'w-2 h-2 rounded-full animate-ping shrink-0';
+    }
+
+    if (stage === 'confirmed') {
+      bar.classList.add('state-accepted');
+      if (iconEl) iconEl.textContent = '✅';
+      if (dotEl) dotEl.classList.add('bg-emerald-200');
+      if (titleEl) titleEl.textContent = `✅ Order #${num} Accepted!`;
+      if (subEl) subEl.textContent = 'Accepted by LIMRA! Preparing your food...';
+    } else if (stage === 'preparing') {
+      bar.classList.add('state-accepted');
+      if (iconEl) iconEl.textContent = '👨‍🍳';
+      if (dotEl) dotEl.classList.add('bg-emerald-200');
+      if (titleEl) titleEl.textContent = `✅ Order #${num} Accepted · Cooking Now!`;
+      if (subEl) subEl.textContent = 'LIMRA chefs are preparing your dishes hot & fresh';
+    } else if (stage === 'ready') {
+      bar.classList.add('state-preparing');
+      if (iconEl) iconEl.textContent = '📦';
+      if (dotEl) dotEl.classList.add('bg-teal-200');
+      if (titleEl) titleEl.textContent = `✅ Order #${num} Ready!`;
+      if (subEl) subEl.textContent = 'Freshly packed & ready at LIMRA counter';
+    } else if (stage === 'out_for_delivery') {
+      bar.classList.add('state-out');
+      if (iconEl) iconEl.textContent = '🛵';
+      if (dotEl) dotEl.classList.add('bg-indigo-200');
+      if (titleEl) titleEl.textContent = `🛵 Order #${num} Out for Delivery!`;
+      if (subEl) subEl.textContent = 'Rider is on the way to your location';
+    } else if (stage === 'delivered') {
+      bar.classList.add('state-accepted');
+      if (iconEl) iconEl.textContent = '🎉';
+      if (dotEl) dotEl.className = 'w-2 h-2 rounded-full bg-emerald-200 shrink-0';
+      if (titleEl) titleEl.textContent = `🎉 Order #${num} Delivered!`;
+      if (subEl) subEl.textContent = 'Enjoy your delicious meal from LIMRA!';
+    } else if (stage === 'cancelled') {
+      bar.classList.add('state-cancelled');
+      if (iconEl) iconEl.textContent = '❌';
+      if (dotEl) dotEl.className = 'w-2 h-2 rounded-full bg-red-200 shrink-0';
+      if (titleEl) titleEl.textContent = `❌ Order #${num} Cancelled`;
+      if (subEl) subEl.textContent = 'Tap Track Live for support help';
+    } else {
+      if (iconEl) iconEl.textContent = '🕒';
+      if (dotEl) dotEl.classList.add('bg-amber-300');
+      if (titleEl) titleEl.textContent = `🕒 Order #${num} Sent to Kitchen`;
+      if (subEl) subEl.textContent = 'Waiting for LIMRA to accept — live sync active';
+    }
+
+    const cartBar = document.getElementById('floating-cart-bar');
+    bar.classList.toggle('above-cart-bar', Boolean(cartBar?.classList.contains('visible')));
+    bar.classList.add('visible');
+  }
+
+  window.syncActiveOrderFromRealtime = function(payload) {
+    if (!payload || typeof payload !== 'object') return { matched: false, announced: false };
+    const cur = orderTrackingStore.state;
+    if (!cur?.activeOrderId) return { matched: false, announced: false };
+    const targetId = payload.orderId || payload.order_id || payload.id || '';
+    const targetNum = payload.order_number || '';
+    const matchesOrder =
+      (targetId && String(targetId) === String(cur.activeOrderId)) ||
+      (targetNum && cur.orderNumber && String(targetNum) === String(cur.orderNumber));
+    const derivedStatus = extractStatusFromNotificationPayload(payload);
+    if (matchesOrder && (derivedStatus || payload.delivery_status)) {
+      const res = applyLiveOrderStatusPatch(derivedStatus, payload.delivery_status, payload);
+      return { matched: true, announced: Boolean(res?.announced) };
+    }
+    return { matched: false, announced: false };
+  };
+
+  async function subscribeToOrderUpdates(orderId, orderNumber, orderData = null, options = {}) {
+    // Gracefully handle null or placeholder IDs to prevent websocket failures
+    if (!orderId || orderId === '#N/A' || orderId === 'null' || orderId === 'undefined') {
+      console.warn('[RealtimeTracking] Invalid tracking reference ID:', orderId);
+      orderTrackingStore.state = {
+        ...orderTrackingStore.state,
+        activeOrderId: null,
+        orderNumber: orderNumber || 'N/A',
+        isTracking: false,
+        hasActiveOrder: false,
+        status: 'pending',
+        deliveryStatus: null,
+        orderData: null
+      };
+      return;
+    }
+
+    const shouldOpenModal = options?.openModal !== false;
+    const cleanPhone = normalizeCleanPhone10(
+      options?.phone ||
+      orderData?.customer_phone ||
+      orderData?.phone ||
+      getActiveCustomerPhone() ||
+      document.getElementById('order-customer-phone')?.value
+    );
+
+    stopOrderTrackingStreams({ keepBar: true });
 
     orderRealtimeChannel = orderId;
     const channelName = `order-updates:${orderId}`;
 
-    let resolvedOrderData = orderData;
+    let resolvedOrderData = orderData ? { ...orderData } : null;
     if (!resolvedOrderData) {
-      try {
-        const { data } = await insforge.database
-          .from('orders')
-          .select('*, items:order_items(*)')
-          .eq('id', orderId)
-          .maybeSingle();
-        if (data) resolvedOrderData = data;
-      } catch (e) {}
+      const fetched = await fetchTrackedOrderStatusSafe(orderId, cleanPhone);
+      if (fetched) resolvedOrderData = fetched;
     }
 
-    orderTrackingStore.state = {
+    const initialStatus = resolvedOrderData?.status || 'pending';
+    const initialDeliveryStatus = resolvedOrderData?.delivery_status || null;
+    const initialStage = resolveCanonicalTrackingStage(initialStatus, initialDeliveryStatus);
+    const resolvedOrderNum = orderNumber || resolvedOrderData?.order_number || 'N/A';
+
+    if (!lastAnnouncedStageByOrder.has(String(orderId))) {
+      lastAnnouncedStageByOrder.set(String(orderId), initialStage);
+    }
+
+    const nextState = {
       activeOrderId: orderId,
-      orderNumber: orderNumber,
-      isTracking: true,
-      status: resolvedOrderData?.status || 'pending',
-      deliveryStatus: resolvedOrderData?.delivery_status || null,
+      orderNumber: resolvedOrderNum,
+      phone: cleanPhone,
+      status: initialStatus,
+      deliveryStatus: initialDeliveryStatus,
+      acceptedAt: resolvedOrderData?.accepted_at || null,
+      updatedAt: resolvedOrderData?.updated_at || new Date().toISOString(),
+      isTracking: shouldOpenModal,
+      hasActiveOrder: true,
+      barDismissed: false,
       orderData: resolvedOrderData
     };
+    orderTrackingStore.state = nextState;
+    saveActiveLiveOrderToStorage(nextState);
 
-    const applyLiveOrderUpdate = (nextStatus, nextDeliveryStatus = null, extraPatch = null) => {
-      const prev = orderTrackingStore.state;
-      const mergedData = extraPatch
-        ? { ...(prev.orderData || {}), ...extraPatch }
-        : prev.orderData;
-      const effectiveStatus = nextStatus || mergedData?.status || prev.status || 'pending';
-      const effectiveDeliveryStatus = nextDeliveryStatus !== undefined && nextDeliveryStatus !== null
-        ? nextDeliveryStatus
-        : (mergedData?.delivery_status ?? prev.deliveryStatus ?? null);
+    // If order is already terminal, don't start sockets or polling
+    if (initialStage === 'delivered' || initialStage === 'cancelled') {
+      return;
+    }
 
-      orderTrackingStore.state = {
-        ...prev,
-        status: effectiveStatus,
-        deliveryStatus: effectiveDeliveryStatus,
-        orderData: mergedData
-      };
+    // Immediate RLS-safe sync check so reload or reopen gets instant live status
+    if (cleanPhone.length === 10) {
+      fetchTrackedOrderStatusSafe(orderId, cleanPhone).then((fresh) => {
+        if (fresh && String(orderTrackingStore.state?.activeOrderId) === String(orderId)) {
+          applyLiveOrderStatusPatch(fresh.status, fresh.delivery_status, fresh);
+        }
+      }).catch(() => {});
+    }
 
-      if (typeof loadUserHistory === 'function' && currentUser) {
-        loadUserHistory().catch(() => {});
-      }
-
-      const canonical = resolveCanonicalTrackingStage(effectiveStatus, effectiveDeliveryStatus);
-      if (canonical === 'delivered' || canonical === 'cancelled') {
-        setTimeout(() => {
-          unsubscribeFromOrderUpdates();
-        }, 45000);
-      }
-    };
+    // Ensure phone-scoped customer-notifications channel is also active
+    if (cleanPhone.length === 10 && typeof startNotificationListening === 'function') {
+      startNotificationListening(cleanPhone).catch(() => {});
+    }
 
     try {
       await insforge.realtime.connect();
@@ -3843,93 +4309,123 @@ document.addEventListener('DOMContentLoaded', () => {
               const row = pgPayload?.new;
               if (row && String(row.id) === String(orderId)) {
                 console.log('[RealtimeTracking] Postgres change:', row.status, row.delivery_status);
-                applyLiveOrderUpdate(row.status, row.delivery_status, row);
+                applyLiveOrderStatusPatch(row.status, row.delivery_status, row);
               }
             }
           }
         ]
       });
 
+      // Listen for broadcast on order-updates:${orderId} (matches orderId / order_id / id)
       orderRealtimeOff = insforge.realtime.on('order_status_updated', (payload) => {
-        if (payload && String(payload.order_id || payload.id) === String(orderId)) {
+        const pid = payload?.orderId || payload?.order_id || payload?.id;
+        if (payload && String(pid) === String(orderId)) {
           console.log('[RealtimeTracking] Broadcast status transition:', payload.status, payload.delivery_status);
-          applyLiveOrderUpdate(payload.status, payload.delivery_status, payload);
+          applyLiveOrderStatusPatch(payload.status, payload.delivery_status, payload);
         }
       });
 
+      // Listen for broadcast on customer-notifications:${cleanPhone}
+      orderNotifRealtimeOff = insforge.realtime.on('notification_created', (payload) => {
+        window.syncActiveOrderFromRealtime?.(payload);
+      });
+
       if (!subRes.error) {
-        console.log(`[RealtimeTracking] Subscribed to realtime (postgres_changes + broadcast): ${channelName}`);
-        // Keep a lightweight resilient 15s heartbeat in case RLS filters guest postgres_changes or socket drops
-        startOrderTrackingPolling(orderId, 15000);
+        console.log(`[RealtimeTracking] Subscribed to realtime (broadcast + postgres_changes): ${channelName}`);
       } else {
-        throw new Error(subRes.error.message || 'Subscription failed');
+        console.warn('[RealtimeTracking] Realtime channel returned error, relying on 4s RLS-safe poller:', subRes.error);
       }
     } catch (err) {
-      console.warn('[RealtimeTracking] Realtime subscription degraded. Falling back to 12s HTTP polling:', err);
-      startOrderTrackingPolling(orderId, 12000);
+      console.warn('[RealtimeTracking] Realtime subscription degraded, relying on 4s RLS-safe poller:', err);
     }
+
+    // ALWAYS run resilient 4s RLS-safe polling fallback while order is active
+    startOrderTrackingPolling(orderId, cleanPhone, 4000);
   }
 
-  function startOrderTrackingPolling(orderId, intervalMs = 12000) {
+  function startOrderTrackingPolling(orderId, cleanPhone = '', intervalMs = 4000) {
     if (orderTrackingPollId) clearInterval(orderTrackingPollId);
-    orderTrackingPollId = setInterval(async () => {
+
+    const runSyncTick = async () => {
       if (typeof document !== 'undefined' && document.hidden) return;
+      const cur = orderTrackingStore.state;
+      if (!cur?.activeOrderId || String(cur.activeOrderId) !== String(orderId)) {
+        if (orderTrackingPollId) {
+          clearInterval(orderTrackingPollId);
+          orderTrackingPollId = null;
+        }
+        return;
+      }
+      const phoneToUse = normalizeCleanPhone10(cleanPhone || cur.phone || getActiveCustomerPhone());
       try {
-        const { data, error } = await insforge.database
-          .from('orders')
-          .select('status, delivery_status, payment_status')
-          .eq('id', orderId)
-          .maybeSingle();
-        if (!error && data) {
-          const prev = orderTrackingStore.state;
-          const nextStatus = data.status || prev.status;
-          const nextDeliveryStatus = data.delivery_status ?? prev.deliveryStatus ?? null;
-          if (nextStatus !== prev.status || nextDeliveryStatus !== prev.deliveryStatus) {
-            orderTrackingStore.state = {
-              ...prev,
-              status: nextStatus,
-              deliveryStatus: nextDeliveryStatus,
-              orderData: { ...(prev.orderData || {}), ...data }
-            };
-            if (typeof loadUserHistory === 'function' && currentUser) {
-              loadUserHistory().catch(() => {});
-            }
-          }
-          const canonical = resolveCanonicalTrackingStage(nextStatus, nextDeliveryStatus);
-          if (canonical === 'delivered' || canonical === 'cancelled') {
-            unsubscribeFromOrderUpdates();
-          }
+        const data = await fetchTrackedOrderStatusSafe(orderId, phoneToUse);
+        if (data) {
+          applyLiveOrderStatusPatch(data.status, data.delivery_status, data);
         }
       } catch (e) {
         console.warn('[RealtimeTracking] Poller error:', e);
       }
-    }, intervalMs);
+    };
+
+    orderTrackingPollId = setInterval(runSyncTick, intervalMs);
+
+    if (!orderTrackingVisibilityBound && typeof document !== 'undefined') {
+      orderTrackingVisibilityBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && orderTrackingStore.state?.activeOrderId) {
+          const st = orderTrackingStore.state;
+          const stage = resolveCanonicalTrackingStage(st.status, st.deliveryStatus);
+          if (stage !== 'delivered' && stage !== 'cancelled') {
+            fetchTrackedOrderStatusSafe(st.activeOrderId, st.phone).then((fresh) => {
+              if (fresh && String(orderTrackingStore.state?.activeOrderId) === String(st.activeOrderId)) {
+                applyLiveOrderStatusPatch(fresh.status, fresh.delivery_status, fresh);
+              }
+            }).catch(() => {});
+          }
+        }
+      });
+    }
   }
 
   function unsubscribeFromOrderUpdates() {
-    if (orderRealtimeOff) {
-      try { orderRealtimeOff(); } catch (e) {}
-      orderRealtimeOff = null;
+    stopOrderTrackingStreams({ keepBar: false });
+  }
+
+  function resumeActiveLiveOrderTracking() {
+    const saved = loadActiveLiveOrderFromStorage();
+    if (!saved || !saved.id) return;
+    const stage = resolveCanonicalTrackingStage(saved.status, saved.deliveryStatus);
+    if (stage === 'delivered' || stage === 'cancelled') {
+      orderTrackingStore.state = {
+        ...orderTrackingStore.state,
+        activeOrderId: saved.id,
+        orderNumber: saved.orderNumber || 'N/A',
+        phone: saved.phone || '',
+        status: saved.status || stage,
+        deliveryStatus: saved.deliveryStatus || null,
+        acceptedAt: saved.acceptedAt || null,
+        updatedAt: saved.updatedAt || null,
+        isTracking: false,
+        hasActiveOrder: true,
+        barDismissed: false,
+        orderData: saved.orderData || null
+      };
+      return;
     }
-    if (orderRealtimeChannel) {
-      const channelName = `order-updates:${orderRealtimeChannel}`;
-      try {
-        insforge.realtime.unsubscribe(channelName);
-      } catch (e) {}
-      console.log(`[RealtimeTracking] Cleaned up event stream: ${channelName}`);
-      orderRealtimeChannel = null;
-    }
-    if (orderTrackingPollId) {
-      clearInterval(orderTrackingPollId);
-      orderTrackingPollId = null;
-    }
-    orderTrackingStore.state = {
-      ...orderTrackingStore.state,
-      isTracking: false
-    };
+    subscribeToOrderUpdates(saved.id, saved.orderNumber, saved.orderData || {
+      id: saved.id,
+      order_number: saved.orderNumber,
+      customer_phone: saved.phone,
+      status: saved.status,
+      delivery_status: saved.deliveryStatus,
+      accepted_at: saved.acceptedAt,
+      updated_at: saved.updatedAt
+    }, { openModal: false, phone: saved.phone });
   }
 
   window.subscribeToOrderUpdates = subscribeToOrderUpdates;
+  window.openOrderTrackingModal = openOrderTrackingModal;
+  window.closeOrderTrackingModal = closeOrderTrackingModal;
 
   // Subscribe reactive UIs
   upiVerificationStore.subscribe((state) => {
@@ -3959,6 +4455,9 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   orderTrackingStore.subscribe((state) => {
+    // Always keep the persistent Floating Live Order Status Bar synchronized
+    renderFloatingLiveOrderBar(state);
+
     const modal = document.getElementById('order-tracking-modal');
     const numberEl = document.getElementById('track-order-number');
     const statusTextEl = document.getElementById('track-status-text');
@@ -3987,31 +4486,70 @@ document.addEventListener('DOMContentLoaded', () => {
     const currentIndex = statusHierarchy.indexOf(currentStatus);
 
     const statusHeadingEl = document.getElementById('track-status-heading');
+    const statusIconEl = document.getElementById('track-status-icon');
+    const acceptedBannerEl = document.getElementById('track-accepted-banner');
+    const acceptedBannerTitleEl = document.getElementById('track-accepted-banner-title');
+    const acceptedBannerSubEl = document.getElementById('track-accepted-banner-sub');
 
     if (currentStatus === 'cancelled') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Order Cancelled ❌';
       if (statusTextEl) statusTextEl.textContent = 'This order was cancelled by restaurant.';
+      if (statusIconEl) statusIconEl.textContent = '❌';
+      if (acceptedBannerEl) acceptedBannerEl.classList.add('hidden');
     } else if (currentStatus === 'pending') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Order Placed & Waiting Confirmation';
-      if (statusTextEl) statusTextEl.textContent = 'We have forwarded your order to Limra kitchen.';
+      if (statusTextEl) statusTextEl.textContent = 'We have forwarded your order to LIMRA kitchen.';
+      if (statusIconEl) statusIconEl.textContent = '🕒';
+      if (acceptedBannerEl) acceptedBannerEl.classList.add('hidden');
     } else if (currentStatus === 'confirmed') {
-      if (statusHeadingEl) statusHeadingEl.textContent = 'Order Accepted! 👨‍🍳';
-      if (statusTextEl) statusTextEl.textContent = 'Restaurant has accepted your order and fired kitchen ticket.';
+      if (statusHeadingEl) statusHeadingEl.textContent = '✅ Order Accepted!';
+      if (statusTextEl) statusTextEl.textContent = '✅ Order Accepted by LIMRA! Preparing your food...';
+      if (statusIconEl) statusIconEl.textContent = '✅';
+      if (acceptedBannerEl) {
+        acceptedBannerEl.classList.remove('hidden');
+        if (acceptedBannerTitleEl) acceptedBannerTitleEl.textContent = '✅ Order Accepted by LIMRA! Preparing your food...';
+        if (acceptedBannerSubEl) acceptedBannerSubEl.textContent = 'Restaurant confirmed your order and fired the kitchen ticket.';
+      }
     } else if (currentStatus === 'preparing') {
-      if (statusHeadingEl) statusHeadingEl.textContent = 'Cooking in Kitchen 🍲';
-      if (statusTextEl) statusTextEl.textContent = 'Master chefs preparing your dishes fresh & hot.';
+      if (statusHeadingEl) statusHeadingEl.textContent = '✅ Order Accepted · Cooking in Kitchen 🍲';
+      if (statusTextEl) statusTextEl.textContent = 'Master chefs are preparing your dishes fresh & hot.';
+      if (statusIconEl) statusIconEl.textContent = '👨‍🍳';
+      if (acceptedBannerEl) {
+        acceptedBannerEl.classList.remove('hidden');
+        if (acceptedBannerTitleEl) acceptedBannerTitleEl.textContent = '✅ Order Accepted by LIMRA! Your food is cooking now...';
+        if (acceptedBannerSubEl) acceptedBannerSubEl.textContent = 'Chefs are preparing your dishes fresh from the handi & tandoor.';
+      }
     } else if (currentStatus === 'ready') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Ready for Pickup / Dispatch 📦';
       if (statusTextEl) statusTextEl.textContent = 'Your order is freshly packed and ready at the counter.';
+      if (statusIconEl) statusIconEl.textContent = '📦';
+      if (acceptedBannerEl) {
+        acceptedBannerEl.classList.remove('hidden');
+        if (acceptedBannerTitleEl) acceptedBannerTitleEl.textContent = '✅ Order Accepted & Ready for Dispatch!';
+        if (acceptedBannerSubEl) acceptedBannerSubEl.textContent = 'Your food is packed hot and waiting at the counter.';
+      }
     } else if (currentStatus === 'out_for_delivery') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Out for Delivery! 🛵';
       if (statusTextEl) statusTextEl.textContent = 'Delivery partner is on the way to your destination.';
+      if (statusIconEl) statusIconEl.textContent = '🛵';
+      if (acceptedBannerEl) {
+        acceptedBannerEl.classList.remove('hidden');
+        if (acceptedBannerTitleEl) acceptedBannerTitleEl.textContent = '🛵 Order On The Way!';
+        if (acceptedBannerSubEl) acceptedBannerSubEl.textContent = 'Your rider has picked up the order from LIMRA.';
+      }
     } else if (currentStatus === 'delivered') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Order Delivered! 🎉';
       if (statusTextEl) statusTextEl.textContent = 'Enjoy your delicious meal! Bon appétit!';
+      if (statusIconEl) statusIconEl.textContent = '🎉';
+      if (acceptedBannerEl) {
+        acceptedBannerEl.classList.remove('hidden');
+        if (acceptedBannerTitleEl) acceptedBannerTitleEl.textContent = '🎉 Order Delivered Successfully!';
+        if (acceptedBannerSubEl) acceptedBannerSubEl.textContent = 'Thank you for ordering from LIMRA Restaurant!';
+      }
     } else {
       if (statusHeadingEl) statusHeadingEl.textContent = `Order Status: ${state.status}`;
       if (statusTextEl) statusTextEl.textContent = `Current status: ${state.status}`;
+      if (acceptedBannerEl) acceptedBannerEl.classList.add('hidden');
     }
 
     statusHierarchy.forEach((status, idx) => {
@@ -4032,9 +4570,15 @@ document.addEventListener('DOMContentLoaded', () => {
         circle.innerHTML = '✓';
         title.className = 'text-xs font-bold text-emerald-800 step-title';
       } else if (idx === currentIndex) {
-        circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-amber-600 bg-amber-50 text-amber-800 text-[10px] font-black step-circle active-step animate-pulse z-10';
-        circle.innerHTML = (idx + 1).toString();
-        title.className = 'text-xs font-extrabold text-amber-800 step-title';
+        if (status === 'confirmed') {
+          circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-emerald-600 bg-emerald-600 text-white text-[10px] font-black step-circle active-step animate-pulse z-10';
+          circle.innerHTML = '✓';
+          title.className = 'text-xs font-extrabold text-emerald-700 step-title';
+        } else {
+          circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-amber-600 bg-amber-50 text-amber-800 text-[10px] font-black step-circle active-step animate-pulse z-10';
+          circle.innerHTML = (idx + 1).toString();
+          title.className = 'text-xs font-extrabold text-amber-800 step-title';
+        }
       } else {
         circle.className = 'absolute -left-6 w-6 h-6 rounded-full flex items-center justify-center border-2 border-stone-300 bg-white text-stone-400 text-[10px] font-bold step-circle z-10';
         circle.innerHTML = (idx + 1).toString();
@@ -4109,7 +4653,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (repBtn) {
       repBtn.onclick = () => {
         const itms = state.orderData?.items || state.orderData?.order_items || [];
-        unsubscribeFromOrderUpdates();
+        closeOrderTrackingModal();
         reorderItemsToCart(itms);
       };
     }
@@ -4206,16 +4750,39 @@ document.addEventListener('DOMContentLoaded', () => {
     upiVerificationStore.state = { isVerifying: false, status: 'idle', message: '' };
   });
 
-  // Setup close tracking modal binding
-  document.getElementById('track-close-btn').addEventListener('click', () => {
-    unsubscribeFromOrderUpdates();
+  // Setup close tracking modal binding (keeps live background sync + floating status bar active!)
+  document.getElementById('track-close-btn')?.addEventListener('click', () => {
+    closeOrderTrackingModal();
   });
 
-  // Backdrop click listener to close order tracking modal and clean up streams
-  document.getElementById('order-tracking-modal').addEventListener('click', (e) => {
+  // Backdrop click listener to close order tracking modal while keeping live background sync running
+  document.getElementById('order-tracking-modal')?.addEventListener('click', (e) => {
     if (e.target === document.getElementById('order-tracking-modal')) {
-      unsubscribeFromOrderUpdates();
+      closeOrderTrackingModal();
     }
+  });
+
+  // Persistent Floating Live Order Status Bar bindings
+  document.getElementById('live-order-bar-track-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    openOrderTrackingModal();
+  });
+  document.getElementById('live-order-bar-dismiss-btn')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const cur = orderTrackingStore.state;
+    const stage = resolveCanonicalTrackingStage(cur?.status, cur?.deliveryStatus);
+    if (stage === 'delivered' || stage === 'cancelled') {
+      unsubscribeFromOrderUpdates();
+    } else {
+      orderTrackingStore.state = {
+        ...cur,
+        barDismissed: true
+      };
+    }
+  });
+  document.getElementById('live-order-status-bar')?.addEventListener('click', (e) => {
+    if (e.target.closest('#live-order-bar-dismiss-btn')) return;
+    openOrderTrackingModal();
   });
 
   // Place order (saved to admin dashboard)
@@ -4290,6 +4857,20 @@ document.addEventListener('DOMContentLoaded', () => {
       });
       if (!deliveryFeeBreakdown.withinRange) {
         showToast(`Sorry, your location is ${deliveryFeeBreakdown.distanceKm.toFixed(1)} km away (max ${deliveryFeeBreakdown.maxDistanceKm} km). Please switch to Self-Pickup!`, 'warning', 5000);
+        return;
+      }
+      const distMinCheck = evaluateCartDistanceMinOrder(deliveryFeeBreakdown.distanceKm, subtotal);
+      if (!distMinCheck.allowed) {
+        const tierKm = Number(distMinCheck.thresholdKm || (deliveryFeeBreakdown.distanceKm > 10 ? 10 : 5));
+        const msg = `Minimum ₹${Math.round(distMinCheck.requiredMin).toLocaleString('en-IN')} food order required (excluding delivery charge) for delivery beyond ${tierKm} km — Add ₹${Math.ceil(distMinCheck.shortfall).toLocaleString('en-IN')} more.`;
+        showToast(msg, 'warning', 5500);
+        const errStatusEl = document.getElementById('order-status-msg');
+        if (errStatusEl) {
+          errStatusEl.textContent = msg;
+          errStatusEl.style.color = '#dc2626';
+          errStatusEl.classList.remove('hidden');
+        }
+        updateCartUI();
         return;
       }
     }
@@ -4605,7 +5186,7 @@ document.addEventListener('DOMContentLoaded', () => {
         statusEl.classList.remove('hidden');
       } finally {
         btn.disabled = false;
-        btn.innerHTML = `<svg class="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M5 13l4 4L19 7"/></svg> Place Order`;
+        updateCartUI();
       }
     };
 
@@ -4804,6 +5385,7 @@ document.addEventListener('DOMContentLoaded', () => {
   initBlinkitLocationGate();
   initAuthPanel();
   initCustomerNotifications();
+  resumeActiveLiveOrderTracking();
 
   // Sync Party Booking Budget Range Slider dynamically
   const slider = document.getElementById('party-budget-slider');
@@ -5160,6 +5742,11 @@ function renderBlinkitPreviewCard(locObj) {
       ? `₹${matched.deliveryFee}`
       : `₹${liveDeliveryPricing.per_km_rate} / km`);
   const minOrderVal = Number(locObj.minOrder ?? matched.minOrder ?? 0);
+  const effectiveDistKm = liveCalc ? liveCalc.distanceKm : distKm;
+  const previewMinEval = (!liveCalc || liveCalc.withinRange) && effectiveDistKm > 5
+    ? evaluateCartDistanceMinOrder(effectiveDistKm, getCartSubtotal())
+    : null;
+  const effectiveMinOrderVal = Math.max(minOrderVal, Number(previewMinEval?.requiredMin || 0));
   const etaVal = locObj.estimatedTime || matched.estimatedTime || '20-35 min';
 
   if (areaEl) areaEl.textContent = areaTitle;
@@ -5173,9 +5760,19 @@ function renderBlinkitPreviewCard(locObj) {
     }
   }
   if (feeEl) feeEl.textContent = feeValue;
-  if (minEl) minEl.textContent = minOrderVal > 0 ? `₹${minOrderVal}` : 'No Min';
+  if (minEl) {
+    minEl.textContent = effectiveMinOrderVal > 0
+      ? (previewMinEval?.requiredMin > 0 ? `₹${effectiveMinOrderVal} (Food)` : `₹${effectiveMinOrderVal}`)
+      : 'No Min';
+  }
   if (etaEl) etaEl.textContent = etaVal;
   if (landmarkInput) landmarkInput.value = locObj.landmark || '';
+
+  renderDistanceMinOrderBanner(
+    document.getElementById('blinkit-preview-min-order-banner'),
+    previewMinEval,
+    { isDeliveryMode: true, withinRange: !liveCalc || liveCalc.withinRange }
+  );
 
   const zoneWarnEl = document.getElementById('blinkit-preview-zone-warning');
   if (zoneWarnEl) {
@@ -7220,7 +7817,7 @@ async function loadUserHistory() {
         statusBadge = { text: 'Preparing', icon: '👨‍🍳', cls: 'bg-orange-50 text-orange-700 border-orange-200' };
       } else if (st === 'confirmed' || st === 'accepted') {
         statusStep = 1;
-        statusBadge = { text: 'Accepted', icon: '✓', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
+        statusBadge = { text: 'Order Accepted', icon: '✅', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold' };
       }
 
       const trackerStages = ['Placed', 'Accepted', 'Preparing', 'Ready', 'On Way', 'Delivered'];
@@ -7689,8 +8286,8 @@ function getActiveCustomerPhone() {
   return null;
 }
 
-async function startNotificationListening() {
-  const phone = getActiveCustomerPhone();
+async function startNotificationListening(explicitPhone = null) {
+  const phone = explicitPhone || getActiveCustomerPhone();
   if (!phone) {
     console.log('[NotificationCenter] No phone number identified. Waiting for checkout or login...');
     return;
@@ -7768,8 +8365,13 @@ async function startNotificationListening() {
       // Listen to notification_created and order_status_updated broadcast events
       insforge.realtime.on('notification_created', (payload) => {
         console.log(`[NotificationCenter] Received realtime notification:`, payload);
-        playCustomerNotificationChime();
-        showCustomerNotificationToast(payload.title, payload.message);
+        const syncRes = typeof window.syncActiveOrderFromRealtime === 'function'
+          ? window.syncActiveOrderFromRealtime(payload)
+          : { matched: false, announced: false };
+        if (!syncRes?.announced) {
+          playCustomerNotificationChime();
+          showCustomerNotificationToast(payload.title || 'Order Update', payload.message || '');
+        }
         refreshCustomerNotifications(phone);
         loadUserHistory();
       });
@@ -7822,7 +8424,7 @@ function startPollingFallback(phone, intervalMs = 12000) {
     } catch (e) {
       console.warn('[NotificationCenter] Polling error:', e);
     }
-  }, 45000);
+  }, Math.max(4000, Number(intervalMs) || 15000));
 }
 
 // ═══════════════════════════════════════

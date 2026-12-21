@@ -113,6 +113,8 @@ export default async function handler(req, res) {
         },
         deliveryAreas: areas,
         deliveryPricing,
+        min_order_above_5km: deliveryPricing.min_order_above_5km,
+        min_order_above_10km: deliveryPricing.min_order_above_10km,
         websiteMedia
       });
     }

@@ -13,8 +13,12 @@ import {
   normalizeDeliveryPricingConfig,
   normalizeWebsiteMedia,
   computeDistanceDeliveryFee,
+  evaluateDistanceMinimumOrder,
   resetRuntimePricingMediaState
 } from "../api/lib/delivery-pricing.js";
+import {
+  evaluateDistanceMinimumOrder as frontendEvaluateDistanceMinimumOrder
+} from "../../frontend/src/lib/customer-account-location.js";
 import alertsHandler from "../api/alerts.js";
 import customerProfileHandler from "../api/customer-profile.js";
 import ordersHandler from "../api/orders.js";
@@ -332,5 +336,250 @@ describe("Sprint #53: Distance Delivery Pricing (₹10/km + Late-Night IST) & Ad
       if (prevSim === undefined) delete process.env.ALLOW_PAYMENT_SIMULATION;
       else process.env.ALLOW_PAYMENT_SIMULATION = prevSim;
     }
+  });
+
+  it("7. evaluateDistanceMinimumOrder enforces >5 km (₹500) and >10 km (₹1500) food-only tiers on backend & frontend", () => {
+    for (const evalFn of [evaluateDistanceMinimumOrder, frontendEvaluateDistanceMinimumOrder]) {
+      // No distance / within 5 km (inclusive of 5.0 km) -> no minimum
+      assert.equal(evalFn({ distanceKm: null, foodSubtotal: 120 }).allowed, true);
+      assert.equal(evalFn({ distanceKm: null, foodSubtotal: 120 }).requiredMin, 0);
+      assert.equal(evalFn({ distanceKm: 5.0, foodSubtotal: 120 }).allowed, true);
+      assert.equal(evalFn({ distanceKm: 5.0, foodSubtotal: 120 }).requiredMin, 0);
+
+      // 5.1 km .. 10.0 km -> ₹500 food subtotal required
+      const midBlocked = evalFn({ distanceKm: 7.2, foodSubtotal: 450 });
+      assert.equal(midBlocked.allowed, false);
+      assert.equal(midBlocked.requiredMin, 500);
+      assert.equal(midBlocked.shortfall, 50);
+      assert.equal(midBlocked.distanceKm, 7.2);
+
+      const midBoundaryBlocked = evalFn({ distanceKm: 10.0, foodSubtotal: 499 });
+      assert.equal(midBoundaryBlocked.allowed, false);
+      assert.equal(midBoundaryBlocked.requiredMin, 500);
+      assert.equal(midBoundaryBlocked.shortfall, 1);
+
+      const midOk = evalFn({ distanceKm: 10.0, foodSubtotal: 500 });
+      assert.equal(midOk.allowed, true);
+      assert.equal(midOk.requiredMin, 500);
+      assert.equal(midOk.shortfall, 0);
+
+      // > 10 km -> ₹1,500 food subtotal required
+      const farBlocked = evalFn({ distanceKm: 10.1, foodSubtotal: 1499 });
+      assert.equal(farBlocked.allowed, false);
+      assert.equal(farBlocked.requiredMin, 1500);
+      assert.equal(farBlocked.shortfall, 1);
+
+      const farOk = evalFn({ distanceKm: 12.5, foodSubtotal: 1500 });
+      assert.equal(farOk.allowed, true);
+      assert.equal(farOk.requiredMin, 1500);
+      assert.equal(farOk.shortfall, 0);
+
+      // Admin-configured custom thresholds
+      const customCfg = { min_order_above_5km: 600, min_order_above_10km: 1200 };
+      const customMid = evalFn({ distanceKm: 6.5, foodSubtotal: 550, config: customCfg });
+      assert.equal(customMid.allowed, false);
+      assert.equal(customMid.requiredMin, 600);
+      assert.equal(customMid.shortfall, 50);
+
+      const customFar = evalFn({ distanceKm: 11.5, foodSubtotal: 1200, config: customCfg });
+      assert.equal(customFar.allowed, true);
+      assert.equal(customFar.requiredMin, 1200);
+    }
+  });
+
+  it("8. POST /api/orders & POST /api/create-order reject unmet >5km / >10km food minimums (excluding delivery fee) & respect admin config", async () => {
+    // ~7.0 km north of LIMRA (21.8603074 + 0.063 = 21.9233074). Food subtotal ₹450 + ₹70 delivery = ₹520 total, MUST still fail ₹500 food min!
+    const lowMidOrder = createMockReqRes({
+      method: "POST",
+      body: {
+        customerName: "Rohan Roy",
+        customerPhone: "9876543201",
+        orderType: "delivery",
+        latitude: 21.9233074,
+        longitude: 87.4793798,
+        items: [{ name: "Chicken Roll", quantity: 3, price: 150 }]
+      }
+    });
+    await ordersHandler(lowMidOrder.req, lowMidOrder.res);
+    assert.equal(lowMidOrder.resData.statusCode, 400);
+    assert.equal(lowMidOrder.resData.body.code, "MIN_ORDER_DISTANCE_NOT_MET");
+    assert.equal(lowMidOrder.resData.body.details.requiredMin, 500);
+    assert.equal(lowMidOrder.resData.body.details.currentSubtotal, 450);
+    assert.equal(lowMidOrder.resData.body.details.shortfall, 50);
+    assert.match(lowMidOrder.resData.body.error, /excluding delivery charge/i);
+
+    // Same ~7.0 km with ₹500 food subtotal -> accepted (201)
+    const okMidOrder = createMockReqRes({
+      method: "POST",
+      body: {
+        customerName: "Rohan Roy",
+        customerPhone: "9876543201",
+        orderType: "delivery",
+        latitude: 21.9233074,
+        longitude: 87.4793798,
+        items: [{ name: "Special Biryani", quantity: 2, price: 250 }]
+      }
+    });
+    await ordersHandler(okMidOrder.req, okMidOrder.res);
+    assert.equal(okMidOrder.resData.statusCode, 201);
+
+    // ~12.0 km north (21.8603074 + 0.108 = 21.9683074) with ₹1200 food subtotal -> rejected (requires ₹1500)
+    const lowFarOrder = createMockReqRes({
+      method: "POST",
+      body: {
+        customerName: "Rohan Roy",
+        customerPhone: "9876543201",
+        orderType: "delivery",
+        latitude: 21.9683074,
+        longitude: 87.4793798,
+        items: [{ name: "Family Biryani Pack", quantity: 2, price: 600 }]
+      }
+    });
+    await ordersHandler(lowFarOrder.req, lowFarOrder.res);
+    assert.equal(lowFarOrder.resData.statusCode, 400);
+    assert.equal(lowFarOrder.resData.body.code, "MIN_ORDER_DISTANCE_NOT_MET");
+    assert.equal(lowFarOrder.resData.body.details.requiredMin, 1500);
+    assert.equal(lowFarOrder.resData.body.details.shortfall, 300);
+
+    // Same ~12.0 km with ₹1500 food subtotal -> accepted (201)
+    const okFarOrder = createMockReqRes({
+      method: "POST",
+      body: {
+        customerName: "Rohan Roy",
+        customerPhone: "9876543201",
+        orderType: "delivery",
+        latitude: 21.9683074,
+        longitude: 87.4793798,
+        items: [{ name: "Family Feast Pack", quantity: 3, price: 500 }]
+      }
+    });
+    await ordersHandler(okFarOrder.req, okFarOrder.res);
+    assert.equal(okFarOrder.resData.statusCode, 201);
+
+    // POST /api/create-order also rejects unmet distance minimum
+    const rzpBlocked = createMockReqRes({
+      method: "POST",
+      body: {
+        orderType: "delivery",
+        distance_km: 8.5,
+        delivery_fee: 85,
+        items: [{ name: "Chicken Biryani", quantity: 1, price: 420 }]
+      }
+    });
+    await createOrderHandler(rzpBlocked.req, rzpBlocked.res);
+    assert.equal(rzpBlocked.resData.statusCode, 400);
+    assert.equal(rzpBlocked.resData.body.code, "MIN_ORDER_DISTANCE_NOT_MET");
+    assert.equal(rzpBlocked.resData.body.details.requiredMin, 500);
+    assert.equal(rzpBlocked.resData.body.details.shortfall, 80);
+
+    // Admin customizes thresholds via PUT /api/alerts & GET /api/customer-profile?publicConfig=maps exposes them
+    const putCfg = createMockReqRes({
+      method: "PUT",
+      user: { id: "owner-1", email: "owner@limra.in" },
+      role: "owner",
+      body: {
+        delivery_pricing: {
+          min_order_above_5km: 600,
+          min_order_above_10km: 1200
+        }
+      }
+    });
+    await alertsHandler(putCfg.req, putCfg.res);
+    assert.equal(putCfg.resData.statusCode, 200);
+    assert.equal(putCfg.resData.body.data.delivery_pricing.min_order_above_5km, 600);
+    assert.equal(putCfg.resData.body.data.delivery_pricing.min_order_above_10km, 1200);
+
+    const mapsRes = createMockReqRes({ method: "GET", query: { publicConfig: "maps" } });
+    await customerProfileHandler(mapsRes.req, mapsRes.res);
+    assert.equal(mapsRes.resData.statusCode, 200);
+    assert.equal(mapsRes.resData.body.data.deliveryPricing.min_order_above_5km, 600);
+    assert.equal(mapsRes.resData.body.data.deliveryPricing.min_order_above_10km, 1200);
+    assert.equal(mapsRes.resData.body.data.min_order_above_5km, 600);
+    assert.equal(mapsRes.resData.body.data.min_order_above_10km, 1200);
+
+    // Restore defaults cleanly
+    const resetCfg = createMockReqRes({
+      method: "PUT",
+      user: { id: "owner-1", email: "owner@limra.in" },
+      role: "owner",
+      body: { delivery_pricing: DEFAULT_DELIVERY_PRICING }
+    });
+    await alertsHandler(resetCfg.req, resetCfg.res);
+    assert.equal(resetCfg.resData.statusCode, 200);
+  });
+
+  it("9. GET /api/orders?trackId=&phone= provides RLS-safe guest live tracking with zero PII leak", async () => {
+    // 1. Place a guest delivery order (user_id = null, phone with +91 prefix)
+    const placed = createMockReqRes({
+      method: "POST",
+      body: {
+        customerName: "Guest Priya",
+        customerPhone: "+91 9830011223",
+        orderType: "delivery",
+        delivery_address: "123 Secret Street, Egra",
+        items: [{ name: "Paneer Tikka", quantity: 1, price: 240 }]
+      }
+    });
+    await ordersHandler(placed.req, placed.res);
+    assert.equal(placed.resData.statusCode, 201);
+    const orderId = placed.resData.body.data.id;
+
+    // 2. Guest fetches live status with matching 10-digit phone -> 200 with ONLY safe fields
+    const trackOk = createMockReqRes({
+      method: "GET",
+      query: { trackId: orderId, phone: "9830011223" }
+    });
+    await ordersHandler(trackOk.req, trackOk.res);
+    assert.equal(trackOk.resData.statusCode, 200);
+    assert.equal(trackOk.resData.body.success, true);
+    assert.equal(trackOk.resData.body.data.id, orderId);
+    assert.equal(trackOk.resData.body.data.status, "pending");
+    assert.equal(trackOk.resData.body.data.customer_phone, undefined);
+    assert.equal(trackOk.resData.body.data.customer_name, undefined);
+    assert.equal(trackOk.resData.body.data.delivery_address, undefined);
+    assert.equal(trackOk.resData.headers["cache-control"], "no-store");
+
+    // 3. Admin accepts the order -> guest tracker immediately sees status: confirmed + accepted_at
+    const acceptCall = createMockReqRes({
+      method: "PATCH",
+      user: { id: "admin-1", email: "admin@limra.in" },
+      role: "admin",
+      body: { id: orderId, status: "confirmed" }
+    });
+    await ordersHandler(acceptCall.req, acceptCall.res);
+    assert.equal(acceptCall.resData.statusCode, 200);
+
+    const trackAccepted = createMockReqRes({
+      method: "GET",
+      query: { trackId: orderId, phone: "9830011223" }
+    });
+    await ordersHandler(trackAccepted.req, trackAccepted.res);
+    assert.equal(trackAccepted.resData.statusCode, 200);
+    assert.equal(trackAccepted.resData.body.data.status, "confirmed");
+    assert.ok(trackAccepted.resData.body.data.accepted_at, "accepted_at must be populated when confirmed");
+
+    // 4. Wrong phone -> 404 (no enumeration / no PII)
+    const trackWrongPhone = createMockReqRes({
+      method: "GET",
+      query: { trackId: orderId, phone: "9999999999" }
+    });
+    await ordersHandler(trackWrongPhone.req, trackWrongPhone.res);
+    assert.equal(trackWrongPhone.resData.statusCode, 404);
+
+    // 5. Non-UUID trackId -> 404
+    const trackBadUuid = createMockReqRes({
+      method: "GET",
+      query: { trackId: "not-a-uuid", phone: "9830011223" }
+    });
+    await ordersHandler(trackBadUuid.req, trackBadUuid.res);
+    assert.equal(trackBadUuid.resData.statusCode, 404);
+
+    // 6. Missing phone (guest) -> falls through to auth guard -> 401
+    const trackMissingPhone = createMockReqRes({
+      method: "GET",
+      query: { trackId: orderId }
+    });
+    await ordersHandler(trackMissingPhone.req, trackMissingPhone.res);
+    assert.equal(trackMissingPhone.resData.statusCode, 401);
   });
 });

@@ -1887,3 +1887,117 @@ textarea.loc-locked-field[readonly] {
 .pwa-install-btn[hidden] {
   display: none !important;
 }
+
+/* ── Distance-Based Minimum Food Order Status Pill / Banner ─────────────── */
+.distance-min-order-banner {
+  border-radius: 12px;
+  padding: 0.6rem 0.8rem;
+  font-size: 0.72rem;
+  line-height: 1.38;
+  font-weight: 700;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  transition: all 0.2s ease;
+}
+
+.distance-min-order-banner.hidden {
+  display: none !important;
+}
+
+.distance-min-order-banner.is-blocked {
+  background: linear-gradient(135deg, #fef2f2 0%, #fffbeb 100%);
+  border: 1.5px solid #f87171;
+  color: #991b1b;
+  box-shadow: 0 2px 8px rgba(220, 38, 38, 0.08);
+}
+
+.distance-min-order-banner.is-accepted {
+  background: linear-gradient(135deg, #ecfdf5 0%, #f0fdf4 100%);
+  border: 1.5px solid #34d399;
+  color: #065f46;
+  box-shadow: 0 2px 8px rgba(16, 185, 129, 0.1);
+}
+
+/* ── Live Order Accepted Banner inside Tracking Modal ───────────────────── */
+.track-accepted-banner {
+  border-radius: 16px;
+  padding: 0.75rem 0.9rem;
+  background: linear-gradient(135deg, #ecfdf5 0%, #d1fae5 100%);
+  border: 1.5px solid #34d399;
+  box-shadow: 0 4px 14px rgba(16, 185, 129, 0.14);
+  animation: liveAcceptedPulse 0.45s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.track-accepted-banner.hidden {
+  display: none !important;
+}
+
+@keyframes liveAcceptedPulse {
+  0% { transform: scale(0.96); opacity: 0; }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+/* ── Persistent Floating Live Order Status Bar ──────────────────────────── */
+.live-order-status-bar {
+  position: fixed;
+  bottom: calc(4.6rem + env(safe-area-inset-bottom, 0px));
+  left: 50%;
+  transform: translateX(-50%) translateY(150%);
+  z-index: 48;
+  width: calc(100% - 1.5rem);
+  max-width: 540px;
+  background: linear-gradient(135deg, #1c1917 0%, #3e2712 60%, #92400e 100%);
+  color: #ffffff;
+  border-radius: 16px;
+  padding: 0.65rem 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.28);
+  opacity: 0;
+  pointer-events: none;
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.25s ease, bottom 0.25s ease, background 0.3s ease;
+}
+
+.live-order-status-bar.visible {
+  transform: translateX(-50%) translateY(0);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.live-order-status-bar.above-cart-bar {
+  bottom: calc(9.1rem + env(safe-area-inset-bottom, 0px));
+}
+
+.live-order-status-bar.state-accepted {
+  background: linear-gradient(135deg, #065f46 0%, #059669 55%, #10b981 100%);
+  border-color: rgba(167, 243, 208, 0.5);
+  box-shadow: 0 12px 34px rgba(5, 150, 105, 0.35);
+}
+
+.live-order-status-bar.state-preparing {
+  background: linear-gradient(135deg, #0f766e 0%, #059669 100%);
+  border-color: rgba(153, 246, 228, 0.45);
+}
+
+.live-order-status-bar.state-out {
+  background: linear-gradient(135deg, #4338ca 0%, #6d28d9 100%);
+  border-color: rgba(196, 181, 253, 0.45);
+}
+
+.live-order-status-bar.state-cancelled {
+  background: linear-gradient(135deg, #991b1b 0%, #dc2626 100%);
+  border-color: rgba(254, 202, 202, 0.45);
+}
+
+@media (min-width: 1024px) {
+  .live-order-status-bar {
+    bottom: 1.5rem;
+  }
+  .live-order-status-bar.above-cart-bar {
+    bottom: 6.1rem;
+  }
+}

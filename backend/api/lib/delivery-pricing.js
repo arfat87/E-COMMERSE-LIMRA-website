@@ -6,6 +6,8 @@ export const DEFAULT_DELIVERY_PRICING = Object.freeze({
   min_delivery_fee: 10,
   max_delivery_distance_km: 15,
   free_delivery_above: 0,
+  min_order_above_5km: 500,
+  min_order_above_10km: 1500,
   late_night_enabled: true,
   late_night_start_hour: 22,
   late_night_end_hour: 5,
@@ -135,6 +137,8 @@ export function normalizeDeliveryPricingConfig(raw = {}, base = DEFAULT_DELIVERY
     min_delivery_fee: Math.round(clampNum(src.min_delivery_fee, d.min_delivery_fee, 0, 500) * 100) / 100,
     max_delivery_distance_km: Math.round(clampNum(src.max_delivery_distance_km, d.max_delivery_distance_km, 1, 100) * 10) / 10,
     free_delivery_above: Math.round(clampNum(src.free_delivery_above, d.free_delivery_above, 0, 100000) * 100) / 100,
+    min_order_above_5km: Math.round(clampNum(src.min_order_above_5km, d.min_order_above_5km, 0, 100000) * 100) / 100,
+    min_order_above_10km: Math.round(clampNum(src.min_order_above_10km, d.min_order_above_10km, 0, 100000) * 100) / 100,
     late_night_enabled: toBool(src.late_night_enabled, d.late_night_enabled),
     late_night_start_hour: clampInt(src.late_night_start_hour, d.late_night_start_hour, 0, 23),
     late_night_end_hour: clampInt(src.late_night_end_hour, d.late_night_end_hour, 0, 23),
@@ -156,6 +160,70 @@ export function normalizeWebsiteMedia(raw = {}, base = DEFAULT_WEBSITE_MEDIA) {
     promo_banner_url: sanitizeMediaUrl(src.promo_banner_url, d.promo_banner_url),
     hero_headline: String(src.hero_headline !== undefined ? src.hero_headline : d.hero_headline).trim().slice(0, 140),
     hero_tagline: String(src.hero_tagline !== undefined ? src.hero_tagline : d.hero_tagline).trim().slice(0, 240)
+  };
+}
+
+/**
+ * Evaluates distance-based minimum FOOD order subtotal requirements
+ * (strictly excluding delivery charge, late-night fee, and taxes).
+ *
+ * Tiers:
+ * - distanceKm <= 5 (or null/unprovided): requiredMin = 0
+ * - 5 < distanceKm <= 10: requiredMin = config.min_order_above_5km (default ₹500)
+ * - distanceKm > 10:      requiredMin = config.min_order_above_10km (default ₹1500)
+ */
+export function evaluateDistanceMinimumOrder({
+  distanceKm = null,
+  foodSubtotal = 0,
+  config = DEFAULT_DELIVERY_PRICING
+} = {}) {
+  const cfg = normalizeDeliveryPricingConfig(config, DEFAULT_DELIVERY_PRICING);
+  const hasValidDistance =
+    distanceKm !== null &&
+    distanceKm !== undefined &&
+    distanceKm !== "" &&
+    Number.isFinite(Number(distanceKm)) &&
+    Number(distanceKm) >= 0;
+
+  const rawDist = hasValidDistance ? Number(distanceKm) : null;
+  const roundedDist = rawDist !== null ? Math.round(rawDist * 10) / 10 : null;
+  const numericFoodSubtotal = Math.max(0, Math.round((Number(foodSubtotal) || 0) * 100) / 100);
+
+  let requiredMin = 0;
+  let tierLabel = "Within 5 km";
+  let tierKey = "standard";
+  let thresholdKm = 0;
+
+  if (rawDist !== null && rawDist > 10) {
+    requiredMin = Number(cfg.min_order_above_10km ?? 1500);
+    tierLabel = "Beyond 10 km";
+    tierKey = "above_10km";
+    thresholdKm = 10;
+  } else if (rawDist !== null && rawDist > 5) {
+    requiredMin = Number(cfg.min_order_above_5km ?? 500);
+    tierLabel = "Beyond 5 km";
+    tierKey = "above_5km";
+    thresholdKm = 5;
+  }
+
+  const allowed = requiredMin <= 0 ? true : numericFoodSubtotal >= requiredMin;
+  const shortfall = Math.max(0, Math.round((requiredMin - numericFoodSubtotal) * 100) / 100);
+  const message = !allowed
+    ? `Minimum food order of ₹${requiredMin} (excluding delivery charge) is required for delivery beyond ${thresholdKm} km. Add ₹${shortfall} more.`
+    : requiredMin > 0
+      ? `Order acceptable for delivery (${roundedDist.toFixed(1)} km)`
+      : "";
+
+  return {
+    allowed,
+    requiredMin,
+    foodSubtotal: numericFoodSubtotal,
+    shortfall,
+    distanceKm: roundedDist,
+    tierLabel,
+    tierKey,
+    thresholdKm,
+    message
   };
 }
 
@@ -242,8 +310,16 @@ export async function getDeliveryPricingAndMedia(dbClient = supabase) {
       if (!error && Array.isArray(data) && data.length > 0) {
         const row = data[0];
         if (row.delivery_pricing && typeof row.delivery_pricing === "object") {
-          dbPricing = dbPricing || row.delivery_pricing;
+          dbPricing = dbPricing || { ...row.delivery_pricing };
           schemaReady = true;
+        }
+        if (row.min_order_above_5km !== undefined && row.min_order_above_5km !== null) {
+          dbPricing = dbPricing || {};
+          if (dbPricing.min_order_above_5km === undefined) dbPricing.min_order_above_5km = row.min_order_above_5km;
+        }
+        if (row.min_order_above_10km !== undefined && row.min_order_above_10km !== null) {
+          dbPricing = dbPricing || {};
+          if (dbPricing.min_order_above_10km === undefined) dbPricing.min_order_above_10km = row.min_order_above_10km;
         }
         if (row.website_media && typeof row.website_media === "object") {
           dbMedia = dbMedia || row.website_media;

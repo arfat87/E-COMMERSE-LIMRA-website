@@ -16,8 +16,10 @@ import {
   checkAndTriggerLowStockAlerts
 } from "./lib/alert-engine.js";
 import {
+  DEFAULT_DELIVERY_PRICING,
   getDeliveryPricingAndMedia,
-  computeDistanceDeliveryFee
+  computeDistanceDeliveryFee,
+  evaluateDistanceMinimumOrder
 } from "./lib/delivery-pricing.js";
 import { menuItems as legacyMenuItems } from "../../frontend/src/data/menu.js";
 
@@ -497,6 +499,11 @@ export default async function handler(req, res) {
       let computedDistanceKm = null;
       let computedLateNightFee = 0;
       let reqDeliveryFee = 0;
+      let activeDeliveryPricing = DEFAULT_DELIVERY_PRICING;
+      const authoritativeItemsSubtotal = Math.round(
+        orderItems.reduce((s, i) => s + (Number(i.line_total) || 0), 0) * 100
+      ) / 100;
+
       if (cleanType === "delivery") {
         const explicitBodyFee = req.body?.delivery_fee ?? req.body?.deliveryFee;
         const staffExplicitFee =
@@ -510,28 +517,52 @@ export default async function handler(req, res) {
           resolvedLng !== null &&
           Number.isFinite(resolvedLat) &&
           Number.isFinite(resolvedLng);
+        const hasClientDist =
+          rawClientDist !== undefined &&
+          rawClientDist !== null &&
+          rawClientDist !== "" &&
+          Number.isFinite(Number(rawClientDist)) &&
+          Number(rawClientDist) >= 0;
 
-        const hasDistanceInput =
-          hasCoords ||
-          (rawClientDist !== undefined && rawClientDist !== null && Number.isFinite(Number(rawClientDist)));
+        const hasDistanceInput = hasCoords || hasClientDist;
 
         if (hasDistanceInput) {
           try {
             const { deliveryPricing } = await getDeliveryPricingAndMedia(supabase);
-            const preSubtotal = orderItems.reduce((s, i) => s + (Number(i.line_total) || 0), 0);
-            const feeBreakdown = computeDistanceDeliveryFee({
-              latitude: hasCoords ? resolvedLat : null,
-              longitude: hasCoords ? resolvedLng : null,
-              distanceKm: rawClientDist !== undefined && rawClientDist !== null ? Number(rawClientDist) : null,
-              subtotal: preSubtotal,
-              config: deliveryPricing
+            if (deliveryPricing) activeDeliveryPricing = deliveryPricing;
+          } catch {}
+
+          const feeBreakdown = computeDistanceDeliveryFee({
+            latitude: hasCoords ? resolvedLat : null,
+            longitude: hasCoords ? resolvedLng : null,
+            distanceKm: hasCoords ? null : Number(rawClientDist),
+            subtotal: authoritativeItemsSubtotal,
+            config: activeDeliveryPricing
+          });
+          computedDistanceKm = feeBreakdown.distanceKm;
+          computedLateNightFee = feeBreakdown.lateNightFee;
+          // Server-side delivery fee authority: never let customers spoof delivery_fee: 0
+          reqDeliveryFee = staffExplicitFee ? parsedClientFee : feeBreakdown.totalDeliveryFee;
+
+          if (computedDistanceKm !== null && computedDistanceKm > 5) {
+            const minOrderCheck = evaluateDistanceMinimumOrder({
+              distanceKm: computedDistanceKm,
+              foodSubtotal: authoritativeItemsSubtotal,
+              config: activeDeliveryPricing
             });
-            computedDistanceKm = feeBreakdown.distanceKm;
-            computedLateNightFee = feeBreakdown.lateNightFee;
-            // Server-side delivery fee authority: never let customers spoof delivery_fee: 0
-            reqDeliveryFee = staffExplicitFee ? parsedClientFee : feeBreakdown.totalDeliveryFee;
-          } catch {
-            reqDeliveryFee = Math.max(0, parsedClientFee);
+            if (!minOrderCheck.allowed) {
+              return res.status(400).json({
+                success: false,
+                code: "MIN_ORDER_DISTANCE_NOT_MET",
+                error: `Minimum food order of ₹${minOrderCheck.requiredMin} (excluding delivery charge) is required for delivery beyond ${minOrderCheck.distanceKm > 10 ? 10 : 5} km. Add ₹${minOrderCheck.shortfall} more.`,
+                details: {
+                  distanceKm: minOrderCheck.distanceKm,
+                  requiredMin: minOrderCheck.requiredMin,
+                  currentSubtotal: minOrderCheck.foodSubtotal,
+                  shortfall: minOrderCheck.shortfall
+                }
+              });
+            }
           }
         } else {
           reqDeliveryFee = Math.max(0, parsedClientFee);
@@ -858,9 +889,82 @@ export default async function handler(req, res) {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 2. GET: Retrieve Orders (Staff or Customer Owner)
+    // 2. GET: Retrieve Orders (Public RLS-Safe Live Tracking OR Authenticated Staff/Owner)
     // ─────────────────────────────────────────────────────────────
     if (req.method === "GET") {
+      // 2a. Public / Guest-Safe Live Order Tracking (requires BOTH UUID trackId AND matching 10-digit phone)
+      const rawTrackId = String(req.query?.trackId || "").trim();
+      const rawTrackPhone = String(req.query?.phone || "").trim();
+      if (rawTrackId && rawTrackPhone) {
+        const trackRate = checkRateLimit(req, { windowMs: 60000, maxRequests: 60, keyPrefix: "order-track" });
+        if (!trackRate.allowed) {
+          return res.status(429).json({
+            success: false,
+            error: `Too many tracking requests. Please wait ${trackRate.resetInSeconds} seconds.`
+          });
+        }
+
+        const isValidTrackUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawTrackId);
+        const cleanReqPhone = rawTrackPhone.replace(/\D/g, "").slice(-10);
+        if (!isValidTrackUuid || !/^\d{10}$/.test(cleanReqPhone)) {
+          return res.status(404).json({ success: false, error: "Order not found." });
+        }
+
+        let trackRows = null;
+        let trackErr = null;
+        const fullTrackRes = await supabase
+          .from("orders")
+          .select("id, order_number, status, delivery_status, payment_status, ticket_status, order_type, accepted_at, updated_at, created_at, customer_phone")
+          .eq("id", rawTrackId)
+          .limit(1);
+        trackRows = fullTrackRes.data;
+        trackErr = fullTrackRes.error;
+
+        if (
+          trackErr &&
+          (trackErr.code === "PGRST204" ||
+            /delivery_status|ticket_status|accepted_at|schema cache|does not exist/i.test(String(trackErr.message || "")))
+        ) {
+          const fallbackRes = await supabase
+            .from("orders")
+            .select("id, order_number, status, payment_status, order_type, updated_at, created_at, customer_phone")
+            .eq("id", rawTrackId)
+            .limit(1);
+          trackRows = fallbackRes.data;
+          trackErr = fallbackRes.error;
+        }
+
+        if (trackErr) {
+          throw new Error(trackErr.message);
+        }
+
+        const trackedOrder = Array.isArray(trackRows) && trackRows.length > 0 ? trackRows[0] : null;
+        const orderPhone10 = trackedOrder
+          ? String(trackedOrder.customer_phone || "").replace(/\D/g, "").slice(-10)
+          : "";
+
+        if (!trackedOrder || orderPhone10.length !== 10 || orderPhone10 !== cleanReqPhone) {
+          return res.status(404).json({ success: false, error: "Order not found." });
+        }
+
+        res.setHeader("Cache-Control", "no-store");
+        return res.status(200).json({
+          success: true,
+          data: {
+            id: trackedOrder.id,
+            order_number: trackedOrder.order_number,
+            status: trackedOrder.status,
+            delivery_status: trackedOrder.delivery_status ?? null,
+            payment_status: trackedOrder.payment_status ?? null,
+            ticket_status: trackedOrder.ticket_status ?? null,
+            order_type: trackedOrder.order_type ?? null,
+            accepted_at: trackedOrder.accepted_at ?? null,
+            updated_at: trackedOrder.updated_at ?? null,
+            created_at: trackedOrder.created_at ?? null
+          }
+        });
+      }
+
       if (!currentUser) {
         return res.status(401).json({
           success: false,

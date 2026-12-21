@@ -345,6 +345,7 @@
               <span id="cart-out-of-range-msg">Outside delivery range.</span>
               <button type="button" id="cart-switch-pickup-btn" class="px-2 py-1 rounded-lg bg-stone-900 text-white text-[10px] font-extrabold shrink-0 cursor-pointer">Switch to Pickup</button>
             </div>
+            <div id="cart-address-min-order-banner" class="distance-min-order-banner hidden" role="status" aria-live="polite"></div>
           </div>
           
           <div class="flex gap-2">
@@ -456,6 +457,8 @@
             LIMRA Kitchen is temporarily closed for online checkout. Please check back shortly or call <a href="tel:+919739083418" class="underline font-bold">097390 83418</a>.
           </p>
         </div>
+        <!-- Distance-Based Minimum Food Order Banner (Checkout Summary) -->
+        <div id="cart-checkout-min-order-banner" class="distance-min-order-banner hidden" role="alert" aria-live="polite"></div>
         <button id="place-order-btn" type="button" class="w-full flex items-center justify-center gap-2 text-white font-bold py-3.5 rounded-xl transition-all hover:scale-[1.02] shadow-md" style="background:var(--color-accent)">
           🛍️ Place Order (Cash on Delivery) ➔
         </button>
@@ -2126,8 +2129,19 @@
               We have forwarded your order to LIMRA kitchen.
             </p>
           </div>
-          <div class="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-sm flex items-center justify-center text-2xl shrink-0 border border-white/20">
+          <div class="w-12 h-12 rounded-2xl bg-white/10 backdrop-blur-sm flex items-center justify-center text-2xl shrink-0 border border-white/20" id="track-status-icon">
             🛵
+          </div>
+        </div>
+      </div>
+
+      <!-- Live Order Accepted Confirmation Banner -->
+      <div id="track-accepted-banner" class="track-accepted-banner hidden" role="status" aria-live="polite">
+        <div class="flex items-center gap-2.5">
+          <span class="w-7 h-7 rounded-full bg-emerald-600 text-white flex items-center justify-center text-sm shrink-0 shadow-xs">✅</span>
+          <div class="min-w-0">
+            <p id="track-accepted-banner-title" class="text-xs font-extrabold text-emerald-900 leading-snug">✅ Order Accepted by LIMRA! Preparing your food...</p>
+            <p id="track-accepted-banner-sub" class="text-[11px] font-medium text-emerald-700 leading-tight mt-0.5">Live kitchen sync active — status updates automatically.</p>
           </div>
         </div>
       </div>
@@ -2297,6 +2311,7 @@
           <div id="map-late-night-pill" class="late-night-badge hidden inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-indigo-950 text-amber-300">
             🌙 Late-Night Surcharge Applied
           </div>
+          <div id="map-min-order-banner" class="distance-min-order-banner hidden" role="status" aria-live="polite"></div>
           <div id="map-out-of-range-alert" class="hidden pt-1 border-t border-red-200 text-red-700 font-bold flex items-center justify-between gap-2">
             <span id="map-out-of-range-text">Outside delivery zone.</span>
             <button type="button" id="map-switch-pickup-btn" class="px-2.5 py-1 rounded-lg bg-stone-900 text-white text-[10px] font-extrabold shrink-0 cursor-pointer">Switch to Self-Pickup</button>
@@ -2420,6 +2435,32 @@
       </div>
     </div>
   </div>
+<!-- ══════════════════════════════════════════
+     PERSISTENT FLOATING LIVE ORDER STATUS BAR
+══════════════════════════════════════════════ -->
+<div id="live-order-status-bar" class="live-order-status-bar" role="status" aria-live="polite" aria-label="Active Order Live Status">
+  <div class="flex items-center gap-2.5 min-w-0 flex-1">
+    <span id="live-order-bar-icon" class="w-9 h-9 rounded-xl bg-white/20 text-white font-bold flex items-center justify-center text-base shrink-0 border border-white/25 shadow-xs">
+      🕒
+    </span>
+    <div class="flex flex-col text-left min-w-0">
+      <div class="flex items-center gap-1.5">
+        <span id="live-order-bar-dot" class="w-2 h-2 rounded-full bg-amber-300 animate-ping shrink-0"></span>
+        <span id="live-order-bar-title" class="text-xs sm:text-[13px] font-black text-white leading-tight truncate">Order Placed — Waiting Confirmation</span>
+      </div>
+      <span id="live-order-bar-sub" class="text-[10px] sm:text-[11px] font-semibold text-white/90 truncate leading-tight mt-0.5">Live updates active</span>
+    </div>
+  </div>
+  <div class="flex items-center gap-1.5 shrink-0">
+    <button type="button" id="live-order-bar-track-btn" class="px-3 py-1.5 rounded-xl bg-white text-stone-900 text-[11px] font-black shadow-xs hover:bg-stone-100 active:scale-95 transition-all cursor-pointer whitespace-nowrap">
+      Track Live
+    </button>
+    <button type="button" id="live-order-bar-dismiss-btn" aria-label="Hide live order bar" class="w-7 h-7 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-bold flex items-center justify-center transition-colors cursor-pointer">
+      ✕
+    </button>
+  </div>
+</div>
+
 <!-- ══════════════════════════════════════════
      FLOATING APP QUICK CART BAR (Blinkit Style)
 ══════════════════════════════════════════════ -->
@@ -2592,6 +2633,7 @@
         </div>
 
         <div id="blinkit-preview-zone-warning" class="hidden rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-bold text-red-700"></div>
+        <div id="blinkit-preview-min-order-banner" class="distance-min-order-banner hidden" role="status" aria-live="polite"></div>
 
         <div class="grid grid-cols-3 gap-2">
           <div class="rounded-xl bg-white border border-amber-100 p-2 text-center">
