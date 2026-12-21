@@ -20,11 +20,17 @@ export function isAllowedCorsOrigin(origin) {
   const vercelUrl = String(process.env.VERCEL_URL || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
   if (vercelUrl && clean === `https://${vercelUrl}`) return true;
 
-  const publicAppUrl = String(process.env.PUBLIC_APP_URL || "").trim().replace(/\/+$/, "");
-  if (publicAppUrl && clean === publicAppUrl) return true;
+  const vercelProdUrl = String(process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
+  if (vercelProdUrl && clean === `https://${vercelProdUrl}`) return true;
+
+  for (const envUrl of [process.env.PUBLIC_APP_URL, process.env.APP_URL, process.env.SITE_URL]) {
+    const normalized = String(envUrl || "").trim().replace(/\/+$/, "");
+    if (normalized && clean === normalized) return true;
+  }
 
   if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) return true;
   if (/^(capacitor|ionic):\/\/localhost$/i.test(clean)) return true;
+  if (/^https:\/\/(www\.)?limraresturent\.in$/i.test(clean)) return true;
   if (/^https:\/\/[a-z0-9-]*limra[a-z0-9-]*\.vercel\.app$/i.test(clean)) return true;
 
   return false;
