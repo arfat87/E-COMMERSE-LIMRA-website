@@ -25,7 +25,17 @@ export default async function handler(req, res) {
     });
   }
 
-  const { amount, currency = "INR", receipt = "receipt_1", order_id, items, customerPhone } = req.body || {};
+  const {
+    amount,
+    currency = "INR",
+    receipt = "receipt_1",
+    order_id: rawOrderId,
+    internalOrderId: rawInternalOrderId,
+    internal_order_id: rawSnakeInternalOrderId,
+    items,
+    customerPhone
+  } = req.body || {};
+  const order_id = rawOrderId || rawInternalOrderId || rawSnakeInternalOrderId || null;
 
   // 2. Strict Currency Validation (Razorpay India standard)
   const cleanCurrency = String(currency).trim().toUpperCase();
@@ -295,7 +305,10 @@ export default async function handler(req, res) {
       ).slice(0, 40);
 
       const notes = {};
-      if (internalOrder) notes.order_id = String(internalOrder.id);
+      if (internalOrder) {
+        notes.order_id = String(internalOrder.id);
+        if (internalOrder.order_number) notes.order_number = String(internalOrder.order_number);
+      }
       if (customerPhone) notes.customer_phone = String(customerPhone).slice(0, 15);
 
       const rzpOrder = await razorpay.orders.create({
@@ -308,6 +321,7 @@ export default async function handler(req, res) {
       return res.status(200).json({
         success: true,
         order_id: rzpOrder.id,
+        internal_order_id: internalOrder ? internalOrder.id : null,
         amount: rzpOrder.amount,
         currency: rzpOrder.currency,
         key_id: keyId,

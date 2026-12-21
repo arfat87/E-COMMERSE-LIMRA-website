@@ -15,14 +15,14 @@ const categoryImages = {
   'chinese-nonveg': '/images/food_chinese.png',
   noodles: '/images/food_noodles.png',
   thali: '/images/food_biryani.png',
-  desserts: '/images/food_tea.png',
+  desserts: '/images/placeholder_dessert.jpg',
   salads: '/images/food_starters.png',
   'momos-chaat': '/images/food_chinese.png',
-  juices: '/images/food_tea.png',
-  lassi: '/images/food_tea.png',
-  milkshakes: '/images/food_tea.png',
-  mocktails: '/images/food_tea.png',
-  beverages: '/images/food_tea.png',
+  juices: '/images/placeholder_beverage.jpg',
+  lassi: '/images/placeholder_beverage.jpg',
+  milkshakes: '/images/placeholder_beverage.jpg',
+  mocktails: '/images/placeholder_beverage.jpg',
+  beverages: '/images/placeholder_beverage.jpg',
 };
 
 const categoryEmojis = {

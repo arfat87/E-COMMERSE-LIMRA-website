@@ -676,7 +676,7 @@ function showToast(message, type = 'info', duration = 3200) {
   const icons = { success: '✅', error: '❌', info: 'ℹ️' };
   const toast = document.createElement('div');
   toast.className = `toast toast-${type}`;
-  toast.innerHTML = `<span class="toast-icon">${icons[type] || 'ℹ️'}</span><span>${message}</span>`;
+  toast.innerHTML = `<span class="toast-icon">${icons[type] || 'ℹ️'}</span><span>${escapeHtml(message)}</span>`;
   container.appendChild(toast);
   const remove = () => {
     toast.classList.add('removing');
@@ -1370,7 +1370,7 @@ function updateCheckoutAuthBanner() {
     banner.className = 'text-[11px] rounded-xl p-2.5 flex items-center justify-between border bg-emerald-50/80 border-emerald-200 text-emerald-900';
     if (authText) {
       const uName = userProfile?.name || currentUser.name || 'Valued Guest';
-      authText.innerHTML = `👤 Logged in: <strong class="text-slate-900">${uName}</strong> <span class="hidden sm:inline text-emerald-600 font-semibold">• Address auto-saved</span>`;
+      authText.innerHTML = `👤 Logged in: <strong class="text-slate-900">${escapeHtml(uName)}</strong> <span class="hidden sm:inline text-emerald-600 font-semibold">• Address auto-saved</span>`;
     }
     if (loginBtn) {
       loginBtn.textContent = 'Profile Info';
@@ -1753,18 +1753,18 @@ function initCustomerBookingLookup() {
       resultEl.innerHTML = list.map(b => `
         <div class="p-4 rounded-xl border" style="background:var(--color-white); border-color:var(--color-border)">
           <div class="flex flex-wrap justify-between gap-2 mb-2">
-            <span class="font-semibold text-sm">Booking #${b.booking_number}</span>
-            <span class="text-xs font-bold px-2 py-1 rounded-full" style="background:var(--color-accent-bg); color:var(--color-accent)">${BOOKING_STATUS_LABELS[b.status] || b.status}</span>
+            <span class="font-semibold text-sm">Booking #${escapeHtml(b.booking_number)}</span>
+            <span class="text-xs font-bold px-2 py-1 rounded-full" style="background:var(--color-accent-bg); color:var(--color-accent)">${escapeHtml(BOOKING_STATUS_LABELS[b.status] || b.status)}</span>
           </div>
-          <p class="text-sm" style="color:var(--color-text-secondary)">${BOOKING_TYPE_LABELS[b.type] || b.type} · ${b.customer_name}</p>
+          <p class="text-sm" style="color:var(--color-text-secondary)">${escapeHtml(BOOKING_TYPE_LABELS[b.type] || b.type)} · ${escapeHtml(b.customer_name)}</p>
           <p class="text-xs mt-1" style="color:var(--color-text-muted)">
-            ${b.booking_date ? `Date: ${b.booking_date}` : ''}${b.booking_time ? ` · ${b.booking_time}` : ''}${b.guests ? ` · ${b.guests} guests` : ''}${b.seat_label ? ` · Seat ${b.seat_label}` : ''}
+            ${b.booking_date ? `Date: ${escapeHtml(b.booking_date)}` : ''}${b.booking_time ? ` · ${escapeHtml(b.booking_time)}` : ''}${b.guests ? ` · ${escapeHtml(b.guests)} guests` : ''}${b.seat_label ? ` · Seat ${escapeHtml(b.seat_label)}` : ''}
           </p>
         </div>
       `).join('');
     } catch (err) {
       console.error(err);
-      resultEl.innerHTML = `<p class="text-sm" style="color:var(--color-red-badge)">${err.message || 'Could not load bookings.'}</p>`;
+      resultEl.innerHTML = `<p class="text-sm" style="color:var(--color-red-badge)">${escapeHtml(err?.message || 'Could not load bookings.')}</p>`;
     } finally {
       btn.disabled = false;
       btn.textContent = 'Check bookings';
@@ -3733,6 +3733,19 @@ document.addEventListener('DOMContentLoaded', () => {
 
   let orderRealtimeChannel = null;
   let orderTrackingPollId = null;
+  let orderRealtimeOff = null;
+
+  function resolveCanonicalTrackingStage(rawStatus, rawDeliveryStatus = null) {
+    const st = String(rawStatus || 'pending').toLowerCase().replace(/\s+/g, '_').trim();
+    const ds = String(rawDeliveryStatus || '').toLowerCase().replace(/\s+/g, '_').trim();
+    if (st === 'cancelled' || st === 'rejected') return 'cancelled';
+    if (st === 'delivered' || st === 'completed' || ds === 'delivered') return 'delivered';
+    if (ds === 'out_for_delivery' || ds === 'picked_up' || st === 'out_for_delivery' || st === 'on_the_way') return 'out_for_delivery';
+    if (st === 'ready') return 'ready';
+    if (st === 'preparing' || st === 'cooking') return 'preparing';
+    if (st === 'confirmed' || st === 'accepted') return 'confirmed';
+    return 'pending';
+  }
 
   async function subscribeToOrderUpdates(orderId, orderNumber, orderData = null) {
     // Gracefully handle null or placeholder IDs to prevent websocket failures
@@ -3743,16 +3756,25 @@ document.addEventListener('DOMContentLoaded', () => {
         orderNumber: orderNumber || 'N/A',
         isTracking: false,
         status: 'pending',
+        deliveryStatus: null,
         orderData: null
       };
       return;
     }
 
+    if (orderRealtimeOff) {
+      try { orderRealtimeOff(); } catch (e) {}
+      orderRealtimeOff = null;
+    }
     if (orderRealtimeChannel) {
       try {
         await insforge.realtime.unsubscribe(`order-updates:${orderRealtimeChannel}`);
       } catch (e) {}
       orderRealtimeChannel = null;
+    }
+    if (orderTrackingPollId) {
+      clearInterval(orderTrackingPollId);
+      orderTrackingPollId = null;
     }
 
     orderRealtimeChannel = orderId;
@@ -3775,61 +3797,120 @@ document.addEventListener('DOMContentLoaded', () => {
       orderNumber: orderNumber,
       isTracking: true,
       status: resolvedOrderData?.status || 'pending',
+      deliveryStatus: resolvedOrderData?.delivery_status || null,
       orderData: resolvedOrderData
+    };
+
+    const applyLiveOrderUpdate = (nextStatus, nextDeliveryStatus = null, extraPatch = null) => {
+      const prev = orderTrackingStore.state;
+      const mergedData = extraPatch
+        ? { ...(prev.orderData || {}), ...extraPatch }
+        : prev.orderData;
+      const effectiveStatus = nextStatus || mergedData?.status || prev.status || 'pending';
+      const effectiveDeliveryStatus = nextDeliveryStatus !== undefined && nextDeliveryStatus !== null
+        ? nextDeliveryStatus
+        : (mergedData?.delivery_status ?? prev.deliveryStatus ?? null);
+
+      orderTrackingStore.state = {
+        ...prev,
+        status: effectiveStatus,
+        deliveryStatus: effectiveDeliveryStatus,
+        orderData: mergedData
+      };
+
+      if (typeof loadUserHistory === 'function' && currentUser) {
+        loadUserHistory().catch(() => {});
+      }
+
+      const canonical = resolveCanonicalTrackingStage(effectiveStatus, effectiveDeliveryStatus);
+      if (canonical === 'delivered' || canonical === 'cancelled') {
+        setTimeout(() => {
+          unsubscribeFromOrderUpdates();
+        }, 45000);
+      }
     };
 
     try {
       await insforge.realtime.connect();
-      const subRes = await insforge.realtime.subscribe(channelName);
-      if (!subRes.error) {
-        console.log(`[RealtimeTracking] Subscribed to order updates: ${channelName}`);
-        
-        insforge.realtime.on('order_status_updated', (payload) => {
-          if (payload.order_id === orderId) {
-            console.log(`[RealtimeTracking] Status transition:`, payload.status);
-            orderTrackingStore.state = {
-              ...orderTrackingStore.state,
-              status: payload.status
-            };
-
-            if (payload.status === 'delivered' || payload.status === 'cancelled') {
-              setTimeout(() => {
-                unsubscribeFromOrderUpdates();
-              }, 45000);
+      const subRes = await insforge.realtime.subscribe(channelName, {
+        postgresChanges: [
+          {
+            event: 'UPDATE',
+            schema: 'public',
+            table: 'orders',
+            filter: `id=eq.${orderId}`,
+            callback: (pgPayload) => {
+              const row = pgPayload?.new;
+              if (row && String(row.id) === String(orderId)) {
+                console.log('[RealtimeTracking] Postgres change:', row.status, row.delivery_status);
+                applyLiveOrderUpdate(row.status, row.delivery_status, row);
+              }
             }
           }
-        });
+        ]
+      });
+
+      orderRealtimeOff = insforge.realtime.on('order_status_updated', (payload) => {
+        if (payload && String(payload.order_id || payload.id) === String(orderId)) {
+          console.log('[RealtimeTracking] Broadcast status transition:', payload.status, payload.delivery_status);
+          applyLiveOrderUpdate(payload.status, payload.delivery_status, payload);
+        }
+      });
+
+      if (!subRes.error) {
+        console.log(`[RealtimeTracking] Subscribed to realtime (postgres_changes + broadcast): ${channelName}`);
+        // Keep a lightweight resilient 15s heartbeat in case RLS filters guest postgres_changes or socket drops
+        startOrderTrackingPolling(orderId, 15000);
       } else {
         throw new Error(subRes.error.message || 'Subscription failed');
       }
     } catch (err) {
-      console.warn('[RealtimeTracking] WebSocket updates unavailable. Falling back to active HTTP polling:', err);
-      startOrderTrackingPolling(orderId);
+      console.warn('[RealtimeTracking] Realtime subscription degraded. Falling back to 12s HTTP polling:', err);
+      startOrderTrackingPolling(orderId, 12000);
     }
   }
 
-  function startOrderTrackingPolling(orderId) {
+  function startOrderTrackingPolling(orderId, intervalMs = 12000) {
     if (orderTrackingPollId) clearInterval(orderTrackingPollId);
     orderTrackingPollId = setInterval(async () => {
-      if (typeof document !== 'undefined' && document.hidden) return; // Skip polling when customer is not looking at tab
+      if (typeof document !== 'undefined' && document.hidden) return;
       try {
-        const { data, error } = await insforge.database.from('orders').select('status').eq('id', orderId).maybeSingle();
+        const { data, error } = await insforge.database
+          .from('orders')
+          .select('status, delivery_status, payment_status')
+          .eq('id', orderId)
+          .maybeSingle();
         if (!error && data) {
-          orderTrackingStore.state = {
-            ...orderTrackingStore.state,
-            status: data.status
-          };
-          if (data.status === 'delivered' || data.status === 'cancelled') {
+          const prev = orderTrackingStore.state;
+          const nextStatus = data.status || prev.status;
+          const nextDeliveryStatus = data.delivery_status ?? prev.deliveryStatus ?? null;
+          if (nextStatus !== prev.status || nextDeliveryStatus !== prev.deliveryStatus) {
+            orderTrackingStore.state = {
+              ...prev,
+              status: nextStatus,
+              deliveryStatus: nextDeliveryStatus,
+              orderData: { ...(prev.orderData || {}), ...data }
+            };
+            if (typeof loadUserHistory === 'function' && currentUser) {
+              loadUserHistory().catch(() => {});
+            }
+          }
+          const canonical = resolveCanonicalTrackingStage(nextStatus, nextDeliveryStatus);
+          if (canonical === 'delivered' || canonical === 'cancelled') {
             unsubscribeFromOrderUpdates();
           }
         }
       } catch (e) {
         console.warn('[RealtimeTracking] Poller error:', e);
       }
-    }, 25000); // Poll every 25 seconds instead of 10s
+    }, intervalMs);
   }
 
   function unsubscribeFromOrderUpdates() {
+    if (orderRealtimeOff) {
+      try { orderRealtimeOff(); } catch (e) {}
+      orderRealtimeOff = null;
+    }
     if (orderRealtimeChannel) {
       const channelName = `order-updates:${orderRealtimeChannel}`;
       try {
@@ -3897,21 +3978,11 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (numberEl) numberEl.textContent = `#${state.orderNumber}`;
 
-    const statusHierarchy = ['pending', 'confirmed', 'preparing', 'out_for_delivery', 'delivered'];
-    let currentStatus = (state.status || 'pending').toLowerCase().replace(/_/g, ' ').trim();
-    if (currentStatus === 'placed' || currentStatus === 'pending') {
-      currentStatus = 'pending';
-    } else if (currentStatus === 'confirmed') {
-      currentStatus = 'confirmed';
-    } else if (currentStatus === 'preparing') {
-      currentStatus = 'preparing';
-    } else if (currentStatus === 'out for delivery' || currentStatus === 'out_for_delivery' || currentStatus === 'ready') {
-      currentStatus = 'out_for_delivery';
-    } else if (currentStatus === 'delivered') {
-      currentStatus = 'delivered';
-    } else if (currentStatus === 'cancelled' || currentStatus === 'rejected') {
-      currentStatus = 'cancelled';
-    }
+    const statusHierarchy = ['pending', 'confirmed', 'preparing', 'ready', 'out_for_delivery', 'delivered'];
+    const currentStatus = resolveCanonicalTrackingStage(
+      state.status,
+      state.deliveryStatus || state.orderData?.delivery_status
+    );
     
     const currentIndex = statusHierarchy.indexOf(currentStatus);
 
@@ -3929,6 +4000,9 @@ document.addEventListener('DOMContentLoaded', () => {
     } else if (currentStatus === 'preparing') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Cooking in Kitchen 🍲';
       if (statusTextEl) statusTextEl.textContent = 'Master chefs preparing your dishes fresh & hot.';
+    } else if (currentStatus === 'ready') {
+      if (statusHeadingEl) statusHeadingEl.textContent = 'Ready for Pickup / Dispatch 📦';
+      if (statusTextEl) statusTextEl.textContent = 'Your order is freshly packed and ready at the counter.';
     } else if (currentStatus === 'out_for_delivery') {
       if (statusHeadingEl) statusHeadingEl.textContent = 'Out for Delivery! 🛵';
       if (statusTextEl) statusTextEl.textContent = 'Delivery partner is on the way to your destination.';
@@ -3973,7 +4047,8 @@ document.addEventListener('DOMContentLoaded', () => {
       if (currentStatus === 'cancelled') {
         progressLine.style.background = '#fecaca';
       } else {
-        const percent = currentIndex >= 0 ? (currentIndex / 4) * 100 : 0;
+        const denom = Math.max(1, statusHierarchy.length - 1);
+        const percent = currentIndex >= 0 ? (currentIndex / denom) * 100 : 0;
         progressLine.style.background = `linear-gradient(to bottom, #c8860a ${percent}%, #e7e0d6 ${percent}%)`;
       }
     }
@@ -3990,7 +4065,7 @@ document.addEventListener('DOMContentLoaded', () => {
             <div class="flex items-center justify-between py-1 text-slate-700">
               <span class="font-medium flex items-center gap-1.5">
                 <span class="text-emerald-700 font-extrabold text-[11px]">${qty}x</span>
-                <span class="text-slate-800">${it.item_name || it.name || 'Dish'}</span>
+                <span class="text-slate-800">${escapeHtml(it.item_name || it.name || 'Dish')}</span>
               </span>
               <span class="font-bold text-slate-900">₹${price}</span>
             </div>
@@ -4261,7 +4336,36 @@ document.addEventListener('DOMContentLoaded', () => {
       };
     });
 
-    const saveAndCompleteOrder = async (utrVal = null) => {
+    const buildCheckoutOrderPayload = ({
+      paymentMethodVal,
+      paymentStatusVal,
+      txnRefVal = null,
+      paymentNoteVal
+    }) => {
+      const updatedCombinedNotes = [deliveryNote, emailNote, paymentNoteVal, taxNote, discountNote, feeNote, distTagNote, lateTagNote, gpsTagNote, notes].filter(Boolean).join(' | ');
+      return {
+        customerName: name,
+        customerPhone: phone,
+        items: foodItems,
+        notes: updatedCombinedNotes,
+        deliveryAddress: isDelivery ? address : null,
+        delivery_address: isDelivery ? address : null,
+        latitude: validatedLat,
+        longitude: validatedLng,
+        landmark: landmark,
+        deliveryNotes: deliveryNotes,
+        locationVerified: isDelivery ? true : locationVerified,
+        distance_km: effectiveKm,
+        delivery_fee: finalCharge,
+        late_night_fee: effectiveLateNightFee,
+        orderType: isDelivery ? 'delivery' : 'pickup',
+        paymentMethod: paymentMethodVal,
+        paymentStatus: paymentStatusVal,
+        txnRef: txnRefVal
+      };
+    };
+
+    const saveAndCompleteOrder = async (utrVal = null, preCreatedOrder = null) => {
       try {
         const isPaid = !!utrVal;
         const finalPaymentStatus = isPaid ? 'paid' : 'unpaid';
@@ -4270,26 +4374,17 @@ document.addEventListener('DOMContentLoaded', () => {
           ? `[PAYMENT: Online (Razorpay) - PAID (Txn: ${utrVal})]`
           : `[PAYMENT: ${payment} - UNPAID]`;
 
-        const updatedCombinedNotes = [deliveryNote, emailNote, paymentNote, taxNote, discountNote, feeNote, distTagNote, lateTagNote, gpsTagNote, notes].filter(Boolean).join(' | ');
-
-        const order = await saveOrder({
-          customerName: name,
-          customerPhone: phone,
-          items: foodItems,
-          notes: updatedCombinedNotes,
-          latitude: validatedLat,
-          longitude: validatedLng,
-          landmark: landmark,
-          deliveryNotes: deliveryNotes,
-          locationVerified: isDelivery ? true : locationVerified,
-          distance_km: effectiveKm,
-          delivery_fee: finalCharge,
-          late_night_fee: effectiveLateNightFee,
-          orderType: isDelivery ? 'delivery' : 'pickup',
-          paymentMethod: finalPaymentMethod,
-          paymentStatus: finalPaymentStatus,
-          txnRef: utrVal
+        const payload = buildCheckoutOrderPayload({
+          paymentMethodVal: finalPaymentMethod,
+          paymentStatusVal: finalPaymentStatus,
+          txnRefVal: utrVal,
+          paymentNoteVal: paymentNote
         });
+        const updatedCombinedNotes = payload.notes;
+
+        const order = preCreatedOrder
+          ? { ...preCreatedOrder, payment_status: finalPaymentStatus, payment_method: finalPaymentMethod, txn_ref: utrVal || preCreatedOrder.txn_ref }
+          : await saveOrder(payload);
 
         // 1. Auto-save profile & multi-address book to server if user is logged in and privacy allows
         if (currentUser && userProfile?.privacy_prefs?.save_addresses !== false) {
@@ -4514,51 +4609,6 @@ document.addEventListener('DOMContentLoaded', () => {
       }
     };
 
-    function openPaymentSimulatorModal({ amount, orderId, onConfirm, onCancel }) {
-      const modal = document.getElementById('payment-simulator-modal');
-      const card = document.getElementById('payment-simulator-card');
-      const amtEl = document.getElementById('simulator-amount');
-      const confirmBtn = document.getElementById('simulator-confirm-btn');
-      const cancelBtn = document.getElementById('simulator-cancel-btn');
-      if (!modal) return;
-
-      if (amtEl) amtEl.textContent = `₹${Number(amount).toLocaleString('en-IN')}`;
-
-      if (confirmBtn) {
-        confirmBtn.onclick = () => {
-          if (typeof onConfirm === 'function') onConfirm();
-        };
-      }
-      if (cancelBtn) {
-        cancelBtn.onclick = () => {
-          if (typeof onCancel === 'function') onCancel();
-        };
-      }
-
-      modal.classList.remove('hidden', 'pointer-events-none');
-      void modal.offsetWidth;
-      modal.classList.remove('opacity-0');
-      if (card) {
-        card.classList.remove('scale-95');
-        card.classList.add('scale-100');
-      }
-    }
-
-    function closePaymentSimulatorModal() {
-      const modal = document.getElementById('payment-simulator-modal');
-      const card = document.getElementById('payment-simulator-card');
-      if (!modal) return;
-
-      modal.classList.add('opacity-0');
-      if (card) {
-        card.classList.remove('scale-100');
-        card.classList.add('scale-95');
-      }
-      setTimeout(() => {
-        modal.classList.add('hidden', 'pointer-events-none');
-      }, 250);
-    }
-
     function ensureRazorpayLoaded() {
       return new Promise((resolve, reject) => {
         if (typeof window !== 'undefined' && window.Razorpay) {
@@ -4592,146 +4642,69 @@ document.addEventListener('DOMContentLoaded', () => {
           return;
         }
 
-        // 1. Create order on Razorpay backend (with safe JSON & simulator fallback)
-        let rzpOrder = null;
-        try {
-          const orderRes = await fetch(resolveApiUrl('/api/create-order'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              items: foodItems,
-              customerPhone: phone,
-              amount: amountInPaise,
-              currency: 'INR',
-              orderType: isDelivery ? 'delivery' : 'pickup',
-              latitude: validatedLat,
-              longitude: validatedLng,
-              distanceKm: effectiveKm,
-              deliveryFee: finalCharge,
-              delivery_fee: finalCharge,
-              lateNightFee: effectiveLateNightFee,
-              late_night_fee: effectiveLateNightFee,
-              couponCode: appliedCoupon?.code || null,
-              receipt: 'rec_' + Date.now().toString().substring(5)
-            })
-          });
+        // 1. ALWAYS create the pending DB order FIRST so dropped browsers are safely recovered by Razorpay webhooks
+        const pendingPayload = buildCheckoutOrderPayload({
+          paymentMethodVal: 'online',
+          paymentStatusVal: 'unpaid',
+          txnRefVal: null,
+          paymentNoteVal: `[PAYMENT: Online (Razorpay) - PENDING]`
+        });
+        const pendingOrder = await saveOrder(pendingPayload);
+        const internalOrderId = pendingOrder?.id || null;
+        if (!internalOrderId || pendingOrder?.isLocalPending) {
+          throw new Error('Could not initialize your online order. Please retry or choose Cash on Delivery (COD).');
+        }
 
-          const contentType = orderRes.headers.get('content-type') || '';
-          if (orderRes.ok && contentType.includes('application/json')) {
-            rzpOrder = await orderRes.json();
-          } else {
-            console.warn('[Notice]: API endpoint returned non-JSON or status ' + orderRes.status + ', activating test simulator.');
-            rzpOrder = {
-              order_id: 'order_test_sim_' + Date.now(),
-              amount: amountInPaise,
-              currency: 'INR',
-              key_id: 'rzp_test_simulated',
-              is_simulated: true
-            };
-          }
-        } catch (fetchErr) {
-          console.warn('[Notice]: Network fetch to /api/create-order failed, activating test simulator:', fetchErr);
-          rzpOrder = {
-            order_id: 'order_test_sim_' + Date.now(),
+        // 2. Create Razorpay gateway order bound to internalOrderId
+        const orderRes = await fetch(resolveApiUrl('/api/create-order'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            order_id: internalOrderId,
+            items: foodItems,
+            customerPhone: phone,
             amount: amountInPaise,
             currency: 'INR',
-            key_id: 'rzp_test_simulated',
-            is_simulated: true
-          };
-        }
+            orderType: isDelivery ? 'delivery' : 'pickup',
+            latitude: validatedLat,
+            longitude: validatedLng,
+            distanceKm: effectiveKm,
+            deliveryFee: finalCharge,
+            delivery_fee: finalCharge,
+            lateNightFee: effectiveLateNightFee,
+            late_night_fee: effectiveLateNightFee,
+            couponCode: appliedCoupon?.code || null,
+            receipt: pendingOrder.order_number ? `rec_${pendingOrder.order_number}` : ('rec_' + Date.now().toString().substring(5))
+          })
+        });
 
-        // ── SIMULATOR TEST GATEWAY MODE ──────────────────
-        if (rzpOrder.is_simulated) {
-          openPaymentSimulatorModal({
-            amount: grandTotal,
-            orderId: rzpOrder.order_id,
-            onConfirm: async () => {
-              try {
-                btn.innerHTML = `
-                  <svg class="animate-spin -ml-1 mr-2 h-4 w-4 text-white inline-block" fill="none" viewBox="0 0 24 24">
-                    <circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"></circle>
-                    <path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
-                  </svg> Verifying payment...
-                `;
-                const simPayId = 'pay_sim_' + Date.now();
-                let isVerified = false;
-                try {
-                  const verifyRes = await fetch(resolveApiUrl('/api/verify-payment'), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                      razorpay_order_id: rzpOrder.order_id,
-                      razorpay_payment_id: simPayId,
-                      razorpay_signature: 'simulated_valid_signature',
-                      amount: grandTotal
-                    })
-                  });
+        const contentType = orderRes.headers.get('content-type') || '';
+        const rzpOrder = contentType.includes('application/json') ? await orderRes.json() : null;
 
-                  const ct = verifyRes.headers.get('content-type') || '';
-                  if (verifyRes.ok && ct.includes('application/json')) {
-                    const verifyData = await verifyRes.json();
-                    isVerified = Boolean(verifyData.success);
-                  } else {
-                    isVerified = true;
-                  }
-                } catch (vErr) {
-                  isVerified = true;
-                }
-
-                if (isVerified) {
-                  closePaymentSimulatorModal();
-                  showToast('Payment verified! Placing your order...', 'success');
-                  await saveAndCompleteOrder(simPayId);
-                } else {
-                  throw new Error('Payment verification failed');
-                }
-              } catch (simErr) {
-                showToast('Payment verification error: ' + simErr.message, 'error');
-                btn.disabled = false;
-                updateCartUI();
-              }
-            },
-            onCancel: () => {
-              closePaymentSimulatorModal();
-              showToast('Payment cancelled. Your cart is saved.', 'info');
-              btn.disabled = false;
-              updateCartUI();
-            }
-          });
+        if (!orderRes.ok || !rzpOrder || !rzpOrder.order_id || rzpOrder.is_simulated) {
+          const errMsg = rzpOrder?.error || 'Online payment gateway is currently unavailable. Please retry or switch to Cash on Delivery (COD).';
+          showToast(errMsg, 'error', 5000);
+          statusEl.textContent = errMsg;
+          statusEl.style.color = 'var(--color-red-badge)';
+          statusEl.classList.remove('hidden');
+          btn.disabled = false;
+          updateCartUI();
           return;
         }
 
-        // ── LIVE RAZORPAY CHECKOUT ──────────────────────
-        let RazorpaySDK;
-        try {
-          RazorpaySDK = await ensureRazorpayLoaded();
-        } catch (loadErr) {
-          console.warn('Razorpay SDK failed to load, falling back to simulator:', loadErr);
-          openPaymentSimulatorModal({
-            amount: grandTotal,
-            orderId: rzpOrder.order_id,
-            onConfirm: async () => {
-              const simPayId = 'pay_sim_' + Date.now();
-              closePaymentSimulatorModal();
-              showToast('Payment verified! Placing your order...', 'success');
-              await saveAndCompleteOrder(simPayId);
-            },
-            onCancel: () => {
-              closePaymentSimulatorModal();
-              showToast('Payment cancelled. Your cart is saved.', 'info');
-              btn.disabled = false;
-              updateCartUI();
-            }
-          });
-          return;
+        // 3. Load live Razorpay SDK (never bypass to simulator in production)
+        const RazorpaySDK = await ensureRazorpayLoaded();
+        const rzpKey = rzpOrder.key_id || import.meta.env.VITE_RAZORPAY_KEY_ID || '';
+        if (!rzpKey) {
+          throw new Error('Online payment gateway key is not configured. Please choose Cash on Delivery (COD).');
         }
 
         const options = {
-          key: rzpOrder.key_id || import.meta.env.VITE_RAZORPAY_KEY_ID || 'rzp_test_TBmsInWXVkKowt',
+          key: rzpKey,
           amount: rzpOrder.amount,
           currency: rzpOrder.currency,
           name: 'LIMRA Restaurant',
-          description: 'Secure Food Order Checkout',
+          description: `Order #${pendingOrder.order_number || ''} — Secure Food Checkout`,
           order_id: rzpOrder.order_id,
           prefill: {
             name: name,
@@ -4754,35 +4727,33 @@ document.addEventListener('DOMContentLoaded', () => {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
+                  order_id: internalOrderId,
                   razorpay_order_id: response.razorpay_order_id,
                   razorpay_payment_id: response.razorpay_payment_id,
                   razorpay_signature: response.razorpay_signature
                 })
               });
 
-              if (!verifyRes.ok) {
-                const errData = await verifyRes.json();
-                throw new Error(errData.error || 'Payment signature verification failed.');
+              const verifyCt = verifyRes.headers.get('content-type') || '';
+              const verifyData = verifyCt.includes('application/json') ? await verifyRes.json() : null;
+              if (!verifyRes.ok || !verifyData?.success) {
+                throw new Error(verifyData?.error || 'Payment signature verification failed. Please retry or choose Cash on Delivery.');
               }
 
-              const verifyData = await verifyRes.json();
-              if (verifyData.success) {
-                showToast('Payment verified! Placing your order...', 'success');
-                await saveAndCompleteOrder(response.razorpay_payment_id);
-              } else {
-                showToast('Signature verification failed. Please contact support.', 'error');
-                btn.disabled = false;
-                updateCartUI();
-              }
+              showToast('Payment verified! Confirming your order...', 'success');
+              await saveAndCompleteOrder(response.razorpay_payment_id, pendingOrder);
             } catch (err) {
-              showToast('Payment verification failed: ' + err.message, 'error');
+              showToast('Payment verification failed: ' + err.message, 'error', 5000);
+              statusEl.textContent = 'Payment could not be verified. If money was debited, our webhook will settle your order automatically, or contact support.';
+              statusEl.style.color = 'var(--color-red-badge)';
+              statusEl.classList.remove('hidden');
               btn.disabled = false;
               updateCartUI();
             }
           },
           modal: {
             ondismiss: function () {
-              showToast('Payment cancelled. Your cart is saved.', 'info');
+              showToast('Payment cancelled. You can retry online payment or choose Cash on Delivery.', 'info');
               btn.disabled = false;
               updateCartUI();
             }
@@ -4791,14 +4762,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const rzp = new RazorpaySDK(options);
         rzp.on('payment.failed', function (resp) {
-          showToast('Payment failed: ' + resp.error.description, 'error');
+          showToast('Payment failed: ' + (resp?.error?.description || 'Please retry or use COD'), 'error', 5000);
           btn.disabled = false;
           updateCartUI();
         });
 
         rzp.open();
       } catch (err) {
-        showToast('Could not initialize payment: ' + err.message, 'error');
+        showToast('Online payment unavailable: ' + (err?.message || 'Please retry or choose Cash on Delivery (COD).'), 'error', 5000);
+        statusEl.textContent = err?.message || 'Online payment failed. Please retry or select Cash on Delivery (COD).';
+        statusEl.style.color = 'var(--color-red-badge)';
+        statusEl.classList.remove('hidden');
         btn.disabled = false;
         updateCartUI();
       }
@@ -7224,31 +7198,35 @@ async function loadUserHistory() {
     orders.forEach(o => orderMap.set(String(o.id), o));
 
     listEl.innerHTML = orders.map(o => {
-      // Order status & 4-stage live delivery tracker step
-      const st = String(o.status || 'pending').toLowerCase();
+      // Canonical DB status + delivery_status mapping (never regress 'ready' or 'out_for_delivery' to Pending)
+      const st = String(o.status || 'pending').toLowerCase().replace(/\s+/g, '_').trim();
+      const ds = String(o.delivery_status || '').toLowerCase().replace(/\s+/g, '_').trim();
       let statusStep = 0;
-      let statusBadge = { text: 'Pending', icon: '🕒', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
-      if (st === 'confirmed' || st === 'accepted') {
-        statusStep = 1;
-        statusBadge = { text: 'Preparing', icon: '✓', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
-      } else if (st === 'preparing' || st === 'cooking') {
-        statusStep = 1;
-        statusBadge = { text: 'Preparing', icon: '👨‍🍳', cls: 'bg-orange-50 text-orange-700 border-orange-200' };
-      } else if (st === 'out_for_delivery' || st === 'on_the_way') {
-        statusStep = 2;
-        statusBadge = { text: 'Out for Delivery', icon: '🛵', cls: 'bg-purple-50 text-purple-700 border-purple-200 font-bold' };
-      } else if (st === 'delivered' || st === 'completed') {
-        statusStep = 3;
-        statusBadge = { text: 'Delivered', icon: '✓', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold' };
-      } else if (st === 'cancelled') {
+      let statusBadge = { text: 'Placed', icon: '🕒', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+      if (st === 'cancelled' || st === 'rejected') {
         statusStep = -1;
         statusBadge = { text: 'Cancelled', icon: '✕', cls: 'bg-red-50 text-red-600 border-red-200' };
+      } else if (st === 'delivered' || st === 'completed' || ds === 'delivered') {
+        statusStep = 5;
+        statusBadge = { text: 'Delivered', icon: '✓', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200 font-bold' };
+      } else if (ds === 'out_for_delivery' || ds === 'picked_up' || st === 'out_for_delivery' || st === 'on_the_way') {
+        statusStep = 4;
+        statusBadge = { text: 'Out for Delivery', icon: '🛵', cls: 'bg-purple-50 text-purple-700 border-purple-200 font-bold' };
+      } else if (st === 'ready') {
+        statusStep = 3;
+        statusBadge = { text: 'Ready for Pickup/Dispatch', icon: '📦', cls: 'bg-teal-50 text-teal-700 border-teal-200 font-bold' };
+      } else if (st === 'preparing' || st === 'cooking') {
+        statusStep = 2;
+        statusBadge = { text: 'Preparing', icon: '👨‍🍳', cls: 'bg-orange-50 text-orange-700 border-orange-200' };
+      } else if (st === 'confirmed' || st === 'accepted') {
+        statusStep = 1;
+        statusBadge = { text: 'Accepted', icon: '✓', cls: 'bg-blue-50 text-blue-700 border-blue-200' };
       }
 
-      const trackerStages = ['Pending', 'Preparing', 'Out for Delivery', 'Delivered'];
+      const trackerStages = ['Placed', 'Accepted', 'Preparing', 'Ready', 'On Way', 'Delivered'];
       const trackerBarHtml = statusStep >= 0
         ? `
-          <div class="grid grid-cols-4 gap-1 pt-1">
+          <div class="grid grid-cols-6 gap-1 pt-1">
             ${trackerStages.map((stageLabel, idx) => {
               const done = idx <= statusStep;
               return `
@@ -7755,21 +7733,39 @@ async function startNotificationListening() {
     });
 
     await insforge.realtime.connect();
-    const subRes = await insforge.realtime.subscribe(channelName);
+    const pgListeners = [
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'notifications',
+        callback: () => {
+          refreshCustomerNotifications(phone);
+          loadUserHistory();
+        }
+      }
+    ];
+    if (currentUser?.id) {
+      pgListeners.push({
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'orders',
+        filter: `user_id=eq.${currentUser.id}`,
+        callback: () => {
+          loadUserHistory();
+        }
+      });
+    }
+    const subRes = await insforge.realtime.subscribe(channelName, {
+      postgresChanges: pgListeners
+    });
     
     if (subRes.error) {
       console.warn(`[NotificationCenter] Subscription failed:`, subRes.error);
-      startPollingFallback(phone);
+      startPollingFallback(phone, 12000);
     } else {
       console.log(`[NotificationCenter] Subscribed successfully to channel: ${channelName}`);
       
-      // Stop polling fallback if socket is active
-      if (pollingIntervalId) {
-        clearInterval(pollingIntervalId);
-        pollingIntervalId = null;
-      }
-      
-      // Listen to notification_created event
+      // Listen to notification_created and order_status_updated broadcast events
       insforge.realtime.on('notification_created', (payload) => {
         console.log(`[NotificationCenter] Received realtime notification:`, payload);
         playCustomerNotificationChime();
@@ -7777,17 +7773,23 @@ async function startNotificationListening() {
         refreshCustomerNotifications(phone);
         loadUserHistory();
       });
+
+      // Keep a lightweight resilient 15s heartbeat fallback in case socket drops silently
+      startPollingFallback(phone, 15000);
     }
   } catch (err) {
     console.warn(`[NotificationCenter] Realtime initialization failed:`, err);
-    startPollingFallback(phone);
+    startPollingFallback(phone, 12000);
   }
 }
 
-function startPollingFallback(phone) {
-  if (pollingIntervalId) return; // Already polling
+function startPollingFallback(phone, intervalMs = 12000) {
+  if (pollingIntervalId) {
+    clearInterval(pollingIntervalId);
+    pollingIntervalId = null;
+  }
   
-  console.log(`[NotificationCenter] Falling back to polling interval (45 seconds)...`);
+  console.log(`[NotificationCenter] Active resilient heartbeat polling (${Math.round(intervalMs / 1000)}s)...`);
   pollingIntervalId = setInterval(async () => {
     if (typeof document !== 'undefined' && document.hidden) return; // Skip polling when tab is not active
     const activePhone = getActiveCustomerPhone();
@@ -7806,6 +7808,7 @@ function startPollingFallback(phone) {
         console.log(`[NotificationCenter] Poller detected count mismatch (${count} vs ${currentUnread}). Refreshing...`);
         const oldNotifs = [...customerNotifications];
         await refreshCustomerNotifications(activePhone);
+        loadUserHistory();
         
         // Find newly added unread notification
         const newNotifs = customerNotifications.filter(n => !n.is_read && !oldNotifs.some(o => o.id === n.id));

@@ -12,7 +12,9 @@
  */
 import QRCode from 'qrcode';
 import { staffFetch } from '../lib/staff-api.js';
-import { mapsLink, nextDeliveryStep } from '../lib/portal-helpers.js';
+import { mapsLink, nextDeliveryStep, parseDeliveryAddress } from '../lib/portal-helpers.js';
+
+export { parseDeliveryAddress };
 
 const DEFAULT_ORIGIN = { lat: 21.8603074, lng: 87.4793798 };
 const DEFAULT_DELIVERY_PRICING = {
@@ -26,7 +28,6 @@ const DEFAULT_DELIVERY_PRICING = {
   late_night_end_hour: 5,
   late_night_surcharge: 25
 };
-const DEFAULT_UPI_VPA = 'limrarestaurant@upi';
 const DEFAULT_MERCHANT_NAME = 'LIMRA Restaurant';
 const DUTY_STORAGE_KEY = 'limra_rider_duty_on';
 const SOUND_STORAGE_KEY = 'limra_rider_sound_on';
@@ -121,9 +122,11 @@ export function computeDistanceAndEtaKm(order, origin = DEFAULT_ORIGIN) {
 
 /**
  * Builds a properly URL-encoded `upi://pay?...` deep link URI.
+ * Returns empty string if no real merchant UPI VPA (`pa`) is configured.
  */
 export function buildUpiPaymentUri({ pa, pn, am, tn } = {}) {
-  const vpa = String(pa || DEFAULT_UPI_VPA).trim() || DEFAULT_UPI_VPA;
+  const vpa = String(pa || '').trim();
+  if (!vpa || !vpa.includes('@')) return '';
   const name = String(pn || DEFAULT_MERCHANT_NAME).trim() || DEFAULT_MERCHANT_NAME;
   const params = [
     `pa=${encodeURIComponent(vpa)}`,
@@ -376,7 +379,8 @@ function buildMapEmbedUrl(order) {
   if (coords) {
     return `https://maps.google.com/maps?q=${coords.lat},${coords.lng}&z=16&output=embed`;
   }
-  const q = [order?.landmark, order?.delivery_notes, order?.notes].filter(Boolean).join(' ').trim();
+  const { primaryAddress, landmark } = parseDeliveryAddress(order);
+  const q = [primaryAddress, landmark].filter(Boolean).join(', ').trim();
   return q ? `https://maps.google.com/maps?q=${encodeURIComponent(q)}&z=16&output=embed` : null;
 }
 
@@ -538,8 +542,9 @@ export function mountDeliveryPortal({
     gpsError: '',
     lastGpsSyncAt: 0,
     focusedOrderId: null,
-    upiVpa: DEFAULT_UPI_VPA,
+    upiVpa: '',
     merchantName: DEFAULT_MERCHANT_NAME,
+    razorpayEnabled: false,
     loading: true,
     error: '',
     seenActiveIds: new Set(),
@@ -1243,11 +1248,15 @@ export function mountDeliveryPortal({
       const tel = sanitizeTel(o.customer_phone);
       const waUrl = buildWhatsAppUrl(o.customer_phone, orderNum);
 
-      const addrPrimary = String(o.delivery_notes || o.notes || '').trim();
-      const addrExtra = o.delivery_notes && o.notes && o.notes.trim() !== o.delivery_notes.trim()
-        ? o.notes.trim()
-        : '';
-      const landmark = String(o.landmark || '').trim();
+      const parsedAddr = parseDeliveryAddress(o);
+      const addrPrimary = parsedAddr.primaryAddress;
+      const landmark = parsedAddr.landmark;
+      const custInstructions = parsedAddr.instructions;
+      const riderNotes = parsedAddr.riderNotes;
+      const storedDistanceKm =
+        o.distance_km !== null && o.distance_km !== undefined && Number.isFinite(Number(o.distance_km))
+          ? Math.round(Number(o.distance_km) * 10) / 10
+          : feeInfo?.distanceKm ?? null;
       const remarkVal = state.remarkDrafts.has(id) ? state.remarkDrafts.get(id) : '';
       const itemsCount = Array.isArray(o.items)
         ? o.items.reduce((sum, it) => sum + (Number(it.quantity) || 1), 0)
@@ -1288,13 +1297,18 @@ export function mountDeliveryPortal({
           ${renderStepperHtml(o)}
 
           <div class="dp-address-box">
-            <div class="dp-address-line">📍 ${esc(addrPrimary || landmark || 'Address note not provided')}</div>
-            ${addrExtra ? `<div class="dp-landmark">📝 ${esc(addrExtra)}</div>` : ''}
-            ${landmark && addrPrimary ? `<div class="dp-landmark">🏷 Landmark: ${esc(landmark)}</div>` : ''}
-            ${canMap && (hasGps || distEta) ? `
+            <div class="dp-address-line">📍 ${esc(addrPrimary || landmark || 'Address not provided')}</div>
+            ${landmark ? `<div class="dp-landmark">🏷 Landmark: ${esc(landmark)}</div>` : ''}
+            ${custInstructions ? `<div class="dp-landmark">📝 Customer Instructions: ${esc(custInstructions)}</div>` : ''}
+            ${riderNotes ? `<div class="dp-landmark">🗒 Rider Note: ${esc(riderNotes)}</div>` : ''}
+            ${canMap && (hasGps || distEta || storedDistanceKm !== null) ? `
               <div class="dp-pill-row">
                 ${hasGps ? '<span class="dp-pill gps">✓ GPS Verified</span>' : ''}
-                ${distEta ? `<span class="dp-pill eta dp-card-dist-pill" data-order-dist="${esc(id)}">🛵 ~${distEta.distanceKm} km · ~${distEta.etaMinutes} mins${state.riderGps ? ' · Live GPS' : ''}</span>` : ''}
+                ${distEta
+                  ? `<span class="dp-pill eta dp-card-dist-pill" data-order-dist="${esc(id)}">🛵 ~${distEta.distanceKm} km · ~${distEta.etaMinutes} mins${state.riderGps ? ' · Live GPS' : ''}</span>`
+                  : storedDistanceKm !== null
+                    ? `<span class="dp-pill eta">🛵 ${storedDistanceKm.toFixed(1)} km</span>`
+                    : ''}
               </div>` : ''}
             <div class="dp-comms-row">
               ${tel ? `<a class="lp-btn ghost" href="tel:${esc(tel)}">📞 Call Customer</a>` : ''}
@@ -1342,8 +1356,9 @@ export function mountDeliveryPortal({
                 type="button"
                 class="lp-btn dp-step-cta ${step.status === 'delivered' ? 'success' : ''}"
                 data-act="step"
-                data-status="${esc(step.status)}">
-                ${esc(step.label)}
+                data-status="${esc(step.status)}"
+                ${step.status === 'delivered' && !isPaid ? 'title="Collect Cash or UPI payment before marking Delivered"' : ''}>
+                ${esc(step.status === 'delivered' && !isPaid ? '🔒 Collect Payment Before Delivered' : step.label)}
               </button>` : ''}
             ${!isPaid && canCollect ? `
               <div class="dp-pay-actions">
@@ -1351,7 +1366,7 @@ export function mountDeliveryPortal({
                   💵 Collect Cash (${inr(o.total_amount)})
                 </button>
                 <button type="button" class="lp-btn" data-act="open-upi">
-                  📲 Dynamic UPI QR
+                  📲 UPI / Online QR
                 </button>
               </div>` : ''}
           </div>
@@ -1427,6 +1442,11 @@ export function mountDeliveryPortal({
         const id = card?.dataset.orderId;
         const nextStatus = btn.dataset.status;
         if (!id || !nextStatus) return;
+        const order = state.orders.find((x) => String(x.id) === id);
+        if (nextStatus === 'delivered' && order && String(order.payment_status || '').toLowerCase() !== 'paid') {
+          toast('Collect Cash or verify UPI payment first before marking this order Delivered.', true);
+          return;
+        }
         const remark = (state.remarkDrafts.get(id) || '').trim();
         btn.disabled = true;
         try {
@@ -1592,22 +1612,27 @@ export function mountDeliveryPortal({
 
     const orderNum = order.order_number || String(order.id).slice(0, 8);
     const amount = round2(order.total_amount);
-    const upiUri = buildUpiPaymentUri({
-      pa: state.upiVpa,
-      pn: state.merchantName,
-      am: amount,
-      tn: `LIMRA Order #${orderNum}`
-    });
+    const hasRealVpa = Boolean(state.upiVpa && state.upiVpa.includes('@'));
+    const upiUri = hasRealVpa
+      ? buildUpiPaymentUri({
+          pa: state.upiVpa,
+          pn: state.merchantName,
+          am: amount,
+          tn: `Order-${orderNum}`
+        })
+      : '';
 
     let qrDataUrl = '';
-    try {
-      qrDataUrl = await QRCode.toDataURL(upiUri, {
-        width: 240,
-        margin: 2,
-        color: { dark: '#1e1410', light: '#ffffff' }
-      });
-    } catch {
-      qrDataUrl = '';
+    if (upiUri) {
+      try {
+        qrDataUrl = await QRCode.toDataURL(upiUri, {
+          width: 240,
+          margin: 2,
+          color: { dark: '#1e1410', light: '#ffffff' }
+        });
+      } catch {
+        qrDataUrl = '';
+      }
     }
 
     if (!state.upiModalOrder || String(state.upiModalOrder.id) !== String(order.id)) return;
@@ -1615,33 +1640,56 @@ export function mountDeliveryPortal({
     modalRoot.innerHTML = `
       <div class="lp-modal-backdrop" id="dp-upi-backdrop" role="dialog" aria-modal="true" aria-labelledby="dp-upi-title">
         <div class="lp-modal dp-upi-modal">
-          <h3 id="dp-upi-title" style="margin:0 0 4px;">Doorstep UPI Payment</h3>
+          <h3 id="dp-upi-title" style="margin:0 0 4px;">Doorstep Online / UPI Payment</h3>
           <p class="lp-muted" style="margin:0;font-size:0.84rem;">
             Order #${esc(orderNum)} · ${esc(order.customer_name || 'Customer')}
           </p>
           <div class="dp-upi-amount" style="margin-top:8px;">${inr(amount)}</div>
 
+          ${state.razorpayEnabled ? `
+            <div style="margin:10px 0;padding:10px;border:1px solid var(--lp-border);border-radius:10px;background:rgba(2,132,199,0.06);">
+              <div style="font-weight:700;font-size:0.84rem;margin-bottom:6px;">⚡ Razorpay Instant Payment Link / QR (Auto-Verified)</div>
+              <div id="dp-rzp-link-box" style="display:flex;flex-direction:column;align-items:center;gap:6px;">
+                <button type="button" class="lp-btn sm" id="dp-rzp-gen-btn">Generate Razorpay Payment QR</button>
+              </div>
+            </div>` : ''}
+
           <div class="dp-qr-wrap">
-            ${qrDataUrl
-              ? `<img class="dp-qr-img" src="${esc(qrDataUrl)}" alt="UPI QR Code for Order #${esc(orderNum)}" />`
-              : '<p class="lp-muted">QR unavailable — use UPI deep link below.</p>'}
-            <div style="font-size:0.78rem;font-weight:700;color:var(--lp-muted);">
-              ${esc(state.merchantName)} · <code>${esc(state.upiVpa)}</code>
-            </div>
+            ${hasRealVpa
+              ? (qrDataUrl
+                ? `<img class="dp-qr-img" src="${esc(qrDataUrl)}" alt="UPI QR Code for Order #${esc(orderNum)}" />`
+                : '<p class="lp-muted">QR unavailable — use UPI deep link below.</p>') +
+                `<div style="font-size:0.78rem;font-weight:700;color:var(--lp-muted);">
+                  ${esc(state.merchantName)} · <code>${esc(state.upiVpa)}</code>
+                </div>`
+              : `<div style="padding:12px;border-radius:8px;background:#fef2f2;color:#b91c1c;font-size:0.84rem;font-weight:600;">
+                  ⚠️ Restaurant UPI ID is not configured in Admin Settings (<code>bill_upi_id</code>).<br/>
+                  Please configure the real restaurant UPI ID in Admin Settings or collect Cash instead.
+                </div>`}
           </div>
 
-          <div style="margin-bottom:12px;">
-            <a class="lp-btn ghost sm" href="${esc(upiUri)}">📲 Open Customer UPI App</a>
-          </div>
+          ${hasRealVpa && upiUri ? `
+            <div style="margin-bottom:12px;">
+              <a class="lp-btn ghost sm" href="${esc(upiUri)}">📲 Open Customer UPI App</a>
+            </div>` : ''}
 
-          <div style="text-align:left;">
-            <label class="lp-field-label" for="dp-upi-ref">UTR / Transaction Reference (Optional)</label>
-            <input id="dp-upi-ref" class="lp-input" type="text" maxlength="100" placeholder="e.g. 432198765432" value="${esc(state.upiTxnRef)}" />
-          </div>
+          ${hasRealVpa ? `
+            <div style="text-align:left;">
+              <label class="lp-field-label" for="dp-upi-ref">12-Digit UPI UTR / Transaction Ref (Required)</label>
+              <input
+                id="dp-upi-ref"
+                class="lp-input"
+                type="text"
+                inputmode="numeric"
+                maxlength="20"
+                placeholder="Enter exact 12-digit UTR (e.g. 432198765432)"
+                value="${esc(state.upiTxnRef)}" />
+              <div id="dp-upi-ref-err" style="color:#dc2626;font-size:0.76rem;margin-top:4px;min-height:16px;"></div>
+            </div>` : ''}
 
           <div class="dp-modal-actions">
             <button type="button" class="lp-btn ghost" id="dp-upi-cancel">Close</button>
-            <button type="button" class="lp-btn success" id="dp-upi-confirm">✅ Confirm UPI Paid</button>
+            ${hasRealVpa ? '<button type="button" class="lp-btn success" id="dp-upi-confirm">✅ Verify &amp; Confirm UPI Paid</button>' : ''}
           </div>
         </div>
       </div>`;
@@ -1653,31 +1701,76 @@ export function mountDeliveryPortal({
       if (!state.upiBusy) closeUpiModal();
     });
 
+    const rzpGenBtn = modalRoot.querySelector('#dp-rzp-gen-btn');
+    const rzpBox = modalRoot.querySelector('#dp-rzp-link-box');
+    rzpGenBtn?.addEventListener('click', async () => {
+      if (!rzpBox) return;
+      rzpGenBtn.disabled = true;
+      rzpGenBtn.textContent = 'Generating Razorpay QR…';
+      try {
+        const res = await deliveryAction('create_doorstep_payment_link', { orderId: order.id });
+        const linkUrl = res?.paymentLinkUrl || res?.data?.paymentLinkUrl;
+        if (!linkUrl) throw new Error('Payment link URL not returned.');
+        const linkQr = await QRCode.toDataURL(linkUrl, { width: 200, margin: 2 }).catch(() => '');
+        rzpBox.innerHTML = `
+          ${linkQr ? `<img src="${esc(linkQr)}" alt="Razorpay Payment QR" style="width:180px;height:180px;border-radius:8px;background:#fff;padding:4px;" />` : ''}
+          <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:center;">
+            <a class="lp-btn sm" target="_blank" rel="noopener noreferrer" href="${esc(linkUrl)}">🔗 Open Link</a>
+            <button type="button" class="lp-btn sm success" id="dp-rzp-check-btn">🔄 Check Paid Status</button>
+          </div>`;
+        rzpBox.querySelector('#dp-rzp-check-btn')?.addEventListener('click', async () => {
+          await refresh(true);
+          const latest = state.orders.find((x) => String(x.id) === String(order.id));
+          if (latest && String(latest.payment_status || '').toLowerCase() === 'paid') {
+            toast(`Razorpay payment confirmed for Order #${orderNum}!`);
+            closeUpiModal();
+          } else {
+            toast('Payment not received yet. Ask customer to complete payment and check again.');
+          }
+        });
+      } catch (err) {
+        rzpGenBtn.disabled = false;
+        rzpGenBtn.textContent = 'Generate Razorpay Payment QR';
+        toast(err?.message || 'Could not generate Razorpay payment link.', true);
+      }
+    });
+
     const refInput = modalRoot.querySelector('#dp-upi-ref');
+    const refErr = modalRoot.querySelector('#dp-upi-ref-err');
     refInput?.addEventListener('input', () => {
       state.upiTxnRef = refInput.value;
+      if (refErr) refErr.textContent = '';
     });
 
     const confirmBtn = modalRoot.querySelector('#dp-upi-confirm');
     confirmBtn?.addEventListener('click', async () => {
       if (state.upiBusy) return;
+      const cleanRef = state.upiTxnRef.trim();
+      const isValidUtr = /^\d{12}$/.test(cleanRef) || /^pay_[A-Za-z0-9]{6,}$/.test(cleanRef);
+      if (!isValidUtr) {
+        if (refErr) refErr.textContent = 'Please enter a valid 12-digit UPI UTR number from the customer payment receipt.';
+        refInput?.focus();
+        return;
+      }
+
       state.upiBusy = true;
       confirmBtn.disabled = true;
-      confirmBtn.textContent = 'Confirming…';
+      confirmBtn.textContent = 'Verifying…';
       try {
         await deliveryAction('collect_payment', {
           orderId: order.id,
           paymentMode: 'upi',
           amount,
-          ...(state.upiTxnRef.trim() ? { txnRef: state.upiTxnRef.trim() } : {})
+          txnRef: cleanRef
         });
-        toast(`Confirmed UPI payment of ${inr(amount)}`);
+        toast(`Verified UPI payment of ${inr(amount)} (UTR: ${cleanRef})`);
         closeUpiModal();
         await refresh(true);
       } catch (err) {
         state.upiBusy = false;
         confirmBtn.disabled = false;
-        confirmBtn.textContent = '✅ Confirm UPI Paid';
+        confirmBtn.textContent = '✅ Verify & Confirm UPI Paid';
+        if (refErr) refErr.textContent = err?.message || 'Could not verify UPI payment.';
         toast(err?.message || 'Could not record UPI payment.', true);
       }
     });
@@ -1703,10 +1796,13 @@ export function mountDeliveryPortal({
       if (cfg?.merchantName || cfg?.restaurantName) {
         state.merchantName = String(cfg.merchantName || cfg.restaurantName).trim();
       }
+      if (cfg?.razorpayEnabled !== undefined) {
+        state.razorpayEnabled = Boolean(cfg.razorpayEnabled);
+      }
       if (canMap) renderLiveMapWidget();
       if (state.orders.length) renderQueue(false);
     } catch {
-      // Safe fallback to DEFAULT_ORIGIN, Leaflet map, and DEFAULT_UPI_VPA.
+      // Safe fallback to DEFAULT_ORIGIN and Leaflet map (never fake UPI VPA).
     }
   };
 
@@ -1718,6 +1814,13 @@ export function mountDeliveryPortal({
       state.summary = data?.summary || null;
       if (data?.deliveryPricing && typeof data.deliveryPricing === 'object') {
         state.deliveryPricing = { ...state.deliveryPricing, ...data.deliveryPricing };
+      }
+      if (data?.paymentConfig && typeof data.paymentConfig === 'object') {
+        if (data.paymentConfig.upiId) state.upiVpa = String(data.paymentConfig.upiId).trim();
+        if (data.paymentConfig.merchantName) state.merchantName = String(data.paymentConfig.merchantName).trim();
+        if (data.paymentConfig.razorpayEnabled !== undefined) {
+          state.razorpayEnabled = Boolean(data.paymentConfig.razorpayEnabled);
+        }
       }
       if (!state.riderGps && data?.riderLocation?.latitude && data?.riderLocation?.longitude) {
         state.riderGps = {

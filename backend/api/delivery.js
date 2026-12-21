@@ -1,3 +1,4 @@
+import Razorpay from "razorpay";
 import { supabase } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import {
@@ -13,10 +14,14 @@ const ALLOWED_MILESTONES = new Set(["accepted", "picked_up", "out_for_delivery",
 const FORBIDDEN_REJECT_STATUSES = new Set(["reject", "rejected", "decline", "declined"]);
 
 const DELIVERY_ORDER_SELECT =
-  "id, order_number, customer_name, customer_phone, total_amount, subtotal_amount, delivery_fee, status, payment_status, payment_method, notes, latitude, longitude, landmark, delivery_notes, location_verified, order_type, assigned_delivery_partner_id, delivery_status, delivery_assigned_at, delivery_picked_up_at, delivery_delivered_at, delivery_collected_amount, delivery_payment_mode, delivery_settled_at, accepted_at, created_at, updated_at, items:order_items(*)";
+  "id, order_number, customer_name, customer_phone, user_id, total_amount, subtotal_amount, delivery_fee, late_night_fee, distance_km, status, payment_status, payment_method, txn_ref, notes, delivery_address, rider_notes, latitude, longitude, landmark, delivery_notes, location_verified, order_type, assigned_delivery_partner_id, delivery_status, delivery_assigned_at, delivery_picked_up_at, delivery_delivered_at, delivery_collected_amount, delivery_payment_mode, delivery_settled_at, accepted_at, created_at, updated_at, items:order_items(*)";
 
 const OPTIONAL_ORDER_DELIVERY_COLUMNS = [
   "accepted_at",
+  "delivery_address",
+  "rider_notes",
+  "distance_km",
+  "late_night_fee",
   "assigned_delivery_partner_id",
   "delivery_status",
   "delivery_assigned_at",
@@ -26,8 +31,12 @@ const OPTIONAL_ORDER_DELIVERY_COLUMNS = [
   "delivery_payment_mode",
   "delivery_settled_at",
   "delivery_settled_by",
-  "settled_at"
+  "settled_at",
+  "txn_ref"
 ];
+
+const getRazorpayKeyId = () => process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID || "";
+const getRazorpayKeySecret = () => process.env.RAZORPAY_KEY_SECRET || "";
 
 // Live Rider GPS coordinate store (keyed by riderId)
 const riderLocationStore = new Map();
@@ -48,6 +57,186 @@ export function getAllStoredRiderLocations() {
 
 export function clearStoredRiderLocations() {
   riderLocationStore.clear();
+}
+
+/**
+ * Persists latest rider GPS coordinates to DB (sync_queue entity_type='rider_gps')
+ * with graceful fallback to in-memory store if schema/table is absent.
+ */
+async function persistRiderLocationToDb(riderKey, riderLocation) {
+  try {
+    const sq = supabase.from("sync_queue");
+    if (!sq || typeof sq.select !== "function") return;
+    const { data: existingRows, error: selErr } = await sq
+      .select("id")
+      .eq("entity_type", "rider_gps")
+      .eq("entity_id", String(riderKey))
+      .limit(1);
+    if (selErr) return;
+    const nowIso = riderLocation.updatedAt || new Date().toISOString();
+    if (Array.isArray(existingRows) && existingRows.length > 0 && typeof sq.update === "function") {
+      await sq
+        .update({ payload: riderLocation, status: "synced", updated_at: nowIso })
+        .eq("id", existingRows[0].id);
+    } else if (typeof sq.insert === "function") {
+      await sq.insert({
+        entity_type: "rider_gps",
+        entity_id: String(riderKey),
+        payload: riderLocation,
+        status: "synced",
+        created_at: nowIso,
+        updated_at: nowIso
+      });
+    }
+  } catch {
+    // Graceful fallback to in-memory riderLocationStore
+  }
+}
+
+async function loadRiderLocationWithDbFallback(riderKey) {
+  const mem = getStoredRiderLocation(riderKey);
+  if (mem) return mem;
+  if (!riderKey) return null;
+  try {
+    const sq = supabase.from("sync_queue");
+    if (!sq || typeof sq.select !== "function") return null;
+    const { data, error } = await sq
+      .select("payload, updated_at")
+      .eq("entity_type", "rider_gps")
+      .eq("entity_id", String(riderKey))
+      .limit(1);
+    if (!error && Array.isArray(data) && data.length > 0 && data[0]?.payload) {
+      const loc = { ...data[0].payload, updatedAt: data[0].payload.updatedAt || data[0].updated_at };
+      riderLocationStore.set(String(riderKey), loc);
+      return loc;
+    }
+  } catch {
+    // Fallback to null
+  }
+  return null;
+}
+
+async function loadAllRiderLocationsWithDbFallback() {
+  const merged = getAllStoredRiderLocations();
+  try {
+    const sq = supabase.from("sync_queue");
+    if (!sq || typeof sq.select !== "function") return merged;
+    const { data, error } = await sq
+      .select("entity_id, payload, updated_at")
+      .eq("entity_type", "rider_gps")
+      .limit(50);
+    if (!error && Array.isArray(data)) {
+      for (const row of data) {
+        if (!row?.entity_id || !row?.payload) continue;
+        const key = String(row.entity_id);
+        const dbLoc = { ...row.payload, updatedAt: row.payload.updatedAt || row.updated_at };
+        const memLoc = merged[key];
+        if (!memLoc || new Date(dbLoc.updatedAt || 0).getTime() > new Date(memLoc.updatedAt || 0).getTime()) {
+          merged[key] = dbLoc;
+        }
+      }
+    }
+  } catch {
+    // Fallback to in-memory map
+  }
+  return merged;
+}
+
+async function fetchDeliveryRidersSafe() {
+  try {
+    const base = supabase
+      .from("admin_users")
+      .select("id, name, phone, email, role, shift, status, is_active");
+    if (base && typeof base.or === "function") {
+      const { data, error } = await base
+        .or("role.eq.delivery,role.ilike.%deliver%,role.ilike.%rider%")
+        .order("name", { ascending: true });
+      if (!error) return { data: data || [], error: null };
+    }
+    if (base && typeof base.ilike === "function") {
+      const { data, error } = await base
+        .ilike("role", "%deliver%")
+        .order("name", { ascending: true });
+      if (!error) return { data: data || [], error: null };
+    }
+  } catch {
+    // Fallback below
+  }
+  return { data: [], error: null };
+}
+
+async function fetchSafePaymentConfig() {
+  const razorpayEnabled = Boolean(getRazorpayKeyId() && getRazorpayKeySecret());
+  try {
+    const ps = supabase.from("printer_settings");
+    if (ps && typeof ps.select === "function") {
+      const q = ps.select("bill_upi_id, restaurant_name");
+      const res = typeof q?.limit === "function" ? await q.limit(1) : null;
+      const row = Array.isArray(res?.data) ? res.data[0] : null;
+      if (row) {
+        return {
+          upiId: String(row.bill_upi_id || "").trim(),
+          merchantName: String(row.restaurant_name || "LIMRA Restaurant").trim(),
+          razorpayEnabled
+        };
+      }
+    }
+  } catch {
+    // Safe fallback
+  }
+  return {
+    upiId: "",
+    merchantName: "LIMRA Restaurant",
+    razorpayEnabled
+  };
+}
+
+async function insertCustomerNotificationSafe(order, { title, message, type = "order_update" }) {
+  if (!order?.id) return;
+  try {
+    const notifTable = supabase.from("notifications");
+    if (!notifTable || typeof notifTable.insert !== "function") return;
+    await notifTable.insert({
+      user_id: order.user_id || null,
+      order_id: order.id,
+      title,
+      message,
+      type,
+      is_read: false,
+      created_at: new Date().toISOString()
+    });
+  } catch {
+    // Non-blocking notification insert
+  }
+}
+
+async function insertPaymentHistorySafe({ orderId, previousStatus, newStatus, reason, changedBy }) {
+  try {
+    const histTable = supabase.from("payment_history");
+    if (!histTable || typeof histTable.insert !== "function") return;
+    const nowIso = new Date().toISOString();
+    const { error } = await histTable.insert({
+      order_id: orderId,
+      previous_status: previousStatus || "unpaid",
+      new_status: newStatus || "paid",
+      change_reason: reason,
+      changed_by: changedBy || "delivery_partner",
+      created_at: nowIso
+    });
+    if (error && isMissingSchemaError(error)) {
+      await histTable.insert({
+        order_id: orderId,
+        previous_status: previousStatus || "unpaid",
+        new_status: newStatus || "paid",
+        reason,
+        notes: reason,
+        changed_by: changedBy || "delivery_partner",
+        created_at: nowIso
+      });
+    }
+  } catch {
+    // Non-blocking audit trail
+  }
 }
 
 function isMissingSchemaError(err) {
@@ -226,6 +415,12 @@ async function executeAcceptOrder(req, res, { auth, role, orderId, partnerId = n
   const { data: updated, error: updErr } = await safeUpdateOrder(orderId, patch);
   if (updErr) throw updErr;
 
+  await insertCustomerNotificationSafe(existing, {
+    title: `Order #${existing.order_number || ""} Accepted by Delivery Partner`,
+    message: "Your delivery partner has accepted your order and is heading to the restaurant for pickup.",
+    type: "delivery_accepted"
+  });
+
   return sendSuccess(
     req,
     res,
@@ -342,10 +537,11 @@ export default async function handler(req, res) {
         });
 
         const unsettledCashAmount = visibleOrders.reduce((sum, o) => {
+          const isCashMode = String(o.delivery_payment_mode || "").toLowerCase() === "cash";
           if (
             o.status === "delivered" &&
             !o.delivery_settled_at &&
-            (Number(o.delivery_collected_amount) > 0 || o.delivery_payment_mode === "cash")
+            isCashMode
           ) {
             return sum + (Number(o.delivery_collected_amount) || Number(o.total_amount) || 0);
           }
@@ -361,10 +557,16 @@ export default async function handler(req, res) {
           );
         }).length;
 
+        const [riderLocation, paymentConfig] = await Promise.all([
+          loadRiderLocationWithDbFallback(riderKey),
+          fetchSafePaymentConfig()
+        ]);
+
         return sendSuccess(req, res, {
           orders: visibleOrders,
-          riderLocation: getStoredRiderLocation(riderKey),
+          riderLocation,
           deliveryPricing,
+          paymentConfig,
           summary: {
             activeCount: visibleOrders.filter((o) => !["delivered", "cancelled"].includes(o.status)).length,
             pendingAcceptCount,
@@ -374,13 +576,11 @@ export default async function handler(req, res) {
         });
       }
 
-      const [ridersRes, deliverySettings] = await Promise.all([
-        supabase
-          .from("admin_users")
-          .select("id, name, phone, email, role, shift, status, is_active")
-          .ilike("role", "%deliver%")
-          .order("name", { ascending: true }),
-        fetchDeliverySettingsSafe()
+      const [ridersRes, deliverySettings, riderLocations, paymentConfig] = await Promise.all([
+        fetchDeliveryRidersSafe(),
+        fetchDeliverySettingsSafe(),
+        loadAllRiderLocationsWithDbFallback(),
+        fetchSafePaymentConfig()
       ]);
 
       return sendSuccess(req, res, {
@@ -389,7 +589,8 @@ export default async function handler(req, res) {
         defaultDeliveryPartnerId: deliverySettings.defaultDeliveryPartnerId,
         googleMapsEnabled: deliverySettings.googleMapsEnabled,
         deliveryPricing,
-        riderLocations: getAllStoredRiderLocations()
+        paymentConfig,
+        riderLocations
       });
     }
 
@@ -444,6 +645,7 @@ export default async function handler(req, res) {
         };
 
         riderLocationStore.set(riderKey, riderLocation);
+        await persistRiderLocationToDb(riderKey, riderLocation);
 
         return sendSuccess(req, res, { riderLocation }, { message: "Rider GPS location updated." });
       }
@@ -550,31 +752,62 @@ export default async function handler(req, res) {
           });
         }
 
-        if (role === "delivery" && auth.staffId) {
-          const { data: ordCheck } = await supabase
-            .from("orders")
-            .select("*")
-            .eq("id", orderId)
-            .maybeSingle();
-          if (!ordCheck) {
-            return sendError(req, res, { status: 404, code: "ORDER_NOT_FOUND", message: "Order not found." });
-          }
-          if (ordCheck.assigned_delivery_partner_id && String(ordCheck.assigned_delivery_partner_id) !== String(auth.staffId)) {
-            return sendError(req, res, { status: 403, code: "FORBIDDEN", message: "Order is not assigned to you." });
-          }
+        const { data: ordCheck, error: ordCheckErr } = await supabase
+          .from("orders")
+          .select("*")
+          .eq("id", orderId)
+          .maybeSingle();
+        if (ordCheckErr) throw ordCheckErr;
+        if (!ordCheck) {
+          return sendError(req, res, { status: 404, code: "ORDER_NOT_FOUND", message: "Order not found." });
+        }
+        if (
+          role === "delivery" &&
+          auth.staffId &&
+          ordCheck.assigned_delivery_partner_id &&
+          String(ordCheck.assigned_delivery_partner_id) !== String(auth.staffId)
+        ) {
+          return sendError(req, res, { status: 403, code: "FORBIDDEN", message: "Order is not assigned to you." });
         }
 
+        // Strict COD guard: block marking an unpaid order as 'delivered' until payment is collected
+        if (cleanStatus === "delivered" && String(ordCheck.payment_status || "unpaid").toLowerCase() !== "paid") {
+          return sendError(req, res, {
+            status: 400,
+            code: "COD_PAYMENT_REQUIRED",
+            message: "Cannot mark order as delivered before payment is collected. Please collect Cash or UPI payment first."
+          });
+        }
+
+        const cleanRiderRemark = notes ? String(notes).trim().slice(0, 500) : "";
+        const nowIso = new Date().toISOString();
+
+        // Pass p_notes: null so legacy RPC NEVER overwrites customer orders.delivery_notes
         const { data: rpcData, error: rpcErr } = await supabase.rpc("update_delivery_order_progress", {
           p_order_id: orderId,
           p_delivery_status: cleanStatus,
-          p_notes: notes || null
+          p_notes: null
         });
 
         if (!rpcErr && rpcData) {
+          if (cleanRiderRemark) {
+            await safeUpdateOrder(orderId, { rider_notes: cleanRiderRemark, updated_at: nowIso });
+          }
+          if (cleanStatus === "picked_up" || cleanStatus === "out_for_delivery" || cleanStatus === "delivered") {
+            const labelMap = {
+              picked_up: "Order Picked Up",
+              out_for_delivery: "Out for Delivery",
+              delivered: "Order Delivered"
+            };
+            await insertCustomerNotificationSafe(ordCheck, {
+              title: `Order #${ordCheck.order_number || ""} — ${labelMap[cleanStatus]}`,
+              message: `Your delivery order status is now: ${labelMap[cleanStatus]}.`,
+              type: `delivery_${cleanStatus}`
+            });
+          }
           return sendSuccess(req, res, rpcData, { message: `Delivery status updated to '${cleanStatus}'.` });
         }
 
-        const nowIso = new Date().toISOString();
         const fallbackPatch = {
           delivery_status: cleanStatus,
           updated_at: nowIso
@@ -587,7 +820,8 @@ export default async function handler(req, res) {
           fallbackPatch.delivery_delivered_at = nowIso;
           fallbackPatch.status = "delivered";
         }
-        if (notes) fallbackPatch.delivery_notes = String(notes).trim().slice(0, 500);
+        // Write rider remarks ONLY to rider_notes — NEVER overwrite customer delivery_notes
+        if (cleanRiderRemark) fallbackPatch.rider_notes = cleanRiderRemark;
 
         const { data: fallbackRow, error: fbErr } = await safeUpdateOrder(orderId, fallbackPatch);
 
@@ -595,7 +829,100 @@ export default async function handler(req, res) {
         if (!fallbackRow) {
           return sendError(req, res, { status: 404, code: "ORDER_NOT_FOUND", message: "Order not found." });
         }
+        if (cleanStatus === "picked_up" || cleanStatus === "out_for_delivery" || cleanStatus === "delivered") {
+          const labelMap = {
+            picked_up: "Order Picked Up",
+            out_for_delivery: "Out for Delivery",
+            delivered: "Order Delivered"
+          };
+          await insertCustomerNotificationSafe(ordCheck, {
+            title: `Order #${ordCheck.order_number || ""} — ${labelMap[cleanStatus]}`,
+            message: `Your delivery order status is now: ${labelMap[cleanStatus]}.`,
+            type: `delivery_${cleanStatus}`
+          });
+        }
         return sendSuccess(req, res, { order: fallbackRow }, { message: `Delivery status updated to '${cleanStatus}'.` });
+      }
+
+      // 5b. Create Razorpay Doorstep Payment Link / Dynamic QR (when Razorpay keys configured)
+      if (action === "create_doorstep_payment_link") {
+        if (role === "delivery" && !hasSectionAccess(auth, "delivery.payment_collect")) {
+          return sendError(req, res, {
+            status: 403,
+            code: "SECTION_DISABLED",
+            message: "Doorstep payment collection is turned OFF by Administrator."
+          });
+        }
+        const { orderId } = body;
+        if (!orderId) {
+          return sendError(req, res, { status: 400, code: "ORDER_ID_REQUIRED", message: "orderId is required." });
+        }
+        const keyId = getRazorpayKeyId();
+        const keySecret = getRazorpayKeySecret();
+        if (!keyId || !keySecret) {
+          return sendError(req, res, {
+            status: 503,
+            code: "RAZORPAY_NOT_CONFIGURED",
+            message: "Razorpay gateway is not configured on the server. Use Direct Restaurant UPI QR instead."
+          });
+        }
+
+        const { data: orderRow, error: ordErr } = await supabase
+          .from("orders")
+          .select("*")
+          .eq("id", orderId)
+          .maybeSingle();
+        if (ordErr) throw ordErr;
+        if (!orderRow) {
+          return sendError(req, res, { status: 404, code: "ORDER_NOT_FOUND", message: "Order not found." });
+        }
+        if (
+          role === "delivery" &&
+          auth.staffId &&
+          orderRow.assigned_delivery_partner_id &&
+          String(orderRow.assigned_delivery_partner_id) !== String(auth.staffId)
+        ) {
+          return sendError(req, res, { status: 403, code: "FORBIDDEN", message: "Order is not assigned to you." });
+        }
+        if (String(orderRow.payment_status || "").toLowerCase() === "paid") {
+          return sendError(req, res, { status: 409, code: "ALREADY_PAID", message: "Order is already paid." });
+        }
+
+        const amountPaise = Math.round(Number(orderRow.total_amount || 0) * 100);
+        if (amountPaise < 100) {
+          return sendError(req, res, { status: 400, code: "INVALID_AMOUNT", message: "Order amount must be at least ₹1." });
+        }
+
+        const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
+        const phoneDigits = String(orderRow.customer_phone || "").replace(/\D/g, "").slice(-10);
+        const linkPayload = {
+          amount: amountPaise,
+          currency: "INR",
+          description: `LIMRA Order #${orderRow.order_number || String(orderRow.id).slice(0, 8)}`,
+          customer: {
+            name: String(orderRow.customer_name || "Customer").slice(0, 60),
+            ...(phoneDigits.length === 10 ? { contact: `+91${phoneDigits}` } : {})
+          },
+          notify: { sms: false, email: false },
+          notes: {
+            order_id: String(orderRow.id),
+            order_number: String(orderRow.order_number || ""),
+            source: "delivery_doorstep"
+          }
+        };
+
+        const linkRes = await razorpay.paymentLink.create(linkPayload);
+        return sendSuccess(
+          req,
+          res,
+          {
+            paymentLinkUrl: linkRes.short_url,
+            paymentLinkId: linkRes.id,
+            amount: Number(orderRow.total_amount || 0),
+            orderId: orderRow.id
+          },
+          { message: "Razorpay doorstep payment link created." }
+        );
       }
 
       // 6. Doorstep COD Cash / UPI Collection
@@ -628,28 +955,111 @@ export default async function handler(req, res) {
         if (!orderRow) {
           return sendError(req, res, { status: 404, code: "ORDER_NOT_FOUND", message: "Order not found." });
         }
-        if (role === "delivery" && auth.staffId && orderRow.assigned_delivery_partner_id && String(orderRow.assigned_delivery_partner_id) !== String(auth.staffId)) {
+        if (
+          role === "delivery" &&
+          auth.staffId &&
+          orderRow.assigned_delivery_partner_id &&
+          String(orderRow.assigned_delivery_partner_id) !== String(auth.staffId)
+        ) {
           return sendError(req, res, { status: 403, code: "FORBIDDEN", message: "Order is not assigned to you." });
         }
 
-        const collected = amount !== undefined ? Math.max(0, Number(amount) || 0) : Number(orderRow.total_amount || 0);
+        // Reject if already paid
+        if (String(orderRow.payment_status || "").toLowerCase() === "paid") {
+          return sendError(req, res, {
+            status: 409,
+            code: "ALREADY_PAID",
+            message: "This order has already been marked as paid."
+          });
+        }
+
+        const expectedAmount = Math.round(Number(orderRow.total_amount || 0) * 100) / 100;
+        const collected =
+          amount !== undefined && amount !== null && amount !== ""
+            ? Math.round(Number(amount) * 100) / 100
+            : expectedAmount;
+
+        if (!Number.isFinite(collected) || Math.abs(collected - expectedAmount) > 0.05) {
+          return sendError(req, res, {
+            status: 400,
+            code: "AMOUNT_MISMATCH",
+            message: `Collected amount (₹${collected}) must match authoritative order total (₹${expectedAmount}).`
+          });
+        }
+
+        const cleanTxnRef = String(txnRef || "").trim().slice(0, 100);
+        if (cleanMode === "upi") {
+          const isValidUtr = /^\d{12}$/.test(cleanTxnRef) || /^pay_[A-Za-z0-9]{6,}$/.test(cleanTxnRef);
+          if (!isValidUtr) {
+            return sendError(req, res, {
+              status: 400,
+              code: "INVALID_UTR",
+              message: "A valid 12-digit UPI UTR / Transaction Reference is required to verify UPI payment."
+            });
+          }
+
+          // Check replay in verified_payments
+          try {
+            const vp = supabase.from("verified_payments");
+            if (vp && typeof vp.select === "function") {
+              const { data: dupRows } = await vp.select("utr, order_id").eq("utr", cleanTxnRef).limit(1);
+              if (Array.isArray(dupRows) && dupRows.length > 0 && dupRows[0].order_id && String(dupRows[0].order_id) !== String(orderId)) {
+                return sendError(req, res, {
+                  status: 409,
+                  code: "UTR_ALREADY_USED",
+                  message: "This UPI UTR reference has already been used for another order."
+                });
+              }
+            }
+          } catch {
+            // Non-blocking if table absent in minimal mock
+          }
+        }
+
         const nowIso = new Date().toISOString();
+        const prevPayStatus = orderRow.payment_status || "unpaid";
 
         const { data: settled, error: setErr } = await safeUpdateOrder(orderId, {
-          delivery_collected_amount: collected,
+          delivery_collected_amount: expectedAmount,
           delivery_payment_mode: cleanMode,
           payment_status: "paid",
           payment_method: cleanMode,
-          ...(txnRef ? { txn_ref: String(txnRef).trim().slice(0, 100) } : {}),
+          ...(cleanTxnRef ? { txn_ref: cleanTxnRef } : {}),
           settled_at: nowIso,
           updated_at: nowIso
         });
 
         if (setErr) throw setErr;
-        return sendSuccess(req, res, { order: settled }, { message: `Collected ₹${collected} via ${cleanMode.toUpperCase()}.` });
+
+        if (cleanMode === "upi" && cleanTxnRef) {
+          try {
+            const vp = supabase.from("verified_payments");
+            if (vp && typeof vp.upsert === "function") {
+              await vp.upsert({
+                utr: cleanTxnRef,
+                amount: expectedAmount,
+                status: "success",
+                order_id: orderRow.id,
+                created_at: nowIso
+              });
+            }
+          } catch {
+            // Non-blocking audit log
+          }
+        }
+
+        await insertPaymentHistorySafe({
+          orderId: orderRow.id,
+          previousStatus: prevPayStatus,
+          newStatus: "paid",
+          reason: `Doorstep ${cleanMode.toUpperCase()} collected (₹${expectedAmount})${cleanTxnRef ? ` · Ref: ${cleanTxnRef}` : ""}`,
+          changedBy: String(auth.staffId || auth.user?.id || "delivery_partner")
+        });
+
+        return sendSuccess(req, res, { order: settled }, { message: `Collected ₹${expectedAmount} via ${cleanMode.toUpperCase()}.` });
       }
 
-      // 7. Rider Cash Handover Settlement (Admin / Cashier)
+      // 7. Rider Cash Handover Settlement (Admin / Cashier) — strictly filters delivery_payment_mode = 'cash'
       if (action === "settle_handover") {
         if (!hasRequiredRole(role, ["owner", "admin", "manager", "cashier"])) {
           return sendError(req, res, {
@@ -659,19 +1069,9 @@ export default async function handler(req, res) {
           });
         }
 
-        const { riderId, notes } = body;
+        const { riderId } = body;
         if (!riderId) {
           return sendError(req, res, { status: 400, code: "RIDER_ID_REQUIRED", message: "riderId is required." });
-        }
-
-        const { data: rpcRes, error: rpcErr } = await supabase.rpc("settle_rider_handover_atomic", {
-          p_rider_id: riderId,
-          p_settled_by: auth.staffId || null,
-          p_notes: notes || null
-        });
-
-        if (!rpcErr && rpcRes) {
-          return sendSuccess(req, res, rpcRes, { message: "Rider cash handover settled." });
         }
 
         const nowIso = new Date().toISOString();
@@ -683,6 +1083,7 @@ export default async function handler(req, res) {
             updated_at: nowIso
           })
           .eq("assigned_delivery_partner_id", riderId)
+          .eq("delivery_payment_mode", "cash")
           .is("delivery_settled_at", null)
           .eq("status", "delivered")
           .select("id, delivery_collected_amount, total_amount");

@@ -362,6 +362,35 @@
       
       <!-- Left side: Categories & Menu -->
       <div class="flex-1 flex flex-col min-w-0">
+        <!-- Dine-In Mode Switcher: Order at Table vs Browse Menu Only -->
+        <div class="flex flex-wrap items-center justify-between gap-2 mb-3.5">
+          <div class="inline-flex items-center p-1 rounded-2xl bg-slate-100 border border-slate-200 shadow-xs" role="tablist" aria-label="Dining Mode">
+            <button id="btn-mode-order" type="button" role="tab" aria-selected="true" class="px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-[#0c831f] text-white shadow-xs transition-all cursor-pointer">
+              🍽️ Order at Table
+            </button>
+            <button id="btn-mode-browse" type="button" role="tab" aria-selected="false" class="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 transition-all cursor-pointer">
+              📖 Browse Menu Only
+            </button>
+          </div>
+          <span id="browse-mode-hint" class="hidden text-[11px] font-semibold text-slate-500">
+            Menu preview mode — no login or order required
+          </span>
+        </div>
+
+        <!-- Active Table Order Live Status Banner (shown after placing order when browsing/ordering more) -->
+        <div id="table-live-status-banner" class="hidden mb-4 p-3 rounded-2xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3 shadow-xs">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-2.5 h-2.5 rounded-full bg-[#0c831f] animate-pulse shrink-0"></span>
+            <div class="min-w-0">
+              <p class="text-xs font-extrabold text-emerald-950 truncate" id="table-banner-status-title">Live Order Status: Pending</p>
+              <p class="text-[11px] text-emerald-700 truncate" id="table-banner-status-sub">Sent to LIMRA kitchen</p>
+            </div>
+          </div>
+          <button id="btn-view-live-tracker" type="button" class="px-3 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-[11px] font-extrabold shrink-0 cursor-pointer transition-all">
+            Track Live →
+          </button>
+        </div>
+
         <!-- Blinkit Search bar -->
         <div class="relative mb-4 sm:mb-5">
           <span class="absolute left-4 top-1/2 -translate-y-1/2 text-slate-400 text-sm">🔍</span>
@@ -607,6 +636,40 @@
         <p class="flex justify-between">
           <span class="text-slate-500 font-medium">Diner Name:</span>
           <strong class="text-slate-900 font-bold" id="success-diner-name">Guest</strong>
+        </p>
+      </div>
+
+      <!-- Live Kitchen Order Status Tracker (Realtime + Polling Fallback) -->
+      <div id="table-live-tracker-card" class="p-4 rounded-2xl bg-white border border-emerald-200 text-left space-y-3 shadow-xs">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+            <span class="w-2 h-2 rounded-full bg-[#0c831f] animate-pulse"></span>
+            Live Kitchen Status
+          </span>
+          <span id="table-live-status-badge" class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-50 text-amber-700 border border-amber-200">
+            🕒 Pending
+          </span>
+        </div>
+        <div class="grid grid-cols-4 gap-1.5" id="table-live-steps">
+          <div data-step="pending" class="space-y-1">
+            <div class="table-step-bar h-1.5 rounded-full bg-[#0c831f]"></div>
+            <span class="table-step-label block text-[10px] font-extrabold text-[#0c831f] text-center">Pending</span>
+          </div>
+          <div data-step="confirmed" class="space-y-1">
+            <div class="table-step-bar h-1.5 rounded-full bg-slate-200"></div>
+            <span class="table-step-label block text-[10px] font-bold text-slate-400 text-center">Accepted</span>
+          </div>
+          <div data-step="preparing" class="space-y-1">
+            <div class="table-step-bar h-1.5 rounded-full bg-slate-200"></div>
+            <span class="table-step-label block text-[10px] font-bold text-slate-400 text-center">Preparing</span>
+          </div>
+          <div data-step="ready" class="space-y-1">
+            <div class="table-step-bar h-1.5 rounded-full bg-slate-200"></div>
+            <span class="table-step-label block text-[10px] font-bold text-slate-400 text-center">Ready</span>
+          </div>
+        </div>
+        <p id="table-live-status-subtitle" class="text-[11px] text-slate-500 text-center font-medium">
+          Waiting for kitchen confirmation...
         </p>
       </div>
 

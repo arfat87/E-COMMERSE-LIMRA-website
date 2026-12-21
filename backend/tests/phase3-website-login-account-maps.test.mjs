@@ -144,15 +144,41 @@ describe('PHASE 3: WEBSITE LOGIN FIX, EDITABLE ACCOUNT & BLINKIT LOCATION GATE',
       error: null
     });
 
-    // Step 1: send-otp (whatsapp default)
-    const sendCall = createMockReqRes({
+    // Step 1a: send-otp WITHOUT dev echo flag must NOT leak plaintext OTP in HTTP response
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevEchoFlag = process.env.ALLOW_DEV_OTP_ECHO;
+    delete process.env.ALLOW_DEV_OTP_ECHO;
+    const prodSendCall = createMockReqRes({
       ip: '203.0.113.161',
       body: { action: 'send-otp', phone: '9876543210', channel: 'whatsapp' }
     });
-    await authHandler(sendCall.req, sendCall.res);
-    assert.strictEqual(sendCall.resData.statusCode, 200);
-    assert.strictEqual(sendCall.resData.body.success, true);
-    assert.match(String(sendCall.resData.body.otp || ''), /^\d{6}$/, 'Non-prod WhatsApp mode must return 6-digit OTP for test/autofill');
+    await authHandler(prodSendCall.req, prodSendCall.res);
+    assert.strictEqual(prodSendCall.resData.statusCode, 200);
+    assert.strictEqual(prodSendCall.resData.body.success, true);
+    assert.strictEqual(prodSendCall.resData.body.otp, undefined, 'Must never leak plaintext OTP without ALLOW_DEV_OTP_ECHO');
+    assert.ok(pvRows.get('9876543210')?.otp_hash?.length === 64, 'OTP must be stored as HMAC-SHA256 hash');
+
+    // Step 1b: send-otp WITH explicit development echo flag returns 6-digit OTP for local dev testing
+    pvRows.clear();
+    let devOtp = null;
+    try {
+      process.env.NODE_ENV = 'development';
+      process.env.ALLOW_DEV_OTP_ECHO = 'true';
+      const sendCall = createMockReqRes({
+        ip: '203.0.113.161',
+        body: { action: 'send-otp', phone: '9876543210', channel: 'whatsapp' }
+      });
+      await authHandler(sendCall.req, sendCall.res);
+      assert.strictEqual(sendCall.resData.statusCode, 200);
+      assert.strictEqual(sendCall.resData.body.success, true);
+      assert.match(String(sendCall.resData.body.otp || ''), /^\d{6}$/, 'Explicit dev echo mode returns 6-digit OTP');
+      devOtp = sendCall.resData.body.otp;
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevEchoFlag === undefined) delete process.env.ALLOW_DEV_OTP_ECHO;
+      else process.env.ALLOW_DEV_OTP_ECHO = prevEchoFlag;
+    }
 
     // Step 2: complete-registration with name & OTP
     const verifyCall = createMockReqRes({
@@ -160,7 +186,7 @@ describe('PHASE 3: WEBSITE LOGIN FIX, EDITABLE ACCOUNT & BLINKIT LOCATION GATE',
       body: {
         action: 'complete-registration',
         phone: '9876543210',
-        otp: sendCall.resData.body.otp,
+        otp: devOtp,
         name: 'Salim Khan',
         channel: 'whatsapp'
       }
@@ -257,34 +283,53 @@ describe('PHASE 3: WEBSITE LOGIN FIX, EDITABLE ACCOUNT & BLINKIT LOCATION GATE',
       return { data: {}, error: null };
     };
 
-    // Email OTP for staff email must NOT overwrite password and must return magicLinkTokenHash
+    // Email OTP for staff email must NOT leak OTP without dev flag and verify-email-otp must reject staff with 403
     const prevResendKey = process.env.RESEND_API_KEY;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevEchoFlag = process.env.ALLOW_DEV_OTP_ECHO;
     delete process.env.RESEND_API_KEY;
+    delete process.env.ALLOW_DEV_OTP_ECHO;
     let sendEmailCall;
+    let devEmailOtp = null;
     try {
+      const noLeakCall = createMockReqRes({
+        ip: '203.0.113.162',
+        body: { action: 'send-email-otp', email: 'owner@limra.com' }
+      });
+      await authHandler(noLeakCall.req, noLeakCall.res);
+      assert.strictEqual(noLeakCall.resData.statusCode, 200);
+      assert.strictEqual(noLeakCall.resData.body.channel, 'email');
+      assert.strictEqual(noLeakCall.resData.body.otp, undefined, 'Must never echo plaintext email OTP without dev flag');
+
+      pvRows.clear();
+      process.env.NODE_ENV = 'development';
+      process.env.ALLOW_DEV_OTP_ECHO = 'true';
       sendEmailCall = createMockReqRes({
         ip: '203.0.113.162',
         body: { action: 'send-email-otp', email: 'owner@limra.com' }
       });
       await authHandler(sendEmailCall.req, sendEmailCall.res);
+      devEmailOtp = sendEmailCall.resData.body.otp;
     } finally {
       if (prevResendKey !== undefined) process.env.RESEND_API_KEY = prevResendKey;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevEchoFlag === undefined) delete process.env.ALLOW_DEV_OTP_ECHO;
+      else process.env.ALLOW_DEV_OTP_ECHO = prevEchoFlag;
     }
     assert.strictEqual(sendEmailCall.resData.statusCode, 200);
-    assert.strictEqual(sendEmailCall.resData.body.channel, 'email');
-    assert.match(String(sendEmailCall.resData.body.otp || ''), /^\d{6}$/);
+    assert.match(String(devEmailOtp || ''), /^\d{6}$/);
 
     const verifyEmailCall = createMockReqRes({
       ip: '203.0.113.162',
-      body: { action: 'verify-email-otp', email: 'owner@limra.com', otp: sendEmailCall.resData.body.otp }
+      body: { action: 'verify-email-otp', email: 'owner@limra.com', otp: devEmailOtp }
     });
     await authHandler(verifyEmailCall.req, verifyEmailCall.res);
-    assert.strictEqual(verifyEmailCall.resData.statusCode, 200);
+    assert.strictEqual(verifyEmailCall.resData.statusCode, 403, 'Staff/admin emails must be blocked from customer email-OTP login');
+    assert.strictEqual(verifyEmailCall.resData.body.code, 'STAFF_OTP_LOGIN_FORBIDDEN');
     assert.strictEqual(updatePasswordCalled, false, 'MUST NOT overwrite existing staff account password');
-    assert.strictEqual(verifyEmailCall.resData.body.credentials, null);
-    assert.strictEqual(verifyEmailCall.resData.body.magicLinkTokenHash, 'magic-hash-xyz');
-    assert.strictEqual(profileUpserts.length, 1);
-    assert.strictEqual(profileUpserts[0].auth_provider, 'email_otp');
+    assert.strictEqual(verifyEmailCall.resData.body.magicLinkTokenHash, undefined);
+    assert.strictEqual(profileUpserts.length, 0);
 
     // sync-session for Google OAuth user creates/updates customer_profiles row
     supabase.auth.getUser = async (token) => {
@@ -415,7 +460,7 @@ describe('PHASE 3: WEBSITE LOGIN FIX, EDITABLE ACCOUNT & BLINKIT LOCATION GATE',
     assert.strictEqual(conflictCall.resData.statusCode, 409);
     assert.strictEqual(conflictCall.resData.body.error.code, 'PHONE_ALREADY_IN_USE');
 
-    // 3c. Unowned POS-created phone links smoothly to auth.user.id + saves Multi-Address & Privacy
+    // 3c. Unverified claim of an unowned POS-created phone row (auth_user_id IS NULL) must be rejected with 403
     const linkCall = createMockReqRes({
       method: 'PUT',
       ip: '203.0.113.163',
@@ -432,11 +477,9 @@ describe('PHASE 3: WEBSITE LOGIN FIX, EDITABLE ACCOUNT & BLINKIT LOCATION GATE',
       }
     });
     await customerProfileHandler(linkCall.req, linkCall.res);
-    assert.strictEqual(linkCall.resData.statusCode, 200);
-    assert.strictEqual(lastUpdatedPayload.auth_user_id, 'cust-auth-999');
-    assert.strictEqual(lastUpdatedPayload.default_address_id, 'home-1');
-    assert.strictEqual(lastUpdatedPayload.addresses[0].address, 'Near Temple, Jerthan');
-    assert.strictEqual(lastUpdatedPayload.privacy_prefs.promo_offers, false);
+    assert.strictEqual(linkCall.resData.statusCode, 403);
+    assert.strictEqual(linkCall.resData.body.error.code, 'PHONE_VERIFICATION_REQUIRED');
+    assert.strictEqual(lastUpdatedPayload, null, 'Unverified claim must not mutate unowned POS profile row');
   });
 
   // ── SUITE 4: customer-account-location.js Pure Logic Tests ────────

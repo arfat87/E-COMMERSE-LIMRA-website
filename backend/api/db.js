@@ -46,6 +46,16 @@ const PUBLIC_PERMITTED_RPCS = new Set([
   "mark_all_notifications_as_read"
 ]);
 
+// Customer PII / account RPCs that require either staff auth or an authenticated customer matching phone/user_id
+const CUSTOMER_AUTH_GUARDED_RPCS = new Set([
+  "get_customer_orders",
+  "get_customer_bookings",
+  "get_customer_notifications",
+  "get_customer_unread_count",
+  "mark_notification_as_read",
+  "mark_all_notifications_as_read"
+]);
+
 // RPCs requiring staff authorization with minimum required roles
 const STAFF_RESTRICTED_RPCS = {
   record_stock_in: ["owner", "manager", "admin", "data_user"],
@@ -60,7 +70,8 @@ const STAFF_RESTRICTED_RPCS = {
   transfer_table_session_atomic: ["owner", "manager", "cashier", "admin"],
   swap_table_sessions_atomic: ["owner", "manager", "cashier", "admin"],
   update_delivery_order_progress: ["owner", "manager", "admin", "cashier", "delivery"],
-  settle_rider_handover_atomic: ["owner", "manager", "admin", "cashier"]
+  settle_rider_handover_atomic: ["owner", "manager", "admin", "cashier"],
+  set_staff_pin: ["owner", "admin"]
 };
 
 // Tables accessible for public SELECT
@@ -95,10 +106,45 @@ function roleCanAccessRpc(role, rpcName, authState = null) {
   const allowedRoles = STAFF_RESTRICTED_RPCS[rpcName];
   if (!allowedRoles) return false;
 
-  if (r === "admin" || r === "manager") {
-    return true;
-  }
   return allowedRoles.includes(r);
+}
+
+async function resolveAuthenticatedCustomerPhones(currentUser) {
+  const phones = new Set();
+  if (!currentUser) return phones;
+
+  const rawEmail = String(currentUser.email || "").toLowerCase().trim();
+  if (rawEmail.endsWith("@limraresturent.in")) {
+    const p = rawEmail.split("@")[0].replace(/\D/g, "").slice(-10);
+    if (p.length === 10) phones.add(p);
+  }
+  const metaPhone = String(currentUser.user_metadata?.phone || currentUser.phone || "")
+    .replace(/\D/g, "")
+    .slice(-10);
+  if (metaPhone.length === 10) phones.add(metaPhone);
+
+  if (currentUser.id) {
+    try {
+      const { data: profByAuth } = await supabase
+        .from("customer_profiles")
+        .select("phone")
+        .eq("auth_user_id", currentUser.id)
+        .maybeSingle();
+      const p1 = String(profByAuth?.phone || "").replace(/\D/g, "").slice(-10);
+      if (p1.length === 10) phones.add(p1);
+    } catch {}
+    try {
+      const { data: profById } = await supabase
+        .from("customer_profiles")
+        .select("phone")
+        .eq("id", currentUser.id)
+        .maybeSingle();
+      const p2 = String(profById?.phone || "").replace(/\D/g, "").slice(-10);
+      if (p2.length === 10) phones.add(p2);
+    } catch {}
+  }
+
+  return phones;
 }
 
 export default async function handler(req, res) {
@@ -182,7 +228,40 @@ export default async function handler(req, res) {
         }
       }
 
-      // Input validation for public customer lookups
+      // Guard customer PII RPCs against unauthenticated phone-number enumeration
+      if (CUSTOMER_AUTH_GUARDED_RPCS.has(rpcName)) {
+        if (!currentUser) {
+          return res.status(401).json({
+            data: null,
+            error: { message: `Unauthorized. Authentication required to execute '${rpcName}'.` }
+          });
+        }
+        if (!isStaffRole(userRole)) {
+          const requestedUserId = rpcParams.p_user_id || rpcParams.user_id || null;
+          if (requestedUserId && String(requestedUserId) !== String(currentUser.id)) {
+            return res.status(403).json({
+              data: null,
+              error: { message: "Forbidden. You can only access your own customer records." }
+            });
+          }
+          const rawReqPhone = rpcParams.p_phone || rpcParams.phone;
+          if (rawReqPhone !== undefined && rawReqPhone !== null && String(rawReqPhone).trim() !== "") {
+            const cleanReqPhone = String(rawReqPhone).replace(/\D/g, "").slice(-10);
+            if (cleanReqPhone.length < 10) {
+              return res.status(200).json({ data: [], error: null });
+            }
+            const ownPhones = await resolveAuthenticatedCustomerPhones(currentUser);
+            if (!ownPhones.has(cleanReqPhone)) {
+              return res.status(403).json({
+                data: null,
+                error: { message: "Forbidden. Phone number does not match your authenticated account." }
+              });
+            }
+          }
+        }
+      }
+
+      // Input validation for customer lookups
       if (["get_customer_orders", "get_customer_bookings", "get_customer_notifications"].includes(rpcName)) {
         const phone = rpcParams.p_phone || rpcParams.phone;
         const cleanPhone = String(phone || "").replace(/\D/g, "");
@@ -396,6 +475,14 @@ export default async function handler(req, res) {
       }
     }
 
+    // Strictly lock api_tokens to owner/admin only (blocks cashier, kitchen, waiter, delivery, data_user, manager)
+    if (cleanTable === "api_tokens" && !["owner", "admin"].includes(userRole)) {
+      return res.status(403).json({
+        data: null,
+        error: { message: "Forbidden. Only Owner or Administrator can access 'api_tokens'." }
+      });
+    }
+
     // Staff role restrictions:
     // Kitchen staff can only read orders, order_items, stock_items and update order status
     if (userRole === "kitchen") {
@@ -406,7 +493,7 @@ export default async function handler(req, res) {
           error: { message: "Forbidden. Kitchen staff cannot create or delete orders or financial records." }
         });
       }
-      if (["printer_settings", "admin_users"].includes(cleanTable)) {
+      if (["printer_settings", "admin_users", "api_tokens"].includes(cleanTable)) {
         return res.status(403).json({
           data: null,
           error: { message: `Forbidden. Kitchen staff cannot access table '${cleanTable}'.` }
@@ -422,10 +509,10 @@ export default async function handler(req, res) {
           error: { message: "Forbidden. Cashiers cannot delete orders or financial records. Manager authorization required." }
         });
       }
-      if (["admin_users", "roles"].includes(cleanTable)) {
+      if (["admin_users", "roles", "api_tokens"].includes(cleanTable)) {
         return res.status(403).json({
           data: null,
-          error: { message: "Forbidden. Cashiers cannot manage administrator users or roles." }
+          error: { message: "Forbidden. Cashiers cannot manage administrator users, roles, or API tokens." }
         });
       }
     }
@@ -642,13 +729,28 @@ export default async function handler(req, res) {
         }
       }
 
+      // Enforce delivery partner ownership on UPDATE queries to prevent cross-order IDOR
+      if (userRole === "delivery" && cleanTable === "orders" && !authState.staffId) {
+        return res.status(403).json({
+          data: null,
+          error: { message: "Forbidden. Delivery partner staff identity is required to update assigned orders." }
+        });
+      }
+
       let query = supabase.from(cleanTable).update({
         ...safeUpdate,
         updated_at: new Date().toISOString()
       });
 
       for (const [key, val] of Object.entries(filter)) {
+        if (userRole === "delivery" && cleanTable === "orders" && key === "assigned_delivery_partner_id") {
+          continue;
+        }
         query = query.eq(key, val);
+      }
+
+      if (userRole === "delivery" && cleanTable === "orders") {
+        query = query.eq("assigned_delivery_partner_id", authState.staffId);
       }
 
       const { data: updated, error: updateErr } = await query.select();
@@ -683,36 +785,62 @@ export default async function handler(req, res) {
         });
       }
 
-      // Prevent hard deletion of closed/settled/refunded financial invoices
+      // Prevent hard deletion of closed/settled/refunded financial invoices regardless of filter keys (id, order_number, etc.)
       if (cleanTable === "orders" || cleanTable === "order_items") {
-        let checkOrderId = cleanTable === "orders" ? filter.id : filter.order_id;
-        if (!checkOrderId && cleanTable === "order_items" && filter.id) {
-          const { data: itemRow } = await supabase
-            .from("order_items")
-            .select("order_id")
-            .eq("id", filter.id)
-            .maybeSingle();
-          if (itemRow?.order_id) checkOrderId = itemRow.order_id;
-        }
-        if (checkOrderId) {
-          const { data: targetOrder } = await supabase
+        const isClosedOrderRow = (o) =>
+          Boolean(
+            o &&
+              (String(o.ticket_status || "").toUpperCase() === "CLOSED" ||
+                ["paid", "refunded"].includes(String(o.payment_status || "").toLowerCase()) ||
+                String(o.status || "").toLowerCase() === "delivered" ||
+                String(o.notes || "").includes("[VOIDED]"))
+          );
+
+        if (cleanTable === "orders") {
+          let checkQuery = supabase
             .from("orders")
-            .select("id, order_number, status, payment_status, ticket_status, notes")
-            .eq("id", checkOrderId)
-            .maybeSingle();
-          if (
-            targetOrder &&
-            (String(targetOrder.ticket_status || "").toUpperCase() === "CLOSED" ||
-              ["paid", "refunded"].includes(String(targetOrder.payment_status || "").toLowerCase()) ||
-              String(targetOrder.status || "").toLowerCase() === "delivered" ||
-              String(targetOrder.notes || "").includes("[VOIDED]"))
-          ) {
+            .select("id, order_number, status, payment_status, ticket_status, notes");
+          for (const [key, val] of Object.entries(filter)) {
+            checkQuery = val === null ? checkQuery.is(key, null) : checkQuery.eq(key, val);
+          }
+          const { data: matchedOrders } = await checkQuery.limit(50);
+          const protectedOrder = (matchedOrders || []).find(isClosedOrderRow);
+          if (protectedOrder) {
             return res.status(403).json({
               data: null,
               error: {
-                message: `HARD_DELETE_FORBIDDEN: Closed or settled financial invoice #${targetOrder.order_number || targetOrder.id} cannot be permanently deleted. Use void_closed_order_atomic or amend_closed_order_atomic instead.`
+                message: `HARD_DELETE_FORBIDDEN: Closed or settled financial invoice #${protectedOrder.order_number || protectedOrder.id} cannot be permanently deleted. Use void_closed_order_atomic or amend_closed_order_atomic instead.`
               }
             });
+          }
+        } else {
+          const orderIdsToCheck = new Set();
+          if (filter.order_id) {
+            orderIdsToCheck.add(filter.order_id);
+          } else {
+            let itemCheckQuery = supabase.from("order_items").select("order_id");
+            for (const [key, val] of Object.entries(filter)) {
+              itemCheckQuery = val === null ? itemCheckQuery.is(key, null) : itemCheckQuery.eq(key, val);
+            }
+            const { data: matchedItems } = await itemCheckQuery.limit(50);
+            for (const row of matchedItems || []) {
+              if (row?.order_id) orderIdsToCheck.add(row.order_id);
+            }
+          }
+          for (const oid of orderIdsToCheck) {
+            const { data: targetOrder } = await supabase
+              .from("orders")
+              .select("id, order_number, status, payment_status, ticket_status, notes")
+              .eq("id", oid)
+              .maybeSingle();
+            if (isClosedOrderRow(targetOrder)) {
+              return res.status(403).json({
+                data: null,
+                error: {
+                  message: `HARD_DELETE_FORBIDDEN: Closed or settled financial invoice #${targetOrder.order_number || targetOrder.id} cannot be permanently deleted. Use void_closed_order_atomic or amend_closed_order_atomic instead.`
+                }
+              });
+            }
           }
         }
       }

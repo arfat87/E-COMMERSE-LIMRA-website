@@ -39,6 +39,235 @@ function loadTableCart() {
 let cart = loadTableCart(); // Hydrate dine-in cart from localStorage
 let currentTable = null;
 let appliedCoupon = null;
+let isBrowseOnlyMode = false;
+let activeTableOrderId = null;
+let activeTableOrderNumber = null;
+let tableOrderRealtimeOff = null;
+let tableOrderPollId = null;
+
+function resolveTableOrderStage(rawStatus) {
+  const st = String(rawStatus || 'pending').toLowerCase().replace(/\s+/g, '_').trim();
+  if (st === 'cancelled' || st === 'rejected') return 'cancelled';
+  if (st === 'delivered' || st === 'completed') return 'delivered';
+  if (st === 'ready') return 'ready';
+  if (st === 'preparing' || st === 'cooking') return 'preparing';
+  if (st === 'confirmed' || st === 'accepted') return 'confirmed';
+  return 'pending';
+}
+
+function renderTableLiveOrderStatus(rawStatus, orderNumber = null) {
+  const stage = resolveTableOrderStage(rawStatus);
+  const stageOrder = ['pending', 'confirmed', 'preparing', 'ready'];
+  const stageIdx = stage === 'delivered' ? 4 : stageOrder.indexOf(stage);
+  const numLabel = orderNumber ? `#${orderNumber}` : (activeTableOrderNumber ? `#${activeTableOrderNumber}` : '');
+
+  const metaByStage = {
+    pending: {
+      badge: '🕒 Pending',
+      badgeCls: 'bg-amber-50 text-amber-700 border-amber-200',
+      sub: 'Order sent to counter — waiting for kitchen confirmation.'
+    },
+    confirmed: {
+      badge: '✓ Accepted',
+      badgeCls: 'bg-blue-50 text-blue-700 border-blue-200',
+      sub: 'Kitchen accepted your order and queued your dishes!'
+    },
+    preparing: {
+      badge: '👨‍🍳 Preparing',
+      badgeCls: 'bg-orange-50 text-orange-700 border-orange-200',
+      sub: 'Chefs are freshly cooking your dishes right now.'
+    },
+    ready: {
+      badge: '🍽️ Ready',
+      badgeCls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+      sub: 'Your food is ready and being served to your table!'
+    },
+    delivered: {
+      badge: '🎉 Served',
+      badgeCls: 'bg-emerald-100 text-emerald-800 border-emerald-300',
+      sub: 'Order served! Enjoy your meal at LIMRA Restaurant.'
+    },
+    cancelled: {
+      badge: '✕ Cancelled',
+      badgeCls: 'bg-red-50 text-red-600 border-red-200',
+      sub: 'This order was cancelled. Please check with a waiter.'
+    }
+  };
+  const info = metaByStage[stage] || metaByStage.pending;
+
+  const badgeEl = $('#table-live-status-badge');
+  if (badgeEl) {
+    badgeEl.textContent = info.badge;
+    badgeEl.className = `px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${info.badgeCls}`;
+  }
+  const subEl = $('#table-live-status-subtitle');
+  if (subEl) subEl.textContent = info.sub;
+
+  const stepsWrap = $('#table-live-steps');
+  if (stepsWrap) {
+    stepsWrap.querySelectorAll('[data-step]').forEach((el, idx) => {
+      const bar = el.querySelector('.table-step-bar');
+      const lbl = el.querySelector('.table-step-label');
+      if (!bar || !lbl) return;
+      if (stage === 'cancelled') {
+        bar.className = 'table-step-bar h-1.5 rounded-full bg-red-300';
+        lbl.className = 'table-step-label block text-[10px] font-bold text-red-500 text-center';
+      } else if (idx <= stageIdx) {
+        bar.className = 'table-step-bar h-1.5 rounded-full bg-[#0c831f]';
+        lbl.className = 'table-step-label block text-[10px] font-extrabold text-[#0c831f] text-center';
+      } else {
+        bar.className = 'table-step-bar h-1.5 rounded-full bg-slate-200';
+        lbl.className = 'table-step-label block text-[10px] font-bold text-slate-400 text-center';
+      }
+    });
+  }
+
+  // Also update compact banner in customer menu view
+  const banner = $('#table-live-status-banner');
+  const bannerTitle = $('#table-banner-status-title');
+  const bannerSub = $('#table-banner-status-sub');
+  if (banner && activeTableOrderId) {
+    show(banner);
+    if (bannerTitle) bannerTitle.textContent = `Order ${numLabel} · ${info.badge}`;
+    if (bannerSub) bannerSub.textContent = info.sub;
+  }
+}
+
+function stopTableOrderTracking() {
+  if (tableOrderRealtimeOff) {
+    try { tableOrderRealtimeOff(); } catch {}
+    tableOrderRealtimeOff = null;
+  }
+  if (activeTableOrderId) {
+    try { insforge.realtime.unsubscribe(`order-updates:${activeTableOrderId}`); } catch {}
+  }
+  if (tableOrderPollId) {
+    clearInterval(tableOrderPollId);
+    tableOrderPollId = null;
+  }
+}
+
+function startTableOrderPolling(orderId, intervalMs = 12000) {
+  if (tableOrderPollId) clearInterval(tableOrderPollId);
+  tableOrderPollId = setInterval(async () => {
+    if (typeof document !== 'undefined' && document.hidden) return;
+    if (!orderId) return;
+    try {
+      const { data, error } = await insforge.database
+        .from('orders')
+        .select('status')
+        .eq('id', orderId)
+        .maybeSingle();
+      if (!error && data?.status) {
+        renderTableLiveOrderStatus(data.status, activeTableOrderNumber);
+        const stage = resolveTableOrderStage(data.status);
+        if (stage === 'delivered' || stage === 'cancelled') {
+          stopTableOrderTracking();
+        }
+      }
+    } catch (e) {
+      console.warn('[TableLiveSync] Poller error:', e?.message || e);
+    }
+  }, intervalMs);
+}
+
+async function subscribeToTableOrderStatus(orderId, orderNumber, initialStatus = 'pending') {
+  if (!orderId || orderId === 'null' || orderId === 'undefined') return;
+  stopTableOrderTracking();
+  activeTableOrderId = orderId;
+  activeTableOrderNumber = orderNumber || null;
+
+  try {
+    sessionStorage.setItem(
+      `limra_table_active_order_${currentTable}`,
+      JSON.stringify({ orderId, orderNumber: activeTableOrderNumber, status: initialStatus })
+    );
+  } catch {}
+
+  renderTableLiveOrderStatus(initialStatus, activeTableOrderNumber);
+
+  const channelName = `order-updates:${orderId}`;
+  const handleStatusUpdate = (nextStatus) => {
+    if (!nextStatus) return;
+    renderTableLiveOrderStatus(nextStatus, activeTableOrderNumber);
+    try {
+      sessionStorage.setItem(
+        `limra_table_active_order_${currentTable}`,
+        JSON.stringify({ orderId, orderNumber: activeTableOrderNumber, status: nextStatus })
+      );
+    } catch {}
+    const stage = resolveTableOrderStage(nextStatus);
+    if (stage === 'delivered' || stage === 'cancelled') {
+      setTimeout(() => stopTableOrderTracking(), 30000);
+    }
+  };
+
+  try {
+    await insforge.realtime.connect();
+    const subRes = await insforge.realtime.subscribe(channelName, {
+      postgresChanges: [
+        {
+          event: 'UPDATE',
+          schema: 'public',
+          table: 'orders',
+          filter: `id=eq.${orderId}`,
+          callback: (pgPayload) => {
+            const row = pgPayload?.new;
+            if (row && String(row.id) === String(orderId)) {
+              handleStatusUpdate(row.status);
+            }
+          }
+        }
+      ]
+    });
+
+    tableOrderRealtimeOff = insforge.realtime.on('order_status_updated', (payload) => {
+      if (payload && String(payload.order_id || payload.id) === String(orderId)) {
+        handleStatusUpdate(payload.status);
+      }
+    });
+
+    if (!subRes.error) {
+      startTableOrderPolling(orderId, 15000);
+    } else {
+      startTableOrderPolling(orderId, 12000);
+    }
+  } catch (err) {
+    console.warn('[TableLiveSync] Realtime unavailable, using 12s poll fallback:', err?.message || err);
+    startTableOrderPolling(orderId, 12000);
+  }
+}
+
+function setBrowseOnlyMode(browseOnly) {
+  isBrowseOnlyMode = Boolean(browseOnly);
+  const btnOrder = $('#btn-mode-order');
+  const btnBrowse = $('#btn-mode-browse');
+  const hint = $('#browse-mode-hint');
+  const floatingBar = $('#floating-cart-bar');
+  const desktopCartCol = $('#cart-count-desktop')?.closest('.md\\:block');
+
+  if (btnOrder && btnBrowse) {
+    if (isBrowseOnlyMode) {
+      btnBrowse.className = 'px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-[#0c831f] text-white shadow-xs transition-all cursor-pointer';
+      btnBrowse.setAttribute('aria-selected', 'true');
+      btnOrder.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 transition-all cursor-pointer';
+      btnOrder.setAttribute('aria-selected', 'false');
+    } else {
+      btnOrder.className = 'px-3.5 py-1.5 rounded-xl text-xs font-extrabold bg-[#0c831f] text-white shadow-xs transition-all cursor-pointer';
+      btnOrder.setAttribute('aria-selected', 'true');
+      btnBrowse.className = 'px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-600 hover:text-slate-900 transition-all cursor-pointer';
+      btnBrowse.setAttribute('aria-selected', 'false');
+    }
+  }
+  if (hint) hint.classList.toggle('hidden', !isBrowseOnlyMode);
+  if (floatingBar) {
+    if (isBrowseOnlyMode) floatingBar.classList.remove('visible');
+    else if (cart.length > 0) floatingBar.classList.add('visible');
+  }
+  if (desktopCartCol) {
+    desktopCartCol.style.display = isBrowseOnlyMode ? 'none' : '';
+  }
+}
 
 // ====================================================
 // INITIALIZATION
@@ -212,6 +441,43 @@ async function initCustomerView() {
   renderCategoryChips();
   renderMenu();
   setupCartUI();
+
+  // Setup Browse Menu Only vs Order at Table toggle (zero forced login/order friction)
+  const btnModeOrder = $('#btn-mode-order');
+  const btnModeBrowse = $('#btn-mode-browse');
+  if (btnModeOrder && !btnModeOrder._hasInit) {
+    btnModeOrder._hasInit = true;
+    btnModeOrder.addEventListener('click', () => setBrowseOnlyMode(false));
+  }
+  if (btnModeBrowse && !btnModeBrowse._hasInit) {
+    btnModeBrowse._hasInit = true;
+    btnModeBrowse.addEventListener('click', () => setBrowseOnlyMode(true));
+  }
+  const btnViewTracker = $('#btn-view-live-tracker');
+  if (btnViewTracker && !btnViewTracker._hasInit) {
+    btnViewTracker._hasInit = true;
+    btnViewTracker.addEventListener('click', () => {
+      hide($('#customer-view'));
+      show($('#success-view'));
+    });
+  }
+
+  // Support optional ?mode=browse query parameter for menu-only QR scans
+  const urlMode = new URLSearchParams(window.location.search).get('mode');
+  if (urlMode === 'browse') {
+    setBrowseOnlyMode(true);
+  }
+
+  // Resume live tracking banner if guest already placed an order in this table session
+  try {
+    const savedActiveRaw = sessionStorage.getItem(`limra_table_active_order_${currentTable}`);
+    if (savedActiveRaw) {
+      const savedActive = JSON.parse(savedActiveRaw);
+      if (savedActive?.orderId) {
+        subscribeToTableOrderStatus(savedActive.orderId, savedActive.orderNumber, savedActive.status || 'pending');
+      }
+    }
+  } catch {}
 
   // Setup Search once
   const searchInp = $('#food-search-input');
@@ -959,6 +1225,9 @@ function setupCartUI() {
 
       hide($('#customer-view'));
       show($('#success-view'));
+      if (!orderData.isLocalPending && orderData.id) {
+        subscribeToTableOrderStatus(orderData.id, orderData.order_number, orderData.status || 'pending');
+      }
       triggerGoogleReviewPrompt();
     } catch (err) {
       alert('Failed to place order: ' + err.message);

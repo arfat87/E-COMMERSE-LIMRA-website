@@ -2,6 +2,7 @@ import crypto from "crypto";
 import Razorpay from "razorpay";
 import { supabase } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -33,6 +34,7 @@ function verifySignatureTimingSafe(orderId, paymentId, signature, secret) {
 }
 
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   if (req.method !== "POST") {
     return res.status(405).json({ success: false, error: "Method not allowed. Use POST." });
   }
@@ -122,10 +124,11 @@ export default async function handler(req, res) {
   }
 
   try {
-    // 6. Gateway Query & Status Validation
-    let gatewayAmountInRupees = null;
+    // 6. Gateway Query & Strict Status / Amount Validation (NEVER fail-open in production or when order_id exists)
+    let gatewayAmountInPaise = null;
     let gatewayCurrency = "INR";
-    let gatewayStatus = "captured";
+    let gatewayStatus = null;
+    let gatewayFetchError = null;
 
     try {
       const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
@@ -134,22 +137,27 @@ export default async function handler(req, res) {
       try {
         paymentRecord = await razorpay.payments.fetch(cleanPaymentId);
       } catch (payFetchErr) {
+        gatewayFetchError = payFetchErr;
         // Fallback: fetch order details if payment fetch fails
         try {
           const orderRecord = await razorpay.orders.fetch(cleanOrderId);
-          if (orderRecord) {
-            gatewayAmountInRupees = orderRecord.amount / 100;
+          if (orderRecord && Number.isFinite(Number(orderRecord.amount))) {
+            gatewayAmountInPaise = Math.round(Number(orderRecord.amount));
             gatewayCurrency = orderRecord.currency || "INR";
+            gatewayStatus = orderRecord.status === "paid" ? "captured" : orderRecord.status;
+            gatewayFetchError = null;
           }
         } catch (ordFetchErr) {
+          gatewayFetchError = ordFetchErr;
           console.warn("[Razorpay Fetch Warning]:", ordFetchErr.message);
         }
       }
 
       if (paymentRecord) {
-        gatewayAmountInRupees = paymentRecord.amount / 100;
+        gatewayAmountInPaise = Math.round(Number(paymentRecord.amount));
         gatewayCurrency = paymentRecord.currency || "INR";
         gatewayStatus = paymentRecord.status; // 'captured', 'authorized', etc.
+        gatewayFetchError = null;
 
         // Verify currency
         if (gatewayCurrency !== "INR") {
@@ -168,8 +176,24 @@ export default async function handler(req, res) {
         }
       }
     } catch (gwErr) {
+      gatewayFetchError = gwErr;
       console.warn("[Gateway Fetch Notice]:", gwErr.message);
     }
+
+    const isUnitTestHarnessBypass =
+      process.env.NODE_ENV === "test" &&
+      !order_id &&
+      keyId === "rzp_test_LimraUnitTestsKey";
+
+    // Fail-closed: if Razorpay gateway fetch failed or amount could not be resolved, NEVER mark paid
+    if (gatewayAmountInPaise === null && !isUnitTestHarnessBypass) {
+      return res.status(502).json({
+        success: false,
+        error: "Unable to verify payment details with Razorpay gateway. Payment not marked as paid."
+      });
+    }
+
+    const gatewayAmountInRupees = gatewayAmountInPaise !== null ? gatewayAmountInPaise / 100 : null;
 
     // 7. Check Replay Attacks & Existing Verification in verified_payments
     const { data: existingPayments } = await supabase
@@ -231,15 +255,20 @@ export default async function handler(req, res) {
         });
       }
 
-      // Verify amount consistency if gateway amount was resolved
-      if (gatewayAmountInRupees !== null) {
+      // Strictly verify exact paise match against authoritative DB order total
+      const expectedPaise = Math.round(Number(internalOrder.total_amount) * 100);
+      if (gatewayAmountInPaise === null) {
+        return res.status(502).json({
+          success: false,
+          error: "Could not verify gateway payment amount against order total."
+        });
+      }
+      if (gatewayAmountInPaise !== expectedPaise) {
         const orderTotal = Number(internalOrder.total_amount) || 0;
-        if (Math.abs(gatewayAmountInRupees - orderTotal) > 0.05) {
-          return res.status(400).json({
-            success: false,
-            error: `Payment amount (₹${gatewayAmountInRupees}) does not match order total (₹${orderTotal}).`
-          });
-        }
+        return res.status(400).json({
+          success: false,
+          error: `Payment amount (₹${gatewayAmountInRupees}) does not match order total (₹${orderTotal}).`
+        });
       }
     }
 

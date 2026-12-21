@@ -251,7 +251,7 @@ describe("Sprint #53: Distance Delivery Pricing (₹10/km + Late-Night IST) & Ad
     assert.equal(normalizeWebsiteMedia({ hero_bg_url: "javascript:alert(1)" }).hero_bg_url, DEFAULT_WEBSITE_MEDIA.hero_bg_url);
   });
 
-  it("5. Vercel vs Local parity: unified api/index.js routes /api/upload & /api/upload-image within Hobby 12-function limit and upload.js degrades cleanly on Vercel read-only FS", async () => {
+  it("5. Vercel vs Local parity: unified api/index.js routes /api/upload & /api/upload-image within Hobby 12-function limit and upload.js enforces Supabase Storage (503 when unconfigured, never inline base64) on Vercel", async () => {
     const apiFiles = fs.readdirSync(path.join(ROOT_DIR, "api")).filter((f) => /\.(js|mjs|cjs|ts)$/i.test(f));
     assert.ok(apiFiles.length <= 12, `api/ must stay <= 12 functions for Vercel Hobby plan (found ${apiFiles.length})`);
     const routerSrc = fs.readFileSync(path.join(ROOT_DIR, "api/index.js"), "utf8");
@@ -274,10 +274,10 @@ describe("Sprint #53: Distance Delivery Pricing (₹10/km + Late-Night IST) & Ad
         body: { image: tinyPng, filename: "hero_test.png" }
       });
       await uploadHandler(uploadCall.req, uploadCall.res);
-      assert.equal(uploadCall.resData.statusCode, 200);
-      assert.equal(uploadCall.resData.body.success, true);
-      assert.equal(uploadCall.resData.body.storageMode, "inline_data_url");
-      assert.ok(uploadCall.resData.body.url.startsWith("data:image/png;base64,"));
+      assert.equal(uploadCall.resData.statusCode, 503);
+      assert.equal(uploadCall.resData.body.success, false);
+      assert.notEqual(uploadCall.resData.body.storageMode, "inline_data_url");
+      assert.match(String(uploadCall.resData.body.error || ""), /storage|bucket/i);
     } finally {
       if (prevVercel === undefined) delete process.env.VERCEL;
       else process.env.VERCEL = prevVercel;

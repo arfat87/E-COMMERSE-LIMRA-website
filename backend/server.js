@@ -81,28 +81,77 @@ async function parseBody(req) {
   });
 }
 
+function isLoopbackRemote(addr) {
+  if (!addr) return true;
+  const s = String(addr).trim();
+  return s === "127.0.0.1" || s === "::1" || s === "::ffff:127.0.0.1" || s === "localhost";
+}
+
+function isAllowedCorsOrigin(origin) {
+  if (!origin) return true;
+  const s = String(origin).trim();
+  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(s)) return true;
+  if (s === "null" || s.startsWith("file://")) return true;
+  const configured = String(process.env.ALLOWED_ORIGINS || "")
+    .split(",")
+    .map((o) => o.trim())
+    .filter(Boolean);
+  if (process.env.VERCEL_URL) {
+    configured.push(`https://${String(process.env.VERCEL_URL).replace(/^https?:\/\//i, "")}`);
+  }
+  return configured.includes(s);
+}
+
+function hasValidLocalPrintToken(req, bodyOrMsg = null) {
+  const configuredToken = String(process.env.LIMRA_PRINT_TOKEN || process.env.LOCAL_PRINT_TOKEN || "").trim();
+  if (!configuredToken) return false;
+  let queryToken = "";
+  try {
+    const parsedUrl = new URL(req?.url || "/", "http://localhost");
+    queryToken = parsedUrl.searchParams.get("token") || "";
+  } catch {}
+  const provided = String(
+    req?.headers?.["x-print-token"] ||
+    queryToken ||
+    bodyOrMsg?.token ||
+    ""
+  ).trim();
+  return Boolean(provided && provided === configuredToken);
+}
+
+function isAuthorizedLocalPrintConnection(req, bodyOrMsg = null) {
+  if (hasValidLocalPrintToken(req, bodyOrMsg)) return true;
+  const remoteAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress || "";
+  if (remoteAddr && !isLoopbackRemote(remoteAddr)) return false;
+  const origin = req?.headers?.origin;
+  if (origin && !isAllowedCorsOrigin(origin)) return false;
+  return true;
+}
+
 const server = http.createServer(async (req, res) => {
   const reqUrl = new URL(req.url, `http://${req.headers.host || "localhost"}`);
   const pathname = reqUrl.pathname.replace(/\/+$/, "") || "/";
 
   const reqOrigin = req.headers.origin;
-  if (reqOrigin) {
+  if (reqOrigin && isAllowedCorsOrigin(reqOrigin)) {
     res.setHeader("Access-Control-Allow-Origin", reqOrigin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
-  } else {
+    res.setHeader("Vary", "Origin");
+  } else if (!reqOrigin) {
     res.setHeader("Access-Control-Allow-Origin", "*");
   }
   res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
   res.setHeader(
     "Access-Control-Allow-Headers",
-    "X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, Authorization, X-Idempotency-Key"
+    "X-CSRF-Token, X-Requested-With, Accept, Accept-Version, Content-Length, Content-MD5, Content-Type, Date, X-Api-Version, Authorization, X-Idempotency-Key, X-Print-Token"
   );
-  res.setHeader("Access-Control-Allow-Private-Network", "true");
+  if (reqOrigin && isAllowedCorsOrigin(reqOrigin)) {
+    res.setHeader("Access-Control-Allow-Private-Network", "true");
+  }
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
 
   if (req.method === "OPTIONS") {
-    res.setHeader("Access-Control-Allow-Private-Network", "true");
     res.statusCode = 204;
     return res.end();
   }
@@ -114,14 +163,24 @@ const server = http.createServer(async (req, res) => {
       try {
         const { default: handler } = await handlerLoader();
         const { body, rawBody } = await parseBody(req);
-        
+
+        if (pathname === "/api/print-silent" && !isAuthorizedLocalPrintConnection(req, body)) {
+          res.statusCode = 403;
+          res.setHeader("Content-Type", "application/json");
+          return res.end(JSON.stringify({
+            success: false,
+            error: "Forbidden: Local print bridge requires localhost origin or valid local print token."
+          }));
+        }
+
         const mockReq = {
           method: req.method,
           url: req.url,
           query: Object.fromEntries(reqUrl.searchParams.entries()),
           body,
           rawBody,
-          headers: req.headers
+          headers: req.headers,
+          socket: req.socket
         };
 
         const mockRes = {
@@ -221,17 +280,40 @@ const server = http.createServer(async (req, res) => {
 // ═════════════════════════════════════════════════════════════════════════════
 const wss = new WebSocketServer({ server });
 
-wss.on("connection", (ws) => {
+wss.on("connection", (ws, req) => {
+  const connectionAuthorized = isAuthorizedLocalPrintConnection(req);
+  const tokenConfigured = Boolean(String(process.env.LIMRA_PRINT_TOKEN || process.env.LOCAL_PRINT_TOKEN || "").trim());
+
+  if (!connectionAuthorized && !tokenConfigured) {
+    try {
+      ws.send(JSON.stringify({ ok: false, success: false, error: "Forbidden: Local print bridge requires localhost origin or valid token." }));
+    } catch {}
+    ws.close(1008, "Forbidden origin");
+    return;
+  }
+
   ws.on("message", async (data) => {
     let msg = {};
     try {
       msg = JSON.parse(data.toString());
     } catch (parseErr) {
-      return ws.send(JSON.stringify({ success: false, error: "Invalid JSON message" }));
+      return ws.send(JSON.stringify({ ok: false, success: false, error: "Invalid JSON message" }));
+    }
+
+    if (!connectionAuthorized && !hasValidLocalPrintToken(req, msg)) {
+      return ws.send(JSON.stringify({
+        ok: false,
+        success: false,
+        action: "print_result",
+        jobId: msg?.jobId || null,
+        error: "Forbidden: Local print bridge requires localhost origin or valid local print token."
+      }));
     }
 
     if (msg.action === "ping") {
       return ws.send(JSON.stringify({
+        ok: true,
+        success: true,
         status: "ok",
         service: "limra-thermal-bridge",
         printer: "RP3200 plus(U) 1",
@@ -240,7 +322,11 @@ wss.on("connection", (ws) => {
       }));
     }
 
-    if (msg.action === "print") {
+    const isPrintFrame =
+      msg.action === "print" ||
+      (!msg.action && Boolean(msg.escposText || msg.raw || msg.html || msg.plainText));
+
+    if (isPrintFrame) {
       try {
         const {
           getWindowsPrinters,
@@ -250,13 +336,20 @@ wss.on("connection", (ws) => {
           convertEscPosToPlainText,
           convertHtmlToPlainText,
           resolveElectronBinary,
-          isDuplicateJob
+          isDuplicateJob,
+          sanitizePrinterName
         } = await import("./api/print-silent.js");
 
-        const { html, escposText, plainText, printerName, paperWidth, jobId } = msg;
+        const { html, plainText, printerName, paperWidth, jobId, type } = msg;
+        const escposText = msg.escposText || msg.raw || "";
 
-        if (typeof isDuplicateJob === 'function' && isDuplicateJob(jobId, html || escposText || plainText)) {
+        if (printerName !== undefined && printerName !== null && String(printerName).trim() !== "") {
+          sanitizePrinterName(printerName);
+        }
+
+        if (typeof isDuplicateJob === "function" && isDuplicateJob(jobId, html || escposText || plainText, type)) {
           return ws.send(JSON.stringify({
+            ok: true,
             success: true,
             action: "print_result",
             jobId: jobId || null,
@@ -266,7 +359,9 @@ wss.on("connection", (ws) => {
           }));
         }
         const printers = await getWindowsPrinters();
-        const resolvedDevice = resolvePrinterNameFromList(printerName || "RP3200 plus(U) 1", printers);
+        const resolvedDevice = sanitizePrinterName(
+          resolvePrinterNameFromList(printerName || "RP3200 plus(U) 1", printers)
+        );
 
         let printResult = null;
         const electronBin = resolveElectronBinary();
@@ -286,6 +381,7 @@ wss.on("connection", (ws) => {
 
           if (!textToPrint) {
             return ws.send(JSON.stringify({
+              ok: false,
               success: false,
               action: "print_result",
               jobId: jobId || null,
@@ -300,6 +396,7 @@ wss.on("connection", (ws) => {
         }
 
         return ws.send(JSON.stringify({
+          ok: true,
           success: true,
           action: "print_result",
           jobId: jobId || null,
@@ -311,6 +408,7 @@ wss.on("connection", (ws) => {
       } catch (printErr) {
         console.error("[WS Print Error]:", printErr);
         return ws.send(JSON.stringify({
+          ok: false,
           success: false,
           action: "print_result",
           jobId: msg?.jobId || null,
@@ -318,6 +416,13 @@ wss.on("connection", (ws) => {
         }));
       }
     }
+
+    return ws.send(JSON.stringify({
+      ok: false,
+      success: false,
+      jobId: msg?.jobId || null,
+      error: `Unsupported WS bridge action: ${String(msg.action || "none")}`
+    }));
   });
 
   ws.on("error", (err) => {

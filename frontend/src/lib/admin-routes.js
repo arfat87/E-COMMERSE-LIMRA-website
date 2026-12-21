@@ -12,6 +12,16 @@ export function getRedirectTarget(fallback = ADMIN_DASHBOARD_PATH) {
   return param;
 }
 
+export function isAdminDashboardPath(path) {
+  const clean = String(path || '').split('?')[0].split('#')[0].replace(/\/+$/, '').toLowerCase();
+  return clean === '/admin' || clean === '/admin.html';
+}
+
 export function getAuthRedirectUrl() {
-  return `${window.location.origin}${window.location.pathname}`;
+  const base = `${window.location.origin}${window.location.pathname}`;
+  const redirect = new URLSearchParams(window.location.search).get('redirect');
+  if (redirect && redirect.startsWith('/') && !redirect.startsWith('//')) {
+    return `${base}?redirect=${encodeURIComponent(redirect)}`;
+  }
+  return base;
 }

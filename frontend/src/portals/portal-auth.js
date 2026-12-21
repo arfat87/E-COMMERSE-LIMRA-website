@@ -12,7 +12,8 @@ export const PORTAL_META = {
     icon: '🧾',
     accent: '#0F172A',
     path: '/cashier',
-    roleLabel: 'Cashier'
+    roleLabel: 'Cashier',
+    phase: 1
   },
   waiter: {
     key: 'waiter',
@@ -21,7 +22,8 @@ export const PORTAL_META = {
     icon: '🍽️',
     accent: '#0F766E',
     path: '/waiter',
-    roleLabel: 'Waiter'
+    roleLabel: 'Waiter',
+    phase: 2
   },
   delivery: {
     key: 'delivery',
@@ -30,7 +32,8 @@ export const PORTAL_META = {
     icon: '🛵',
     accent: '#0284C7',
     path: '/delivery',
-    roleLabel: 'Delivery Partner'
+    roleLabel: 'Delivery Partner',
+    phase: 1
   },
   kitchen: {
     key: 'kitchen',
@@ -39,7 +42,8 @@ export const PORTAL_META = {
     icon: '👨‍🍳',
     accent: '#991b1b',
     path: '/kitchen',
-    roleLabel: 'Kitchen'
+    roleLabel: 'Kitchen',
+    phase: 2
   },
   data_user: {
     key: 'data_user',
@@ -48,7 +52,8 @@ export const PORTAL_META = {
     icon: '📦',
     accent: '#4338ca',
     path: '/stock-user',
-    roleLabel: 'Stock / Data User'
+    roleLabel: 'Stock / Data User',
+    phase: 2
   }
 };
 
@@ -68,6 +73,7 @@ export function renderPortalLoginGate({ root, portalKey, onSignedIn, errorMessag
             <span>${esc(meta.icon)}</span>
             <span>${esc(meta.title)}</span>
           </span>
+          ${meta.phase === 2 ? `<div style="margin-top:8px;display:inline-block;padding:2px 10px;border-radius:999px;font-size:0.72rem;font-weight:700;background:#fef3c7;color:#92400e;border:1px solid #fde68a;">Phase 2 Module</div>` : ''}
           <p class="lp-muted" style="font-size:0.82rem;margin:10px 0 0;">${esc(meta.subtitle)}</p>
         </div>
 

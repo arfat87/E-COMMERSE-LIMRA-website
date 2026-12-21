@@ -122,11 +122,25 @@ function startLocalServer(distDir) {
           reqPath = '/portal.html';
         }
 
-        let targetFile = path.join(distDir, reqPath);
+        const resolvedDistDir = path.resolve(distDir);
+        const safeRelPath = reqPath.replace(/^\/+/, '');
+        let targetFile = path.resolve(resolvedDistDir, safeRelPath);
+
+        // Enforce strict root-containment check to block path traversal (e.g. /../ or /%2e%2e/)
+        if (targetFile !== resolvedDistDir && !targetFile.startsWith(resolvedDistDir + path.sep)) {
+          res.writeHead(403, { 'Content-Type': 'text/plain' });
+          res.end('Forbidden');
+          return;
+        }
 
         // If target is a directory, seek index.html
         if (fs.existsSync(targetFile) && fs.statSync(targetFile).isDirectory()) {
-          targetFile = path.join(targetFile, 'index.html');
+          targetFile = path.resolve(targetFile, 'index.html');
+          if (targetFile !== resolvedDistDir && !targetFile.startsWith(resolvedDistDir + path.sep)) {
+            res.writeHead(403, { 'Content-Type': 'text/plain' });
+            res.end('Forbidden');
+            return;
+          }
         }
 
         // If asset/file does not exist, check fallback
@@ -312,6 +326,13 @@ async function resolvePrinterDevice(requestedName, targetWebContents) {
 let _printWorkerWin = null;
 let _cachedResolvedDeviceName = null;
 let _cachedResolvedDeviceTime = 0;
+let _printQueueMutex = Promise.resolve();
+
+function runWithPrintMutex(taskFn) {
+  const next = _printQueueMutex.then(() => taskFn(), () => taskFn());
+  _printQueueMutex = next.then(() => undefined, () => undefined);
+  return next;
+}
 
 function getOrCreatePrintWorkerWindow() {
   if (_printWorkerWin && !_printWorkerWin.isDestroyed()) {
@@ -349,6 +370,7 @@ if (ipcMain) {
   });
 
   ipcMain.handle('print-receipt', async (event, options = {}) => {
+    return runWithPrintMutex(async () => {
     const { html, printerName, silent = true, paperWidth = 80 } = options;
 
     if (html) {
@@ -524,6 +546,7 @@ if (ipcMain) {
           }
         }
       );
+    });
     });
   });
 }

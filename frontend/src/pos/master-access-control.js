@@ -123,8 +123,8 @@ function notify(msg, type = 'info') {
 function roleKey(roleOrName) {
   const raw = typeof roleOrName === 'string' ? roleOrName : roleOrName?.name || roleOrName?.role || '';
   const n = String(raw).toLowerCase().trim().replace(/\s+/g, '_');
-  if (n.includes('deliver')) return 'delivery';
-  if (n.includes('data')) return 'data_user';
+  if (n.includes('deliver') || n.includes('rider')) return 'delivery';
+  if (n.includes('data') || n.includes('stock')) return 'data_user';
   return n;
 }
 
@@ -158,7 +158,11 @@ function renderQuickPortalsBar() {
   </div>`;
 }
 
-function renderCreateForm() {
+function renderCreateForm(actorRole = 'admin') {
+  const assignableRoles = CREATABLE_ROLES.filter(([v]) => {
+    if (actorRole === 'owner') return true;
+    return v !== 'admin' && v !== 'owner';
+  });
   return `
   <form id="ma-create-form" class="ent-card" autocomplete="off" style="margin-bottom:14px;">
     <div class="ent-card-header" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-bottom:12px;">
@@ -170,7 +174,7 @@ function renderCreateForm() {
       <input class="adm-input" name="email" type="email" placeholder="Login email" required />
       <input class="adm-input" name="phone" inputmode="numeric" placeholder="Phone (10 digits)" maxlength="14" />
       <select class="adm-input" name="role" required>
-        ${CREATABLE_ROLES.map(([v, l]) => `<option value="${v}">${escapeHtml(l)}</option>`).join('')}
+        ${assignableRoles.map(([v, l]) => `<option value="${v}">${escapeHtml(l)}</option>`).join('')}
       </select>
       <div style="display:flex;gap:6px;align-items:center;">
         <input class="adm-input" id="ma-create-password" name="password" type="text" placeholder="Password (blank = auto)" minlength="8" style="flex:1;min-width:0;" />
@@ -552,15 +556,31 @@ export async function renderMasterAccessView(host, tabsHtml = '', focusSection =
   let defaults = rbac?.defaultToggles || {};
   let defaultGuardrails = rbac?.defaultGuardrails || { max_discount_pct: 0, require_pin_for_void_refund: true };
   let selectedStaffId = staffList[0]?.id || '';
+  const actorRole = roleKey(rbac?.me?.role || '');
+  const canManageStaffAndRbac = actorRole === 'owner' || actorRole === 'admin';
+
+  const readOnlyNotice = !canManageStaffAndRbac
+    ? `<div class="ent-card" style="margin-bottom:14px;padding:12px 16px;background:#fffbeb;border:1px solid #fde68a;color:#92400e;font-size:0.84rem;">
+         <strong>View-Only Access:</strong> Only Owner or Administrator accounts can create staff users or modify RBAC permissions.
+       </div>`
+    : '';
 
   host.innerHTML = `
     ${tabsHtml}
     ${renderQuickPortalsBar()}
-    ${renderCreateForm()}
+    ${canManageStaffAndRbac ? renderCreateForm(actorRole) : readOnlyNotice}
     <div id="ma-fleet-host">${renderDeliveryCard(delivery, staffList, effectiveFocus)}</div>
     <h3 style="margin:18px 0 10px;">Live Access Toggles</h3>
     <div id="ma-matrix">${renderMatrix(roles, defaults, defaultGuardrails)}</div>
     <div id="ma-staff-overrides-host">${renderStaffOverridesSection(staffList, roles, defaults, selectedStaffId)}</div>`;
+
+  const applyReadOnlyLock = () => {
+    if (canManageStaffAndRbac) return;
+    host.querySelectorAll('.ma-toggle, #ma-save-guardrails-btn, #ma-max-discount-pct, #ma-require-pin-void-refund, #ma-show-total-sales, #ma-sales-days-limit, #ma-sales-days-custom, #ma-staff-active-toggle, .ma-staff-override-box, #ma-save-staff-overrides-btn, #ma-reset-staff-overrides-btn').forEach((el) => {
+      el.disabled = true;
+    });
+  };
+  applyReadOnlyLock();
 
   const refreshDataAndSections = async ({ refreshFleet = true, refreshStaffOverrides = true, refreshMatrix = false } = {}) => {
     const [nextRbac, nextDelivery] = await Promise.all([
@@ -589,6 +609,7 @@ export async function renderMasterAccessView(host, tabsHtml = '', focusSection =
       if (matrixHost) {
         matrixHost.innerHTML = renderMatrix(roles, defaults, defaultGuardrails);
         wireMatrixHandlers();
+        applyReadOnlyLock();
       }
     }
     if (refreshStaffOverrides) {
@@ -596,6 +617,7 @@ export async function renderMasterAccessView(host, tabsHtml = '', focusSection =
       if (ovHost) {
         ovHost.innerHTML = renderStaffOverridesSection(staffList, roles, defaults, selectedStaffId);
         wireStaffOverrideHandlers();
+        applyReadOnlyLock();
       }
     }
   };
@@ -759,6 +781,7 @@ export async function renderMasterAccessView(host, tabsHtml = '', focusSection =
       if (ovHost) {
         ovHost.innerHTML = renderStaffOverridesSection(staffList, roles, defaults, selectedStaffId);
         wireStaffOverrideHandlers();
+        applyReadOnlyLock();
       }
     });
 

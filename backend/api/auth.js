@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import {
   supabase,
@@ -10,6 +10,46 @@ import {
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { authenticateUser } from "./lib/auth-middleware.js";
 import { applyCorsAndHandleOptions } from "./lib/api-response.js";
+
+/**
+ * Only permit plaintext OTP echoing in explicit local development mode.
+ * Production and staging NEVER return plaintext OTPs in HTTP responses.
+ */
+function isDevOtpEchoAllowed() {
+  return process.env.NODE_ENV === "development" && process.env.ALLOW_DEV_OTP_ECHO === "true";
+}
+
+/**
+ * Returns the server-side HMAC secret for OTP hashing and deterministic phone-auth credentials.
+ * Fails loudly outside test environments if neither PHONE_AUTH_SECRET nor SUPABASE_SERVICE_ROLE_KEY is set.
+ */
+function getAuthSecretKey() {
+  const secret = process.env.PHONE_AUTH_SECRET || SUPABASE_SERVICE_KEY;
+  if (secret && String(secret).trim()) return String(secret).trim();
+  if (process.env.NODE_ENV === "test" || IS_TEST_MODE) {
+    return "limra-test-only-ephemeral-auth-secret";
+  }
+  throw new Error("Server misconfiguration: SUPABASE_SERVICE_ROLE_KEY or PHONE_AUTH_SECRET must be set.");
+}
+
+function generateSecureOtp() {
+  return String(randomInt(100000, 1000000));
+}
+
+function hashOtp(key, otp) {
+  return createHmac("sha256", getAuthSecretKey())
+    .update(`limra-otp:${String(key || "").trim().toLowerCase()}:${String(otp || "").trim()}`)
+    .digest("hex");
+}
+
+function verifyOtpHash(key, otp, storedHash) {
+  if (!storedHash || typeof storedHash !== "string") return false;
+  const expected = hashOtp(key, otp);
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(storedHash, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
 
 // In-memory OTP fallback store when phone_verifications table/RLS is unavailable
 const inMemoryOtpStore = new Map();
@@ -284,24 +324,61 @@ async function verifyPasswordWithAuth(email, password) {
 }
 
 /**
- * Paginated lookup for Supabase Auth user by email (listUsers defaults to 50/page).
+ * Indexed lookup for Supabase Auth user by email (replaces 50,000-user pagination scan).
+ * Uses profileId -> customer_profiles -> admin_users -> getUserById, with a single bounded fallback page.
  */
 async function findAuthUserByEmail(email, profileId = null) {
-  if (profileId && typeof supabase.auth?.admin?.getUserById === "function") {
+  const cleanEmail = String(email || "").trim().toLowerCase();
+  const tryGetById = async (uid) => {
+    if (!uid || typeof supabase.auth?.admin?.getUserById !== "function") return null;
     try {
-      const { data } = await supabase.auth.admin.getUserById(profileId);
+      const { data } = await supabase.auth.admin.getUserById(uid);
       if (data?.user) return data.user;
     } catch {}
+    return null;
+  };
+
+  if (profileId) {
+    const direct = await tryGetById(profileId);
+    if (direct) return direct;
   }
+
+  if (cleanEmail) {
+    const isSyntheticPhone = cleanEmail.endsWith("@limraresturent.in");
+    const derivedPhone = isSyntheticPhone ? cleanEmail.split("@")[0].replace(/\D/g, "").slice(-10) : null;
+    const indexedProfile = await safeFindCustomerProfile({
+      email: isSyntheticPhone ? null : cleanEmail,
+      phone: derivedPhone
+    });
+    const candidateId = indexedProfile?.auth_user_id || indexedProfile?.id || null;
+    if (candidateId && candidateId !== profileId) {
+      const byProfile = await tryGetById(candidateId);
+      if (byProfile) return byProfile;
+    }
+
+    if (!isSyntheticPhone) {
+      try {
+        const { data: staffMatch } = await supabase
+          .from("admin_users")
+          .select("user_id")
+          .eq("email", cleanEmail)
+          .maybeSingle();
+        if (staffMatch?.user_id) {
+          const byStaff = await tryGetById(staffMatch.user_id);
+          if (byStaff) return byStaff;
+        }
+      } catch {}
+    }
+  }
+
   if (typeof supabase.auth?.admin?.listUsers !== "function") return null;
-  const perPage = 1000;
-  for (let page = 1; page <= 50; page++) {
-    const { data: usersData, error } = await supabase.auth.admin.listUsers({ page, perPage });
-    if (error || !usersData?.users?.length) break;
-    const match = usersData.users.find((u) => String(u.email || "").toLowerCase() === String(email || "").toLowerCase());
-    if (match) return match;
-    if (usersData.users.length < perPage) break;
-  }
+  try {
+    const { data: usersData, error } = await supabase.auth.admin.listUsers({ page: 1, perPage: 100 });
+    if (!error && Array.isArray(usersData?.users)) {
+      const match = usersData.users.find((u) => String(u.email || "").toLowerCase() === cleanEmail);
+      if (match) return match;
+    }
+  } catch {}
   return null;
 }
 
@@ -309,7 +386,7 @@ async function findAuthUserByEmail(email, profileId = null) {
  * Generate a deterministic secure password for a phone number using the server's private secret key.
  */
 function getDeterministicPassword(phone) {
-  const secret = SUPABASE_SERVICE_KEY || "limra-secure-phone-auth-salt-2026";
+  const secret = getAuthSecretKey();
   const hash = createHmac("sha256", secret).update(`phone-auth:${phone}`).digest("hex");
   return `LimraAuth9#` + hash.slice(0, 20);
 }
@@ -613,6 +690,14 @@ export default async function handler(req, res) {
     const verificationKey = `email:${cleanEmail}`;
 
     if (action === "send-email-otp" || action === "resend-email-otp") {
+      const sendRl = checkRateLimit(req, { windowMs: 60000, maxRequests: 10, keyPrefix: "auth_send_email_otp" });
+      if (!sendRl.allowed) {
+        return res.status(429).json({
+          success: false,
+          message: `Too many OTP requests. Please wait ${sendRl.resetInSeconds} seconds.`
+        });
+      }
+
       try {
         const { record: existing } = await getOtpSession(verificationKey);
 
@@ -628,12 +713,12 @@ export default async function handler(req, res) {
           }
         }
 
-        const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
+        const newOtp = generateSecureOtp();
         const expiresAt = new Date(now + 5 * 60 * 1000).toISOString();
 
         await saveOtpSession(verificationKey, {
           phone: verificationKey,
-          otp_hash: newOtp,
+          otp_hash: hashOtp(verificationKey, newOtp),
           expires_at: expiresAt,
           verified: false,
           attempts: 0,
@@ -642,13 +727,14 @@ export default async function handler(req, res) {
 
         const deliveryResult = await sendEmailOtp(cleanEmail, newOtp);
         const isFallback = Boolean(deliveryResult.fallbackMode || deliveryResult.mode === "email_demo");
+        const echoOtp = isFallback && isDevOtpEchoAllowed();
 
         return res.status(200).json({
           success: true,
           channel: "email",
           mode: deliveryResult.mode,
           fallbackMode: isFallback,
-          otp: isFallback ? newOtp : undefined,
+          ...(echoOtp ? { otp: newOtp } : {}),
           email: cleanEmail,
           message: isFallback
             ? `Verification code ready for ${cleanEmail}`
@@ -697,11 +783,38 @@ export default async function handler(req, res) {
         });
       }
 
-      if (record.otp_hash !== cleanOtp) {
+      if (!verifyOtpHash(verificationKey, cleanOtp, record.otp_hash)) {
         await updateOtpSession(verificationKey, { attempts: (record.attempts || 0) + 1 });
         return res.status(400).json({
           success: false,
           message: "Incorrect OTP code. Please check and try again."
+        });
+      }
+
+      // Security: Block email-OTP / magic-link login for any staff/admin account present in admin_users
+      let staffRow = null;
+      try {
+        const q = supabase.from("admin_users").select("id, email, role");
+        const runner = typeof q.ilike === "function" ? q.ilike("email", cleanEmail) : q.eq("email", cleanEmail);
+        const { data: sr } = await runner.maybeSingle();
+        staffRow = sr || null;
+      } catch {
+        try {
+          const { data: sr } = await supabase
+            .from("admin_users")
+            .select("id")
+            .eq("email", cleanEmail)
+            .maybeSingle();
+          staffRow = sr || null;
+        } catch {}
+      }
+
+      if (staffRow) {
+        await deleteOtpSession(verificationKey);
+        return res.status(403).json({
+          success: false,
+          code: "STAFF_OTP_LOGIN_FORBIDDEN",
+          message: "Staff and administrator accounts cannot sign in via customer email OTP. Please use the Staff Login portal."
         });
       }
 
@@ -736,16 +849,6 @@ export default async function handler(req, res) {
         cleanEmail.split("@")[0] ||
         "Customer";
 
-      let staffRow = null;
-      try {
-        const { data: sr } = await supabase
-          .from("admin_users")
-          .select("id")
-          .eq("email", cleanEmail)
-          .maybeSingle();
-        staffRow = sr || null;
-      } catch {}
-
       const deterministicEmailPassword = getDeterministicPassword(`email:${cleanEmail}`);
       let credentials = null;
       let magicLinkTokenHash = null;
@@ -768,8 +871,7 @@ export default async function handler(req, res) {
 
       magicLinkTokenHash = await safeGenerateMagicLinkHash(cleanEmail);
 
-      // Never overwrite an existing admin/staff user's password
-      if (!magicLinkTokenHash && !credentials && !staffRow && typeof supabase.auth?.admin?.updateUserById === "function") {
+      if (!magicLinkTokenHash && !credentials && typeof supabase.auth?.admin?.updateUserById === "function") {
         await supabase.auth.admin.updateUserById(authUser.id, {
           password: deterministicEmailPassword,
           email_confirm: true,
@@ -906,6 +1008,41 @@ export default async function handler(req, res) {
           if (createErr) throw createErr;
           authUser = newUser.user;
         } else {
+          // Security: Never allow unauthenticated password overwrite of an existing OTP-registered account.
+          // Caller must either hold an authenticated session for this user OR supply a valid 6-digit OTP.
+          let verifiedOwnership = false;
+          try {
+            const callerAuth = await authenticateUser(req);
+            if (callerAuth?.user?.id && String(callerAuth.user.id) === String(authUser.id)) {
+              verifiedOwnership = true;
+            }
+          } catch {}
+
+          if (!verifiedOwnership && otp) {
+            const cleanUpgradeOtp = String(otp).trim();
+            if (/^\d{6}$/.test(cleanUpgradeOtp)) {
+              const { record: otpRec } = await getOtpSession(cleanPhone);
+              if (
+                otpRec &&
+                new Date(otpRec.expires_at).getTime() >= Date.now() &&
+                (otpRec.attempts || 0) < 5 &&
+                verifyOtpHash(cleanPhone, cleanUpgradeOtp, otpRec.otp_hash)
+              ) {
+                verifiedOwnership = true;
+                await deleteOtpSession(cleanPhone);
+              }
+            }
+          }
+
+          if (!verifiedOwnership) {
+            return res.status(403).json({
+              success: false,
+              code: "VERIFICATION_REQUIRED",
+              message:
+                "An account with this mobile number already exists. Please verify ownership via OTP or sign in first before setting a password."
+            });
+          }
+
           const { error: updErr } = await supabase.auth.admin.updateUserById(authUser.id, {
             password: cleanPassword,
             email_confirm: true,
@@ -1038,6 +1175,14 @@ export default async function handler(req, res) {
   // ACTION 1: SEND OTP (WhatsApp / SMS with non-gateway fallback)
   // ─────────────────────────────────────────────────────────────
   if (action === "send-otp" || action === "resend-otp") {
+    const sendRl = checkRateLimit(req, { windowMs: 60000, maxRequests: 10, keyPrefix: "auth_send_phone_otp" });
+    if (!sendRl.allowed) {
+      return res.status(429).json({
+        success: false,
+        message: `Too many OTP requests. Please wait ${sendRl.resetInSeconds} seconds.`
+      });
+    }
+
     try {
       const { record: existing } = await getOtpSession(cleanPhone);
 
@@ -1053,12 +1198,12 @@ export default async function handler(req, res) {
         }
       }
 
-      const newOtp = Math.floor(100000 + Math.random() * 900000).toString();
+      const newOtp = generateSecureOtp();
       const expiresAt = new Date(now + 5 * 60 * 1000).toISOString();
 
       await saveOtpSession(cleanPhone, {
         phone: cleanPhone,
-        otp_hash: newOtp,
+        otp_hash: hashOtp(cleanPhone, newOtp),
         expires_at: expiresAt,
         verified: false,
         attempts: 0,
@@ -1073,6 +1218,7 @@ export default async function handler(req, res) {
       const isFallback = Boolean(
         deliveryResult.fallbackMode || deliveryResult.mode === "demo" || deliveryResult.mode === "whatsapp"
       );
+      const echoOtp = isFallback && isDevOtpEchoAllowed();
       const channelLabel = channel === "sms" ? "SMS" : "WhatsApp";
 
       return res.status(200).json({
@@ -1080,8 +1226,7 @@ export default async function handler(req, res) {
         channel: channel || "whatsapp",
         mode: deliveryResult.mode,
         fallbackMode: isFallback,
-        otp: isFallback ? newOtp : undefined,
-        waLink: deliveryResult.waLink,
+        ...(echoOtp ? { otp: newOtp, waLink: deliveryResult.waLink } : {}),
         message:
           deliveryResult.mode === "whatsapp_cloud_api"
             ? `WhatsApp OTP sent to +91 ${cleanPhone}`
@@ -1137,7 +1282,7 @@ export default async function handler(req, res) {
         });
       }
 
-      if (record.otp_hash !== cleanOtp) {
+      if (!verifyOtpHash(cleanPhone, cleanOtp, record.otp_hash)) {
         await updateOtpSession(cleanPhone, { attempts: (record.attempts || 0) + 1 });
         return res.status(400).json({
           success: false,

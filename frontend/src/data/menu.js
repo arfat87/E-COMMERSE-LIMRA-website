@@ -14,14 +14,14 @@ export const categoryImages = {
   "chinese-nonveg": "/images/food_chinese.png",
   "noodles": "/images/food_noodles.png",
   "thali": "/images/food_biryani.png",
-  "desserts": "/images/food_tea.png",
+  "desserts": "/images/placeholder_dessert.jpg",
   "salads": "/images/food_starters.png",
   "momos-chaat": "/images/food_chinese.png",
-  "juices": "/images/food_tea.png",
-  "lassi": "/images/food_tea.png",
-  "milkshakes": "/images/food_tea.png",
-  "mocktails": "/images/food_tea.png",
-  "beverages": "/images/food_tea.png",
+  "juices": "/images/placeholder_beverage.jpg",
+  "lassi": "/images/placeholder_beverage.jpg",
+  "milkshakes": "/images/placeholder_beverage.jpg",
+  "mocktails": "/images/placeholder_beverage.jpg",
+  "beverages": "/images/placeholder_beverage.jpg",
   "combo": "/images/food_biryani.png"
 };
 
@@ -438,7 +438,8 @@ export const menuItems = [
     "name": "Kabab Platter (Malai, Haryali, Tikka, Sikhari, Tangdi)",
     "price": 690,
     "category": "tandoor-kabab",
-    "emoji": "🔥"
+    "emoji": "🔥",
+    "image": "/images/food_kababs.png"
   },
   {
     "id": 43,
@@ -453,7 +454,8 @@ export const menuItems = [
     "name": "LIMRA Special Platter (Full Chicken + Kababs)",
     "price": 855,
     "category": "tandoor-kabab",
-    "emoji": "🔥"
+    "emoji": "🔥",
+    "image": "/images/food_tandoori.png"
   },
   {
     "id": 45,
@@ -1444,7 +1446,8 @@ export const menuItems = [
     "name": "Papdi Chaat",
     "price": 55,
     "category": "momos-chaat",
-    "emoji": "🥟"
+    "emoji": "🥟",
+    "image": "/images/placeholder_food.jpg"
   },
   {
     "id": 169,

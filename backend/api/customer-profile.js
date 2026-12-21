@@ -56,6 +56,7 @@ export default async function handler(req, res) {
   try {
     if (req.method === "GET" && String(req.query?.publicConfig || "").toLowerCase() === "maps") {
       let settingsRow = null;
+      let printerPaymentRow = null;
       let areas = [];
       try {
         const { data } = await supabase
@@ -64,6 +65,16 @@ export default async function handler(req, res) {
           .limit(1)
           .maybeSingle();
         settingsRow = data || null;
+      } catch (e) {}
+
+      // Expose ONLY safe public payment fields (bill_upi_id, restaurant_name) — NEVER admin_alert_emails
+      try {
+        const { data } = await supabase
+          .from("printer_settings")
+          .select("bill_upi_id, restaurant_name")
+          .limit(1)
+          .maybeSingle();
+        printerPaymentRow = data || null;
       } catch (e) {}
 
       try {
@@ -81,11 +92,21 @@ export default async function handler(req, res) {
         ""
       ).trim();
 
+      const upiId = String(printerPaymentRow?.bill_upi_id || "").trim();
+      const merchantName = String(printerPaymentRow?.restaurant_name || "LIMRA Restaurant").trim();
+      const razorpayEnabled = Boolean(
+        (process.env.RAZORPAY_KEY_ID || process.env.VITE_RAZORPAY_KEY_ID) &&
+        process.env.RAZORPAY_KEY_SECRET
+      );
+
       const { deliveryPricing, websiteMedia } = await getDeliveryPricingAndMedia(supabase);
 
       return sendSuccess(req, res, {
         googleMapsEnabled: settingsRow?.google_maps_enabled !== false && Boolean(publicKey),
         googleMapsApiKey: publicKey,
+        upiId,
+        merchantName,
+        razorpayEnabled,
         restaurantCoords: {
           lat: deliveryPricing.origin_lat,
           lng: deliveryPricing.origin_lng
@@ -241,6 +262,34 @@ export default async function handler(req, res) {
           }
 
           if (!existing && !phoneMatch.auth_user_id) {
+            // Security: prevent claiming an unlinked profile by phone alone — require verified OTP or auth identity match
+            const matchesAuthPhone = Boolean(validMetaPhone && validMetaPhone === cleanPhone);
+            const matchesAuthEmail = Boolean(
+              cleanAuthEmail &&
+              phoneMatch.email &&
+              String(phoneMatch.email).trim().toLowerCase() === cleanAuthEmail
+            );
+            let hasVerifiedOtp = false;
+            if (!matchesAuthPhone && !matchesAuthEmail) {
+              try {
+                const { data: otpRec } = await supabase
+                  .from("phone_verifications")
+                  .select("verified")
+                  .eq("phone", cleanPhone)
+                  .eq("verified", true)
+                  .maybeSingle();
+                hasVerifiedOtp = Boolean(otpRec?.verified);
+              } catch {}
+            }
+
+            if (!matchesAuthPhone && !matchesAuthEmail && !hasVerifiedOtp) {
+              return sendError(req, res, {
+                status: 403,
+                code: "PHONE_VERIFICATION_REQUIRED",
+                message: "This mobile number belongs to an existing profile. Please verify your mobile number via OTP before linking it."
+              });
+            }
+
             existing = phoneMatch;
           }
         }

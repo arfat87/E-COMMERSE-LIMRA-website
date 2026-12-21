@@ -21,6 +21,7 @@ export const ROLE_WORKSPACE_PERMISSIONS = {
   admin: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
   manager: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods', 'stock', 'daily-sales-report', 'settings'],
   cashier: ['dashboard', 'order-detail', 'orders', 'tables', 'kitchen', 'foods'],
+  delivery: [],
   kitchen: ['kitchen'],
   waiter: ['tables', 'orders', 'kitchen'],
   captain: ['tables', 'orders', 'kitchen'],
@@ -35,6 +36,7 @@ export function normalizeStaffRole(role) {
   const r = String(role).toLowerCase().trim();
   if (r.includes('owner')) return 'owner';
   if (r.includes('manager')) return 'manager';
+  if (r.includes('delivery') || r.includes('rider') || r.includes('driver') || r.includes('fleet')) return 'delivery';
   if (r.includes('chef') || r.includes('kitchen') || r.includes('cook')) return 'kitchen';
   if (r.includes('waiter') || r.includes('captain') || r.includes('service')) return 'waiter';
   if (r.includes('cashier') || r.includes('billing')) return 'cashier';
@@ -49,7 +51,7 @@ export function normalizeStaffRole(role) {
 export function hasStaffPermission(workspaceOrAction, userRole = null, currentAdminUser = null) {
   const effectiveUser = currentAdminUser || posState.getCurrentUser();
   const role = normalizeStaffRole(userRole || effectiveUser?.role || 'owner');
-  const allowed = ROLE_WORKSPACE_PERMISSIONS[role] || ROLE_WORKSPACE_PERMISSIONS.cashier;
+  const allowed = ROLE_WORKSPACE_PERMISSIONS[role] || [];
   return allowed.includes(workspaceOrAction);
 }
 
@@ -59,7 +61,7 @@ export function hasStaffPermission(workspaceOrAction, userRole = null, currentAd
 export function applyStaffRoleUIRestrictions(currentUser = null) {
   const user = currentUser || posState.getCurrentUser();
   const role = normalizeStaffRole(user?.role || 'owner');
-  const allowedWorkspaces = ROLE_WORKSPACE_PERMISSIONS[role] || ROLE_WORKSPACE_PERMISSIONS.cashier;
+  const allowedWorkspaces = ROLE_WORKSPACE_PERMISSIONS[role] || [];
 
   // 1. Hide/show workspace buttons in sidebar
   if (typeof document !== 'undefined') {

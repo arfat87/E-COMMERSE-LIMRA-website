@@ -121,49 +121,49 @@
         <span class="adm-nav-label">Tables Floor</span>
       </button>
 
-      <!-- 6. Kitchen KDS -->
-      <button data-panel="kitchen" class="adm-nav-item" data-tooltip="Kitchen KDS" title="Kitchen Display System" aria-label="Kitchen KDS">
+      <!-- 6. Kitchen KDS (Phase 2 Module — hidden in Phase 1) -->
+      <button data-panel="kitchen" data-phase="2" class="adm-nav-item adm-hidden" aria-hidden="true" tabindex="-1" data-tooltip="Kitchen KDS" title="Kitchen Display System" aria-label="Kitchen KDS">
         <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z"/></svg></span>
         <span class="adm-nav-label">Kitchen KDS</span>
         <span id="pending-kitchen-badge" class="adm-nav-badge adm-hidden" title="Pending KOTs">0</span>
       </button>
 
       <div class="adm-nav-divider"></div>
-      <div class="adm-nav-section-title">Menu &amp; Stock</div>
+      <div class="adm-nav-section-title">Menu &amp; Catalog</div>
 
-      <!-- 7. Menu & Items (Accordion) -->
+      <!-- 7. Menu & Items (Accordion — Phase 1 Single Source of Truth) -->
       <div class="adm-accordion-group" data-accordion-group="items">
         <button type="button" data-panel="foods" class="adm-nav-item adm-accordion-trigger" data-tooltip="Menu &amp; Catalog" title="Menu &amp; Items" aria-label="Menu &amp; Items" aria-expanded="false">
           <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6.253v13m0-13C10.832 5.477 9.246 5 7.5 5S4.168 5.477 3 6.253v13C4.168 18.477 5.754 18 7.5 18s3.332.477 4.5 1.253m0-13C13.168 5.477 14.754 5 16.5 5c1.747 0 3.332.477 4.5 1.253v13C19.832 18.477 18.247 18 16.5 18c-1.746 0-3.332.477-4.5 1.253"/></svg></span>
-          <span class="adm-nav-label">Menu &amp; Items</span>
+          <span class="adm-nav-label">Menu Hub</span>
           <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
         </button>
         <div class="adm-accordion-children">
-          <button type="button" class="adm-accordion-subitem" data-route="#/items/legacy">Dishes, Combos &amp; Coupons</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/items/list">Item Catalog</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/items/categories">Categories</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/items/modifiers">Modifiers &amp; Add-ons</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/items/discounts">Discounts</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/items/legacy">Dishes, Combos, Coupons &amp; Zones</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/items/list" aria-hidden="true" tabindex="-1">Item Catalog</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/items/categories" aria-hidden="true" tabindex="-1">Categories</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/items/modifiers" aria-hidden="true" tabindex="-1">Modifiers &amp; Add-ons</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/items/discounts" aria-hidden="true" tabindex="-1">Discounts</button>
         </div>
       </div>
 
-      <!-- 8. Inventory & Stock (Accordion) -->
-      <div class="adm-accordion-group" data-accordion-group="inventory">
-        <button type="button" data-panel="stock" class="adm-nav-item adm-accordion-trigger" data-tooltip="Stock &amp; FIFO Inventory" title="Inventory &amp; Stock" aria-label="Inventory &amp; Stock" aria-expanded="false">
+      <!-- 8. Inventory & Stock (Phase 2 Module — hidden in Phase 1) -->
+      <div class="adm-accordion-group adm-hidden" data-accordion-group="inventory" data-phase="2" aria-hidden="true">
+        <button type="button" data-panel="stock" data-phase="2" class="adm-nav-item adm-accordion-trigger" data-tooltip="Stock &amp; FIFO Inventory" title="Inventory &amp; Stock" aria-label="Inventory &amp; Stock" aria-expanded="false" tabindex="-1">
           <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M20 7l-8-4-8 4m16 0l-8 4m8-4v10l-8 4m0-10L4 7m8 4v10M4 7v10l8 4"/></svg></span>
           <span class="adm-nav-label">Inventory &amp; Stock</span>
           <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
         </button>
         <div class="adm-accordion-children">
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/overview">Stock Overview &amp; FIFO</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/purchase-orders">Purchase Orders</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/transfers">Transfer Orders</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/adjustments">Stock Adjustments</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/counts">Inventory Counts</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/production">Recipes &amp; Production</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/history">Stock History</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/valuation">Stock Valuation</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/labels">Label Printing</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/overview" tabindex="-1">Stock Overview &amp; FIFO</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/purchase-orders" tabindex="-1">Purchase Orders</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/transfers" tabindex="-1">Transfer Orders</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/adjustments" tabindex="-1">Stock Adjustments</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/counts" tabindex="-1">Inventory Counts</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/production" tabindex="-1">Recipes &amp; Production</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/history" tabindex="-1">Stock History</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/valuation" tabindex="-1">Stock Valuation</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/inventory/labels" tabindex="-1">Label Printing</button>
         </div>
       </div>
 
@@ -176,48 +176,49 @@
         <span class="adm-nav-label">Customers</span>
       </button>
 
-      <!-- 10. Staff & Access (Accordion) -->
+      <!-- 10. Staff & Fleet (Accordion — Single Authoritative Staff Hub) -->
       <div class="adm-accordion-group" data-accordion-group="employees">
-        <button type="button" data-panel="staff-manager" class="adm-nav-item adm-accordion-trigger" data-tooltip="Staff Manager" title="Staff &amp; Access Control" aria-label="Staff &amp; Access" aria-expanded="false">
+        <button type="button" data-panel="staff-manager" class="adm-nav-item adm-accordion-trigger" data-tooltip="Staff Manager" title="Staff &amp; Fleet" aria-label="Staff &amp; Fleet" aria-expanded="false">
           <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10 6H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V8a2 2 0 00-2-2h-5m-4 0V5a2 2 0 114 0v1m-4 0a2 2 0 104 0m-5 8a2 2 0 100-4 2 2 0 000 4zm0 0c1.306 0 2.417.835 2.83 2M9 14a3.001 3.001 0 00-2.83 2M15 11h3m-3 4h2"/></svg></span>
-          <span class="adm-nav-label">Staff &amp; Access</span>
+          <span class="adm-nav-label">Staff &amp; Fleet</span>
           <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
         </button>
         <div class="adm-accordion-children">
-          <button type="button" class="adm-accordion-subitem" data-route="#/employees/master-access">Master Access &amp; Toggles</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/employees/list">Staff Directory</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/employees/access-rights">Role Permissions</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/employees/master-access">Master Access &amp; Staff</button>
           <button type="button" class="adm-accordion-subitem" data-route="#/employees/fleet">Delivery Fleet &amp; COD</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/employees/waiters">Waiter Roster &amp; Duties</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/employees/timecards">Shift Timecards</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/employees/list" aria-hidden="true" tabindex="-1">Staff Directory</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/employees/access-rights" aria-hidden="true" tabindex="-1">Role Permissions</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/employees/waiters" data-phase="2" aria-hidden="true" tabindex="-1">Waiter Roster &amp; Duties</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/employees/timecards" aria-hidden="true" tabindex="-1">Shift Timecards</button>
         </div>
       </div>
 
       <div class="adm-nav-divider"></div>
       <div class="adm-nav-section-title">Reports &amp; Settings</div>
 
-      <!-- 11. Reports & GST (Accordion) -->
+      <!-- 11. Daily Sales & GST Report -->
       <div class="adm-accordion-group" data-accordion-group="reports">
-        <button type="button" data-panel="daily-sales-report" id="btn-admin-nav-sales-report" class="adm-nav-item adm-accordion-trigger" data-tooltip="Reports &amp; Sales" title="Reports &amp; GST" aria-label="Reports &amp; GST" aria-expanded="false">
+        <button type="button" data-panel="daily-sales-report" id="btn-admin-nav-sales-report" class="adm-nav-item adm-accordion-trigger" data-tooltip="Reports &amp; Sales" title="Daily Sales &amp; GST Report" aria-label="Daily Sales &amp; GST Report" aria-expanded="false">
           <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M9 17v-2m3 2v-4m3 4v-6m2 10H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/></svg></span>
-          <span class="adm-nav-label">Reports &amp; GST</span>
+          <span class="adm-nav-label">Daily Sales &amp; GST</span>
           <svg class="adm-accordion-chevron" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2.5"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
         </button>
         <div class="adm-accordion-children">
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/sales-summary">Sales Summary</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-item">Sales by Item</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-category">Sales by Category</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-employee">Sales by Staff</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-payment">Payment Breakdown</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/receipts">Receipts Ledger</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/by-modifier">Sales by Modifier</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/discounts">Discounts Audit</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/taxes">GST &amp; Taxes</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/reports/shifts">Shifts &amp; Z-Reports</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/reports/daily-sales">Daily Sales &amp; GST Hub</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/sales-summary" aria-hidden="true" tabindex="-1">Sales Summary</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/by-item" aria-hidden="true" tabindex="-1">Sales by Item</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/by-category" aria-hidden="true" tabindex="-1">Sales by Category</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/by-employee" aria-hidden="true" tabindex="-1">Sales by Staff</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/by-payment" aria-hidden="true" tabindex="-1">Payment Breakdown</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/receipts" aria-hidden="true" tabindex="-1">Receipts Ledger</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/by-modifier" aria-hidden="true" tabindex="-1">Sales by Modifier</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/discounts" aria-hidden="true" tabindex="-1">Discounts Audit</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/taxes" aria-hidden="true" tabindex="-1">GST &amp; Taxes</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/reports/shifts" aria-hidden="true" tabindex="-1">Shifts &amp; Z-Reports</button>
         </div>
       </div>
 
-      <!-- 12. Settings (Accordion — SaaS boilerplate hidden) -->
+      <!-- 12. Settings (Clean Phase 1 Configuration) -->
       <div class="adm-accordion-group" data-accordion-group="settings">
         <button type="button" data-panel="settings" class="adm-nav-item adm-accordion-trigger" data-tooltip="Settings" title="Settings &amp; Hardware" aria-label="Settings" aria-expanded="false">
           <span class="adm-nav-icon"><svg fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z"/><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z"/></svg></span>
@@ -232,13 +233,14 @@
             <span id="alerts-center-badge" class="adm-nav-badge adm-hidden" title="Active Alerts">0</span>
           </button>
           <button type="button" id="nav-website-delivery-btn" class="adm-accordion-subitem" data-route="#/settings/website-delivery" data-target-panel="website-delivery">Website Photos &amp; Delivery</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/payments">Payment Methods</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/taxes">GST &amp; Taxes</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/receipt">Receipt Layout</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/loyalty">Customer Loyalty</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/stores">Store Profile</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/pos-devices">POS Devices</button>
-          <button type="button" class="adm-accordion-subitem" data-route="#/settings/features">Feature Modules</button>
+          <button type="button" class="adm-accordion-subitem" data-route="#/bookings">Table Bookings</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/payments" aria-hidden="true" tabindex="-1">Payment Methods</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/taxes" aria-hidden="true" tabindex="-1">GST &amp; Taxes</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/receipt" aria-hidden="true" tabindex="-1">Receipt Layout</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/loyalty" aria-hidden="true" tabindex="-1">Customer Loyalty</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/stores" aria-hidden="true" tabindex="-1">Store Profile</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/pos-devices" aria-hidden="true" tabindex="-1">POS Devices</button>
+          <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/features" aria-hidden="true" tabindex="-1">Feature Modules</button>
           <button type="button" class="adm-accordion-subitem adm-hidden" data-route="#/settings/billing" aria-hidden="true" tabindex="-1">Billing &amp; subscriptions</button>
         </div>
       </div>
@@ -296,28 +298,6 @@
         <button type="button" id="header-store-online-toggle" class="adm-store-online-pill" data-store-open="true" aria-pressed="true" title="Toggle Website Online Orders Open / Closed">
           <span class="adm-store-online-dot" aria-hidden="true"></span>
           <span id="header-store-online-label">Online: OPEN</span>
-        </button>
-        <!-- Active Store Switcher (hidden by default for single-store operation; shown when >1 stores) -->
-        <div class="ent-header-store-wrap adm-hidden" aria-hidden="true" title="Active Store Filter">
-          <span>🏪</span>
-          <select id="header-store-select" class="ent-header-store-select" aria-label="Active Store">
-            <option value="all">All Stores</option>
-          </select>
-        </div>
-        <!-- Shift Status / Cash Drawer (hidden from Admin header — managed in Reports -> Shifts & Cashier POS) -->
-        <button type="button" id="header-shift-btn" class="ent-header-pill-btn adm-hidden" aria-hidden="true" tabindex="-1" title="Cash Drawer Shift">
-          <span>💵</span>
-          <span id="header-shift-label">Shift</span>
-        </button>
-        <!-- Employee Time Clock (hidden from Admin header — managed in Staff -> Timecards) -->
-        <button type="button" id="header-timeclock-btn" class="ent-header-pill-btn adm-hidden" aria-hidden="true" tabindex="-1" title="Clock In / Out">
-          <span>⏱️</span>
-          <span id="header-timeclock-label">Clock In</span>
-        </button>
-        <!-- POS PIN Lock / Switch User (hidden from Admin header) -->
-        <button type="button" id="header-pin-lock-btn" class="ent-header-pill-btn adm-hidden" aria-hidden="true" tabindex="-1" title="Switch Staff via POS PIN">
-          <span>🔐</span>
-          <span id="header-pin-label">PIN</span>
         </button>
         <!-- PWA Install App Button (initially hidden; revealed on beforeinstallprompt) -->
         <button type="button" id="install-btn" hidden aria-hidden="true" aria-label="Install App" title="Install LIMRA App" class="pwa-install-btn adm-btn adm-btn-outline adm-btn-sm hidden adm-hidden">
@@ -3619,7 +3599,7 @@
                 <span class="stg-nav-badge">KDS Studio</span>
               </button>
 
-              <button type="button" class="stg-nav-btn settings-nav-tab" data-subtab="staff">
+              <button type="button" class="stg-nav-btn settings-nav-tab adm-hidden" data-subtab="staff" aria-hidden="true" tabindex="-1">
                 <div class="stg-nav-btn-inner">
                   <span class="stg-nav-icon">👥</span>
                   <span>Staff &amp; Permissions</span>
@@ -5059,8 +5039,8 @@
         <input type="hidden" id="edit-modal-item-image" />
         
         <details style="margin-top:0.35rem;font-size:0.75rem;color:#64748b;">
-          <summary style="cursor:pointer;user-select:none;">Or specify external image URL</summary>
-          <input type="url" id="edit-modal-item-image-url" class="adm-edit-modal-input" placeholder="https://images.unsplash.com/..." style="margin-top:0.35rem;font-size:0.78rem;" />
+          <summary style="cursor:pointer;user-select:none;">Or specify image path or external URL</summary>
+          <input type="text" id="edit-modal-item-image-url" class="adm-edit-modal-input" placeholder="/media/items/1.jpg or https://..." style="margin-top:0.35rem;font-size:0.78rem;" />
         </details>
       </div>
 
@@ -5206,8 +5186,8 @@
         <input type="hidden" id="add-dish-image" />
         
         <details style="margin-top:0.35rem;font-size:0.75rem;color:#64748b;">
-          <summary style="cursor:pointer;user-select:none;">Or specify external image URL</summary>
-          <input type="url" id="add-dish-image-url" class="adm-input" placeholder="https://..." style="margin-top:0.35rem;font-size:0.78rem;width:100%;" />
+          <summary style="cursor:pointer;user-select:none;">Or specify image path or external URL</summary>
+          <input type="text" id="add-dish-image-url" class="adm-input" placeholder="/media/items/1.jpg or https://..." style="margin-top:0.35rem;font-size:0.78rem;width:100%;" />
         </details>
       </div>
 

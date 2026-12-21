@@ -1185,13 +1185,58 @@ function redirectToLogin() {
 // STAFF IDENTITY & ROLE-BASED ACCESS CONTROL (RBAC) ENGINE
 // ═════════════════════════════════════════════════════════════════
 
+export const PHASE2_MODULES_ENABLED = false;
+if (typeof window !== 'undefined') window.PHASE2_MODULES_ENABLED = PHASE2_MODULES_ENABLED;
+
+const ADMIN_PANEL_ALLOWED_ROLES = new Set(['owner', 'admin', 'manager']);
+const ROLE_PORTAL_REDIRECTS = {
+  cashier: '/cashier',
+  delivery: '/delivery',
+  waiter: '/waiter',
+  captain: '/waiter',
+  kitchen: '/kitchen',
+  data_user: '/stock-user'
+};
+
+function getPortalRedirectForRole(role) {
+  const norm = normalizeStaffRole(role);
+  return ROLE_PORTAL_REDIRECTS[norm] || null;
+}
+
+function isValidMenuImageUrl(url) {
+  const val = String(url || '').trim();
+  if (!val) return true;
+  return /^(\/(media|images|uploads)\/|https?:\/\/|data:image\/)/i.test(val);
+}
+
+function invalidateStorefrontMenuCache(reason = 'menu_updated') {
+  try {
+    localStorage.removeItem('limra_fast_overrides');
+    localStorage.removeItem('limra_fast_overrides_ts');
+    localStorage.setItem('limra_menu_cache_bust', String(Date.now()));
+  } catch (e) {}
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      const ch = new BroadcastChannel('limra_menu_sync');
+      ch.postMessage({ type: reason, ts: Date.now() });
+      ch.close();
+    }
+  } catch (e) {}
+  try {
+    if (insforge?.realtime?.publish) {
+      insforge.realtime.publish('menu-updates', 'menu_updated', { reason, ts: Date.now() }).catch(() => {});
+    }
+  } catch (e) {}
+}
+
 let currentAdminUser = null;
 
 const ROLE_WORKSPACE_PERMISSIONS = {
-  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'settings'],
-  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'settings'],
-  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'settings'],
+  owner: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'bookings', 'settings'],
+  admin: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'bookings', 'settings'],
+  manager: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'stock', 'customers', 'staff-manager', 'daily-sales-report', 'alerts-center', 'website-delivery', 'bookings', 'settings'],
   cashier: ['dashboard', 'order-detail', 'orders', 'online-orders', 'tables', 'kitchen', 'foods', 'customers'],
+  delivery: [],
   kitchen: ['kitchen'],
   waiter: ['tables', 'kitchen'],
   captain: ['tables', 'kitchen'],
@@ -1222,7 +1267,7 @@ function normalizeStaffRole(role) {
   if (r.includes('manager')) return 'manager';
   if (r.includes('chef') || r.includes('kitchen') || r.includes('cook')) return 'kitchen';
   if (r.includes('waiter') || r.includes('captain') || r.includes('service')) return 'waiter';
-  if (r.includes('rider') || r.includes('delivery')) return 'rider';
+  if (r.includes('delivery') || r.includes('rider') || r.includes('driver') || r.includes('fleet')) return 'delivery';
   if (r.includes('cashier') || r.includes('billing')) return 'cashier';
   if (r.includes('data') || r.includes('stock') || r.includes('inventory')) return 'data_user';
   if (r.includes('admin')) return 'admin';
@@ -1245,17 +1290,23 @@ function hasStaffPermission(workspaceOrAction, userRole = null) {
       if (workspaceOrAction === 'daily-sales-report') return Boolean(liveStaffSectionToggles['data_user.finance']);
     }
   }
-  const allowed = ROLE_WORKSPACE_PERMISSIONS[role] || ROLE_WORKSPACE_PERMISSIONS.cashier;
+  const allowed = ROLE_WORKSPACE_PERMISSIONS[role] || [];
   return allowed.includes(workspaceOrAction);
 }
 
 function applyStaffRoleUIRestrictions() {
   const role = normalizeStaffRole(currentAdminUser?.role || 'owner');
-  const allowedWorkspaces = ROLE_WORKSPACE_PERMISSIONS[role] || ROLE_WORKSPACE_PERMISSIONS.cashier;
+  const allowedWorkspaces = ROLE_WORKSPACE_PERMISSIONS[role] || [];
 
-  // 1. Hide/show workspace buttons in sidebar
+  // 1. Hide/show workspace buttons in sidebar (respecting Phase-2 isolation flag)
   document.querySelectorAll('#sidebar .adm-nav .adm-nav-item[data-panel], #nav-alerts-center-btn, #nav-website-delivery-btn').forEach(btn => {
     const panel = btn.dataset.panel || btn.dataset.targetPanel;
+    const isPhase2 = btn.dataset.phase === '2' || Boolean(btn.closest('[data-phase="2"]'));
+    if (isPhase2 && !PHASE2_MODULES_ENABLED) {
+      btn.classList.add('adm-hidden');
+      btn.style.display = 'none';
+      return;
+    }
     const isAllowed = hasStaffPermission(panel);
     btn.classList.toggle('adm-role-restricted', !isAllowed);
     btn.style.display = isAllowed ? '' : 'none';
@@ -1320,17 +1371,29 @@ async function checkAdminAccess() {
     if (foundAdminRow.is_active === false) {
       return false;
     }
+    const normalizedRole = normalizeStaffRole(foundAdminRow.role || 'anonymous');
     currentAdminUser = {
       id: foundAdminRow.id,
       user_id: foundAdminRow.user_id,
       name: foundAdminRow.name || foundAdminRow.email.split('@')[0],
-      role: normalizeStaffRole(foundAdminRow.role || 'admin'),
+      role: normalizedRole,
       email: foundAdminRow.email,
       phone: foundAdminRow.phone || '',
       shift: foundAdminRow.shift || '',
       status: foundAdminRow.status || 'on_duty'
     };
     window.currentAdminUser = currentAdminUser;
+
+    // Enforce Admin Panel Role Gate: ONLY owner, admin, and manager are permitted into /admin.html
+    if (!ADMIN_PANEL_ALLOWED_ROLES.has(normalizedRole)) {
+      const portalUrl = getPortalRedirectForRole(normalizedRole);
+      if (portalUrl && typeof window !== 'undefined') {
+        window.__limraRedirectingToPortal = portalUrl;
+        window.location.replace(portalUrl);
+      }
+      return false;
+    }
+
     try {
       localStorage.setItem('limra_cached_staff_identity', JSON.stringify({
         user_id: currentUser?.id || foundAdminRow.user_id || null,
@@ -1414,7 +1477,16 @@ async function checkAdminAccess() {
           (cachedStaff?.user_id && currentUser.id && String(cachedStaff.user_id) === String(currentUser.id)) ||
           (cachedStaff?.email && cleanEmail && String(cachedStaff.email).toLowerCase() === cleanEmail);
         if (matchesUser && cachedStaff?.is_active !== false && cachedStaff?.adminUser) {
-          currentAdminUser = cachedStaff.adminUser;
+          const cachedRole = normalizeStaffRole(cachedStaff.adminUser.role);
+          if (!ADMIN_PANEL_ALLOWED_ROLES.has(cachedRole)) {
+            const portalUrl = getPortalRedirectForRole(cachedRole);
+            if (portalUrl && typeof window !== 'undefined') {
+              window.__limraRedirectingToPortal = portalUrl;
+              window.location.replace(portalUrl);
+            }
+            return false;
+          }
+          currentAdminUser = { ...cachedStaff.adminUser, role: cachedRole };
           window.currentAdminUser = currentAdminUser;
           applyStaffRoleUIRestrictions();
           return true;
@@ -13769,6 +13841,7 @@ function setupFoodControlListeners() {
           await saveMenuOverride(override);
         }
 
+        invalidateStorefrontMenuCache('dish_deleted');
         showAdminToast(`Dish "${item.name}" deleted from menu! 🗑️✅`, 'success');
         initFoodsFilters();
         renderFoods();
@@ -13958,6 +14031,12 @@ function setupEditModalListeners() {
       return;
     }
 
+    const rawTypedImageUrl = ($('edit-modal-item-image-url')?.value || '').trim();
+    if (!isValidMenuImageUrl(rawTypedImageUrl)) {
+      showAdminToast('Image URL must be empty, a relative /media/ or /images/ path, https://..., or data:image/...', 'error');
+      return;
+    }
+
     const saveBtn = form.querySelector('button[type="submit"]');
     saveBtn.disabled = true;
     saveBtn.textContent = 'Saving to Database... ⏳';
@@ -14035,6 +14114,7 @@ function setupEditModalListeners() {
         await saveMenuOverride(override);
       }
 
+      invalidateStorefrontMenuCache('dish_updated');
       showAdminToast(`Dish "${newName}" updated permanently in database! ✅`, 'success');
       closeModal();
       initFoodsFilters();
@@ -14202,6 +14282,12 @@ function setupAddDishModalListeners() {
       return;
     }
 
+    const rawAddImageUrl = ($('add-dish-image-url')?.value || '').trim();
+    if (!isValidMenuImageUrl(rawAddImageUrl)) {
+      showAdminToast('Image URL must be empty, a relative /media/ or /images/ path, https://..., or data:image/...', 'error');
+      return;
+    }
+
     const saveBtn = form.querySelector('button[type="submit"]');
     if (saveBtn) {
       saveBtn.disabled = true;
@@ -14246,6 +14332,7 @@ function setupAddDishModalListeners() {
         localStorage.setItem('limra_custom_foods', JSON.stringify(customCreatedFoods));
       } catch {}
 
+      invalidateStorefrontMenuCache('dish_added');
       showAdminToast(`New dish "${name}" permanently saved in database! 🍽️🎉`, 'success');
       closeModal();
       initFoodsFilters();
@@ -16515,8 +16602,16 @@ async function handleAuthenticated() {
   if ($('admin-avatar')) $('admin-avatar').textContent = name.charAt(0).toUpperCase();
 
   const isAdmin = await checkAdminAccess();
+  if (typeof window !== 'undefined' && window.__limraRedirectingToPortal) {
+    return;
+  }
   hide($('auth-loading'));
-  if (!isAdmin) {
+  if (!isAdmin || !ADMIN_PANEL_ALLOWED_ROLES.has(normalizeStaffRole(currentAdminUser?.role))) {
+    const portalUrl = getPortalRedirectForRole(currentAdminUser?.role);
+    if (portalUrl && typeof window !== 'undefined') {
+      window.location.replace(portalUrl);
+      return;
+    }
     show($('unauthorized-screen'));
     return;
   }
@@ -16672,52 +16767,51 @@ function initDashboardUI() {
     } else if (mod === 'tables') {
       switchPanel('tables', false);
     } else if (mod === 'reports') {
-      if (sub === 'shifts') {
+      if (!sub || sub === 'daily-sales' || sub === 'sales-summary' || sub === 'taxes') {
+        switchPanel('daily-sales-report', false);
+      } else if (sub === 'shifts') {
         switchPanel('enterprise-shifts', false, true);
         await enterpriseShiftsReports.renderEnterpriseShiftsPanel();
       } else {
         switchPanel('enterprise-reports', false, true);
-        await enterpriseShiftsReports.renderEnterpriseReportsPanel(sub || 'sales-summary');
+        await enterpriseShiftsReports.renderEnterpriseReportsPanel(sub);
       }
     } else if (mod === 'items') {
-      if (sub === 'legacy') return switchPanel('foods', false);
-      switchPanel('enterprise-items', false, true);
-      await enterpriseCatalog.renderEnterpriseItemsPanel(sub || 'list');
+      // Single source of truth: route all menu/catalog links to Menu Hub (#panel=foods)
+      return switchPanel('foods', false);
     } else if (mod === 'inventory') {
+      if (!PHASE2_MODULES_ENABLED) {
+        showAdminToast('Advanced Inventory & FIFO is a Phase-2 module.', 'info');
+        return switchPanel('dashboard', false);
+      }
       switchPanel('stock', false);
       await enterpriseStock.renderEnterpriseInventoryPanel(sub || 'purchase-orders');
     } else if (mod === 'employees') {
-      if (sub === 'waiters') return switchPanel('staff-manager', false);
+      // Single authoritative Staff Hub: redirect legacy/duplicate staff hashes to Master Access & Fleet
+      if (sub === 'waiters' && !PHASE2_MODULES_ENABLED) {
+        showAdminToast('Waiter Roster is a Phase-2 module. Redirected to Master Access.', 'info');
+      }
       switchPanel('enterprise-employees', false, true);
+      await enterpriseRbac.renderEnterpriseEmployeesPanel('master-access');
       if (sub === 'fleet') {
-        await enterpriseRbac.renderEnterpriseEmployeesPanel('master-access');
         setTimeout(() => {
           document.getElementById('ma-fleet-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
         }, 60);
-      } else {
-        await enterpriseRbac.renderEnterpriseEmployeesPanel(sub || 'list');
       }
     } else if (mod === 'customers') {
       switchPanel('customers', false);
-    } else if (mod === 'integrations') {
-      switchPanel('enterprise-integrations', false, true);
-      await enterpriseSettings.renderEnterpriseIntegrationsPanel(sub || 'apps');
+    } else if (mod === 'bookings') {
+      switchPanel('bookings', false);
+    } else if (mod === 'integrations' || mod === 'help' || mod === 'customer-display') {
+      switchPanel('settings', false);
     } else if (mod === 'alerts' || mod === 'alerts-center') {
       switchPanel('alerts-center', false);
     } else if (mod === 'website-delivery') {
       switchPanel('website-delivery', false);
     } else if (mod === 'settings') {
-      if (sub === 'legacy') return switchPanel('settings', false);
       if (sub === 'alerts') return switchPanel('alerts-center', false);
       if (sub === 'website-delivery') return switchPanel('website-delivery', false);
-      switchPanel('enterprise-settings', false, true);
-      await enterpriseSettings.renderEnterpriseSettingsPanel(sub || 'features');
-    } else if (mod === 'help') {
-      switchPanel('enterprise-help', false, true);
-      enterpriseSettings.renderEnterpriseHelpPanel(sub || 'center');
-    } else if (mod === 'customer-display') {
-      switchPanel('customer-display', false, true);
-      enterpriseSettings.renderCustomerDisplayPanel();
+      return switchPanel('settings', false);
     }
   }
   window.navigateEnterpriseRoute = navigateEnterpriseRoute;
@@ -16726,29 +16820,8 @@ function initDashboardUI() {
     btn.addEventListener('click', () => navigateEnterpriseRoute(btn.dataset.route));
   });
 
-  // Top Header Multi-Store, Shift, Timeclock & POS PIN Switcher
-  $('header-store-select')?.addEventListener('change', async (e) => {
-    const sid = e.target.value || null;
-    posState.setActiveStoreId(sid);
-    await enterpriseSettings.loadStoreSettingsForActiveStore(sid);
-    await enterpriseShiftsReports.loadActiveShiftForStore(sid);
-    await enterpriseRbac.hydrateTimeclockState?.();
-    renderPosPaymentTypes?.();
-    renderPosSavedDiscountsDropdown?.();
-    if (window.location.hash.startsWith('#/')) {
-      navigateEnterpriseRoute(window.location.hash, false);
-    } else {
-      refreshDashboard?.(true);
-    }
-  });
-  $('header-shift-btn')?.addEventListener('click', () => navigateEnterpriseRoute('#/reports/shifts'));
-  $('header-timeclock-btn')?.addEventListener('click', () => enterpriseRbac.handleHeaderTimeclockClick());
-  $('header-pin-lock-btn')?.addEventListener('click', () => enterpriseRbac.openPinLockModal({ mode: 'switch' }));
-
-  // Non-blocking Enterprise Bootstrap
+  // Non-blocking Phase-1 Bootstrap (no dead header shift/timecard/enterprise-catalog boot fetches)
   enterpriseSettings.bootstrapEnterpriseContext().then(async () => {
-    await enterpriseShiftsReports.loadActiveShiftForStore();
-    await enterpriseRbac.hydrateTimeclockState?.();
     posDomainSettingsStaff.loadRolesFromDB?.();
     fetchMyAccess().then(res => {
       if (res?.sectionToggles) {
@@ -16756,7 +16829,6 @@ function initDashboardUI() {
         applyStaffRoleUIRestrictions();
       }
     }).catch(() => {});
-    await enterpriseCatalog.loadEnterpriseCatalog?.();
     renderPosPaymentTypes?.();
     renderPosSavedDiscountsDropdown?.();
     updatePosCartUI?.(true);

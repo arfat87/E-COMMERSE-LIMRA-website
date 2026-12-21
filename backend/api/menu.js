@@ -75,7 +75,7 @@ export default async function handler(req, res) {
       });
     }
 
-    // 3. PATCH: Toggle availability or update stock/price (Manager/Owner, Data User, or Kitchen OOS toggle)
+    // 3. PATCH: Toggle availability or update stock/price/metadata (Manager/Owner, Data User, or Kitchen OOS toggle)
     if (req.method === "PATCH") {
       const auth = await authenticateUser(req);
       if (!auth.user) {
@@ -85,13 +85,36 @@ export default async function handler(req, res) {
         });
       }
 
-      const { id, available, price, mrp, featured, description } = req.body || {};
+      const {
+        id,
+        available,
+        price,
+        mrp,
+        featured,
+        description,
+        name,
+        category,
+        diet,
+        image,
+        gst_applicable,
+        is_deleted
+      } = req.body || {};
+
+      const hasMetadataOverrides =
+        name !== undefined ||
+        category !== undefined ||
+        diet !== undefined ||
+        image !== undefined ||
+        gst_applicable !== undefined ||
+        is_deleted !== undefined;
+
       const isOnlyAvailabilityToggle =
         available !== undefined &&
         price === undefined &&
         mrp === undefined &&
         featured === undefined &&
-        description === undefined;
+        description === undefined &&
+        !hasMetadataOverrides;
 
       const canPatchMenu =
         hasRequiredRole(auth.role, ["owner", "manager", "admin"]) ||
@@ -109,6 +132,11 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: "Item id is required." });
       }
 
+      const numericId = Number(id);
+      if (!Number.isFinite(numericId)) {
+        return res.status(400).json({ success: false, error: "Item id must be a valid number." });
+      }
+
       const updatePayload = { updated_at: new Date().toISOString() };
       if (available !== undefined) updatePayload.available = available === true;
       if (price !== undefined) {
@@ -120,25 +148,56 @@ export default async function handler(req, res) {
       }
       if (mrp !== undefined) updatePayload.mrp = mrp ? Math.max(0, Number(mrp)) : null;
       if (featured !== undefined) updatePayload.featured = featured === true;
-      if (description !== undefined) updatePayload.description = String(description).slice(0, 4000);
+
+      if (description !== undefined || hasMetadataOverrides) {
+        let baseDesc = String(description !== undefined ? description : "")
+          .replace(/\[NO_GST\]/g, "")
+          .replace(/\[DELETED\]/g, "")
+          .replace(/\[NAME:[^\]]*\]/g, "")
+          .replace(/\[CAT:[^\]]*\]/g, "")
+          .replace(/\[DIET:[^\]]*\]/g, "")
+          .replace(/\[IMAGE:[^\]]*\]/g, "")
+          .trim();
+
+        const rawDescStr = String(description || "");
+        const tags = [];
+        if (gst_applicable === false || (gst_applicable === undefined && rawDescStr.includes("[NO_GST]"))) {
+          tags.push("[NO_GST]");
+        }
+        if (is_deleted === true || (is_deleted === undefined && rawDescStr.includes("[DELETED]"))) {
+          tags.push("[DELETED]");
+        }
+        const resolvedName = name !== undefined ? String(name || "").trim() : (rawDescStr.match(/\[NAME:(.*?)\]/)?.[1]?.trim() || "");
+        const resolvedCat = category !== undefined ? String(category || "").trim() : (rawDescStr.match(/\[CAT:(.*?)\]/)?.[1]?.trim() || "");
+        const resolvedDiet = diet !== undefined ? String(diet || "").trim() : (rawDescStr.match(/\[DIET:(.*?)\]/)?.[1]?.trim() || "");
+        const resolvedImg = image !== undefined ? String(image || "").trim() : (rawDescStr.match(/\[IMAGE:(.*?)\]/)?.[1]?.trim() || "");
+
+        if (resolvedName) tags.push(`[NAME:${resolvedName}]`);
+        if (resolvedCat) tags.push(`[CAT:${resolvedCat}]`);
+        if (resolvedDiet) tags.push(`[DIET:${resolvedDiet}]`);
+        if (resolvedImg) tags.push(`[IMAGE:${resolvedImg}]`);
+
+        updatePayload.description = (tags.length > 0 ? `${tags.join(" ")} ${baseDesc}`.trim() : baseDesc).slice(0, 4000);
+      }
 
       const { data, error } = await supabase
         .from("menu_overrides")
         .update(updatePayload)
-        .eq("id", Number(id))
+        .eq("id", numericId)
         .select();
 
-      if (!error && (!data || data.length === 0) && available !== undefined) {
-        const baseItem = menuItems.find((m) => Number(m.id) === Number(id));
+      // Auto-UPSERT when editing any field (price, name, category, mrp, description, image, or available) on a legacy item without an existing override row
+      if (!error && (!data || data.length === 0)) {
+        const baseItem = menuItems.find((m) => Number(m.id) === numericId);
         const resolvedPrice = updatePayload.price !== undefined
           ? updatePayload.price
           : (baseItem ? Number(baseItem.price) : undefined);
 
         if (resolvedPrice !== undefined && Number.isFinite(resolvedPrice)) {
           const upsertPayload = {
-            id: Number(id),
+            id: numericId,
             price: resolvedPrice,
-            available: available === true,
+            available: updatePayload.available !== undefined ? updatePayload.available : true,
             ...(updatePayload.mrp !== undefined ? { mrp: updatePayload.mrp } : {}),
             ...(updatePayload.featured !== undefined ? { featured: updatePayload.featured } : {}),
             ...(updatePayload.description !== undefined ? { description: updatePayload.description } : {}),

@@ -711,7 +711,7 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
           </select>
         </div>
         <div id="ent-im-rep-img-wrap" style="display:${selectedRep !== 'color_shape' ? 'block' : 'none'};">
-          <input type="url" id="ent-im-img-url" class="adm-input" value="${escapeHtml(existing?.image_url || '')}" placeholder="Image URL (e.g. /media/items/1.jpg or https://...)" />
+          <input type="text" id="ent-im-img-url" class="adm-input" value="${escapeHtml(existing?.image_url || '')}" placeholder="Image URL (e.g. /media/items/1.jpg or https://...)" />
         </div>
       </div>
 
@@ -840,6 +840,14 @@ export function openEnterpriseItemModal(itemId = null, onSaved = null) {
 
   $('ent-im-form')?.addEventListener('submit', async (e) => {
     e.preventDefault();
+    const rawImgUrl = ($('ent-im-img-url')?.value || '').trim();
+    if (
+      rawImgUrl &&
+      !/^(\/(media|images|uploads)\/|https?:\/\/|data:image\/)/i.test(rawImgUrl)
+    ) {
+      notify('Image URL must be empty, a relative /media/ or /images/ path, https://..., or data:image/...', 'error');
+      return;
+    }
     const saveBtn = $('ent-im-save');
     if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving...'; }
 

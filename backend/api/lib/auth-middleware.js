@@ -213,7 +213,7 @@ export function hasSectionAccess(auth, toggleKey) {
 }
 
 /**
- * Extract Bearer token from request headers or query params
+ * Extract Bearer token from request headers only (never from URL query strings).
  */
 export function extractBearerToken(req) {
   const authHeader = req.headers?.authorization || req.headers?.Authorization;
@@ -229,10 +229,6 @@ export function extractBearerToken(req) {
 
   if (req.headers?.["x-access-token"]) {
     return String(req.headers["x-access-token"]).trim();
-  }
-
-  if (req.query?.access_token) {
-    return String(req.query.access_token).trim();
   }
 
   return null;
@@ -252,6 +248,7 @@ export function isMissingSchemaError(err) {
 }
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SAFE_POSTGREST_EMAIL_RE = /^[a-z0-9._%+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i;
 
 /**
  * Schema-resilient lookup of a staff record in `admin_users` (handles unmigrated
@@ -263,13 +260,14 @@ export async function lookupStaffRecord(dbClient, user) {
   const userId = user.id ? String(user.id).trim() : "";
   const hasValidUuid = Boolean(userId && UUID_RE.test(userId));
   const cleanEmail = String(user.email || "").toLowerCase().trim();
+  const hasSafeOrEmail = Boolean(cleanEmail && SAFE_POSTGREST_EMAIL_RE.test(cleanEmail));
   if (!hasValidUuid && !cleanEmail) return null;
 
   // 1. Primary schema-safe lookup using `*` (never fails if optional columns are not yet migrated)
   try {
     const orParts = [];
     if (hasValidUuid) orParts.push(`user_id.eq.${userId}`);
-    if (cleanEmail) orParts.push(`email.ilike.${cleanEmail}`);
+    if (hasSafeOrEmail) orParts.push(`email.ilike.${cleanEmail}`);
     const q = dbClient.from("admin_users").select("*");
     if (typeof q.or === "function" && orParts.length > 0) {
       const { data, error } = await q.or(orParts.join(",")).limit(1);
@@ -353,6 +351,54 @@ export async function lookupRoleRecord(dbClient, { roleId = null, roleName = nul
 }
 
 /**
+ * Resolves an API token row into a least-privilege auth context governed strictly by `api_tokens.scopes`.
+ * Never unconditionally grants `admin` unless explicitly scoped.
+ */
+export function resolveApiTokenAuth(apiTok) {
+  const rawScopes = Array.isArray(apiTok?.scopes) ? apiTok.scopes : [];
+  const scopes = rawScopes.map((s) => String(s || "").toLowerCase().trim()).filter(Boolean);
+
+  let derivedRole = "api_readonly";
+  if (scopes.includes("admin") || scopes.includes("admin:full") || scopes.includes("*")) {
+    derivedRole = "admin";
+  } else if (scopes.includes("manager")) {
+    derivedRole = "manager";
+  } else if (scopes.includes("cashier") || scopes.includes("pos:billing")) {
+    derivedRole = "cashier";
+  } else if (scopes.includes("delivery")) {
+    derivedRole = "delivery";
+  } else if (scopes.includes("kitchen")) {
+    derivedRole = "kitchen";
+  } else if (scopes.includes("waiter")) {
+    derivedRole = "waiter";
+  } else if (scopes.includes("data_user") || scopes.includes("inventory:write")) {
+    derivedRole = "data_user";
+  }
+
+  return {
+    user: {
+      id: apiTok.created_by || apiTok.id,
+      email: "api-token@limra.local",
+      apiTokenId: apiTok.id,
+      apiTokenName: apiTok.name
+    },
+    staffId: apiTok.created_by || apiTok.id,
+    role: derivedRole,
+    scopes,
+    sectionToggles: derivedRole === "api_readonly" ? {} : resolveEffectiveSectionToggles(derivedRole),
+    isApiToken: true,
+    error: null
+  };
+}
+
+export function hasApiTokenScope(auth, requiredScope) {
+  if (!auth?.isApiToken) return true;
+  const scopes = Array.isArray(auth.scopes) ? auth.scopes : [];
+  if (scopes.includes("*") || scopes.includes("admin") || scopes.includes("admin:full")) return true;
+  return scopes.includes(String(requiredScope || "").toLowerCase().trim());
+}
+
+/**
  * Authenticate request via Supabase Auth token (or API token) and resolve role + section toggles.
  *
  * Supported staff roles:
@@ -414,20 +460,7 @@ export async function authenticateUser(req) {
               .eq("id", apiTok.id)
               .then(() => {})
               .catch(() => {});
-            return {
-              user: {
-                id: apiTok.created_by || apiTok.id,
-                email: "api-token@limra.local",
-                apiTokenId: apiTok.id,
-                apiTokenName: apiTok.name
-              },
-              staffId: apiTok.created_by || apiTok.id,
-              role: "admin",
-              scopes: Array.isArray(apiTok.scopes) ? apiTok.scopes : [],
-              sectionToggles: resolveEffectiveSectionToggles("admin"),
-              isApiToken: true,
-              error: null
-            };
+            return resolveApiTokenAuth(apiTok);
           }
         }
       } catch (apiTokEx) {
@@ -453,20 +486,7 @@ export async function authenticateUser(req) {
             .eq("id", apiTok.id)
             .then(() => {})
             .catch(() => {});
-          return {
-            user: {
-              id: apiTok.created_by || apiTok.id,
-              email: "api-token@limra.local",
-              apiTokenId: apiTok.id,
-              apiTokenName: apiTok.name
-            },
-            staffId: apiTok.created_by || apiTok.id,
-            role: "admin",
-            scopes: Array.isArray(apiTok.scopes) ? apiTok.scopes : [],
-            sectionToggles: resolveEffectiveSectionToggles("admin"),
-            isApiToken: true,
-            error: null
-          };
+          return resolveApiTokenAuth(apiTok);
         }
       } catch {}
       return { user: null, role: null, error: authErr?.message || "Invalid or expired token" };
@@ -556,8 +576,38 @@ export async function requireAuth(req, res) {
   return auth;
 }
 
+export const ROLE_HIERARCHY_RANK = Object.freeze({
+  owner: 100,
+  admin: 80,
+  manager: 60,
+  cashier: 40,
+  waiter: 30,
+  delivery: 30,
+  kitchen: 30,
+  data_user: 30,
+  api_readonly: 15,
+  customer: 10
+});
+
+/**
+ * Checks whether `actorRole` is allowed to create, assign, modify, or deactivate `targetRole`.
+ * Enforces strict hierarchy: only `owner` can manage `owner`/`admin`; `admin` can manage `manager` and below;
+ * `manager` and below cannot manage staff roles.
+ */
+export function canManageRole(actorRole, targetRole) {
+  const actor = normalizeBackendRole(actorRole);
+  const target = normalizeBackendRole(targetRole);
+  if (!actor || !target) return false;
+  if (actor === "owner") return true;
+  if (actor === "admin") {
+    return (ROLE_HIERARCHY_RANK[target] || 0) < ROLE_HIERARCHY_RANK.admin;
+  }
+  return false;
+}
+
 /**
  * Role hierarchy evaluation across all 8 canonical roles.
+ * Strictly prevents `manager` from satisfying `["owner", "admin"]` checks.
  */
 export function hasRequiredRole(userRole, allowedRoles) {
   if (!userRole || !allowedRoles || allowedRoles.length === 0) return false;
@@ -566,9 +616,15 @@ export function hasRequiredRole(userRole, allowedRoles) {
 
   if (role === "owner") return true;
 
-  if (role === "admin" || role === "manager") {
+  if (role === "admin") {
     return normalizedAllowed.some((r) =>
       ["admin", "manager", "cashier", "kitchen", "waiter", "delivery", "data_user"].includes(r)
+    );
+  }
+
+  if (role === "manager") {
+    return normalizedAllowed.some((r) =>
+      ["manager", "cashier", "kitchen", "waiter", "delivery", "data_user"].includes(r)
     );
   }
 
@@ -577,6 +633,31 @@ export function hasRequiredRole(userRole, allowedRoles) {
   }
 
   return normalizedAllowed.includes(role);
+}
+
+/**
+ * Strict guard requiring `owner` or `admin` role (rejects `manager` and all lower roles).
+ */
+export async function requireOwnerOrAdmin(req, res) {
+  const auth = await authenticateUser(req);
+  if (!auth.user) {
+    sendError(req, res, {
+      status: 401,
+      code: "UNAUTHORIZED",
+      message: auth.error || "Unauthorized. Please log in to perform this action."
+    });
+    return null;
+  }
+  const role = normalizeBackendRole(auth.role);
+  if (role !== "owner" && role !== "admin") {
+    sendError(req, res, {
+      status: 403,
+      code: "FORBIDDEN",
+      message: `Forbidden. Role '${auth.role}' requires owner or admin privileges.`
+    });
+    return null;
+  }
+  return auth;
 }
 
 /**

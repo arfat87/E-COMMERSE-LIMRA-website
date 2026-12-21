@@ -81,13 +81,55 @@ export function buildTableStates(orders, count = TABLE_COUNT) {
   return states;
 }
 
+const INTERNAL_TAG_RE = /\[(?:EMAIL|CGST|SGST|IGST|GST|GPS|SOURCE|TABLE|COUPON|DELIVERY_FEE|LATE_NIGHT|DISTANCE|BILL\s+REQUESTED|TRANSFERRED_[^\]]*|SWAPPED_[^\]]*|VOID[^\]]*|AMEND[^\]]*)[^\]]*\]/gi;
+
+/**
+ * Strips internal system tags (`[EMAIL:...]`, `[CGST:...]`, `[GPS:...]`, etc.)
+ * from legacy `orders.notes` text for clean customer-facing / rider display.
+ */
+export function stripInternalOrderTags(text = '') {
+  return String(text || '')
+    .replace(INTERNAL_TAG_RE, ' ')
+    .replace(/\s*\|\s*(?=\||$)/g, ' ')
+    .replace(/^\s*\|\s*|\s*\|\s*$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Extracts a clean 4-part delivery address hierarchy from an order record:
+ *   1. primaryAddress: structured `delivery_address` (or tag-stripped legacy `notes`)
+ *   2. landmark: `landmark`
+ *   3. instructions: customer `delivery_notes` (kept cleanly separate)
+ *   4. riderNotes: rider-only `rider_notes`
+ */
+export function parseDeliveryAddress(order) {
+  if (!order || typeof order !== 'object') {
+    return { primaryAddress: '', landmark: '', instructions: '', riderNotes: '' };
+  }
+  const structuredAddr = String(order.delivery_address || '').trim();
+  const cleanedLegacyNotes = stripInternalOrderTags(order.notes || '');
+  const primaryAddress = structuredAddr || cleanedLegacyNotes;
+  const landmark = String(order.landmark || '').trim();
+  const instructions = String(order.delivery_notes || '').trim();
+  const riderNotes = String(order.rider_notes || '').trim();
+
+  return {
+    primaryAddress,
+    landmark,
+    instructions,
+    riderNotes
+  };
+}
+
 export function mapsLink(order) {
   const lat = Number(order?.latitude);
   const lng = Number(order?.longitude);
   if (Number.isFinite(lat) && Number.isFinite(lng) && (lat || lng)) {
     return `https://www.google.com/maps/dir/?api=1&destination=${lat},${lng}&travelmode=driving`;
   }
-  const q = [order?.landmark, order?.delivery_notes, order?.notes].filter(Boolean).join(' ');
+  const { primaryAddress, landmark } = parseDeliveryAddress(order);
+  const q = [primaryAddress, landmark].filter(Boolean).join(', ').trim();
   return q ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}` : null;
 }
 

@@ -39,6 +39,25 @@ import { mountDeliveryPortal } from './portals/delivery-portal.js';
 
 const POLL_MS = 10000;
 const FULL_ACCESS_ROLES = new Set(['owner', 'admin', 'manager']);
+const PHASE_2_PORTALS = new Set(['waiter', 'kitchen', 'data_user']);
+
+function renderPhase2BannerHtml(portalKey) {
+  if (!PHASE_2_PORTALS.has(portalKey)) return '';
+  const meta = PORTAL_META[portalKey];
+  return `<div data-phase2-banner="${esc(portalKey)}" style="background:#fffbeb;border-bottom:1px solid #fde68a;color:#92400e;padding:6px 16px;font-size:0.78rem;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+    <span>⚡ Phase 2 Operational Module · ${esc(meta?.title || portalKey)}</span>
+    <span style="font-weight:500;opacity:0.9;">Isolated modular workspace</span>
+  </div>`;
+}
+
+function attachPhase2GuardBanner(portalKey) {
+  if (!PHASE_2_PORTALS.has(portalKey) || !root) return;
+  if (root.querySelector(`[data-phase2-banner="${portalKey}"]`)) return;
+  const wrapper = document.createElement('div');
+  wrapper.innerHTML = renderPhase2BannerHtml(portalKey);
+  const banner = wrapper.firstElementChild;
+  if (banner) root.prepend(banner);
+}
 
 const esc = (v) =>
   String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -641,6 +660,7 @@ async function init() {
           sendKotBtn: '#pt-send-kot-btn'
         }
       });
+      attachPhase2GuardBanner(key);
       activeCleanup = handle?.destroy || null;
       return;
     }
@@ -661,11 +681,13 @@ async function init() {
 
     if (key === 'kitchen') {
       viewKitchen();
+      attachPhase2GuardBanner(key);
       return;
     }
 
     if (key === 'data_user') {
       viewDataUser();
+      attachPhase2GuardBanner(key);
     }
   } finally {
     booting = false;

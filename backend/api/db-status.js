@@ -1,4 +1,6 @@
 import { pingDatabase, supabase, SUPABASE_URL } from "./lib/supabase.js";
+import { authenticateUser, normalizeBackendRole } from "./lib/auth-middleware.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 
 const TABLES = [
   "admin_users",
@@ -27,8 +29,29 @@ const TABLES = [
 ];
 
 export default async function handler(req, res) {
-  // CORS is handled globally by server.js — no duplication needed here
+  if (applyCorsAndHandleOptions(req, res)) return;
+
   try {
+    const auth = await authenticateUser(req);
+    if (!auth?.user) {
+      return res.status(200).json({
+        ok: true,
+        status: "ok",
+        database: "Supabase PostgreSQL (BaaS)",
+        serverTime: new Date().toISOString(),
+        tables: {}
+      });
+    }
+
+    const role = normalizeBackendRole(auth.role);
+    if (role !== "owner" && role !== "admin") {
+      return res.status(403).json({
+        ok: false,
+        success: false,
+        error: "Forbidden. Owner or Admin authentication required for detailed database diagnostics."
+      });
+    }
+
     const pingRes = await pingDatabase();
 
     const tableCounts = {};
@@ -51,6 +74,7 @@ export default async function handler(req, res) {
     }
 
     return res.status(200).json({
+      ok: true,
       status: pingRes.status || "connected",
       database: "Supabase PostgreSQL (BaaS)",
       url: SUPABASE_URL,
@@ -63,6 +87,7 @@ export default async function handler(req, res) {
   } catch (error) {
     console.error("[Supabase Status Error]:", error);
     return res.status(500).json({
+      ok: false,
       status: "error",
       error: error.message || "Failed to connect to Supabase BaaS"
     });

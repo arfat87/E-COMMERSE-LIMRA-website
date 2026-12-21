@@ -435,7 +435,7 @@ export function isValidFulfillmentTransition(currentStatus, targetStatus, role =
  * Validate ticket status transitions
  * Permitted transitions:
  * - OPEN -> HOLD, BILLED, CLOSED, CANCELLED
- * - HOLD -> OPEN, CANCELLED
+ * - HOLD -> OPEN, BILLED, PAID, CLOSED, CANCELLED
  * - BILLED -> PAID, CLOSED, OPEN (un-bill to add items)
  * - PAID -> CLOSED
  * - CLOSED -> terminal
@@ -455,7 +455,7 @@ export function isValidTicketTransition(currentStatus, targetStatus) {
     case 'OPEN':
       return ['HOLD', 'BILLED', 'CLOSED', 'CANCELLED'].includes(tgt);
     case 'HOLD':
-      return ['OPEN', 'CANCELLED'].includes(tgt);
+      return ['OPEN', 'BILLED', 'PAID', 'CLOSED', 'CANCELLED'].includes(tgt);
     case 'BILLED':
       return ['PAID', 'CLOSED', 'OPEN'].includes(tgt);
     case 'PAID':
@@ -463,4 +463,45 @@ export function isValidTicketTransition(currentStatus, targetStatus) {
     default:
       return false;
   }
+}
+
+/**
+ * Canonical DB order status values (matches public.orders.status CHECK constraint).
+ */
+export const CANONICAL_ORDER_STATUSES = Object.freeze([
+  'pending',
+  'confirmed',
+  'preparing',
+  'ready',
+  'delivered',
+  'cancelled',
+  'hold'
+]);
+
+/**
+ * Canonical DB delivery status values (matches public.orders.delivery_status CHECK constraint).
+ */
+export const CANONICAL_DELIVERY_STATUSES = Object.freeze([
+  'assigned',
+  'accepted',
+  'picked_up',
+  'out_for_delivery',
+  'delivered'
+]);
+
+/**
+ * Normalizes legacy/UI order status aliases into canonical DB `orders.status` values.
+ */
+export function normalizeOrderStatus(status, fallback = 'pending') {
+  const s = String(status || '').toLowerCase().trim();
+  if (!s) return fallback;
+  if (CANONICAL_ORDER_STATUSES.includes(s)) return s;
+  if (s === 'placed' || s === 'new') return 'pending';
+  if (s === 'accepted' || s === 'approved') return 'confirmed';
+  if (s === 'cooking' || s === 'in_kitchen' || s === 'making') return 'preparing';
+  if (s === 'out_for_delivery' || s === 'out for delivery' || s === 'on_the_way' || s === 'dispatched') return 'ready';
+  if (s === 'completed' || s === 'closed' || s === 'settled') return 'delivered';
+  if (s === 'rejected' || s === 'void' || s === 'voided') return 'cancelled';
+  if (s === 'held' || s === 'on_hold') return 'hold';
+  return fallback;
 }

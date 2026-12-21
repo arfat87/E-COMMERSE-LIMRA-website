@@ -77,8 +77,6 @@ CREATE INDEX IF NOT EXISTS idx_orders_consolidated_into
 CREATE INDEX IF NOT EXISTS idx_orders_taxable_amount 
   ON public.orders(taxable_amount) 
   WHERE taxable_amount > 0;
-  ON public.orders(idempotency_key) 
-  WHERE idempotency_key IS NOT NULL;
 
 -- 1.2 ORDER ITEMS
 CREATE TABLE IF NOT EXISTS public.order_items (

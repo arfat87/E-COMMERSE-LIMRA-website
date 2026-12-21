@@ -274,7 +274,13 @@
 </head>
 <body>
 
-  <header>
+  <div id="qr-auth-gate" style="min-height:100vh;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:0.75rem;color:#9ca3af;font-size:0.9rem;">
+    <div style="width:2rem;height:2rem;border:3px solid rgba(200,134,10,0.25);border-top-color:#c8860a;border-radius:50%;animation:spin 0.8s linear infinite;"></div>
+    <span>Verifying staff session...</span>
+  </div>
+  <style>@keyframes spin { to { transform: rotate(360deg); } }</style>
+
+  <header id="qr-admin-header" style="display:none;">
     <div class="brand">
       <img src="/images/logo.png" alt="LIMRA Logo">
       <h1>LIMRA <span>RESTAURANT</span></h1>
@@ -289,7 +295,7 @@
     </div>
   </header>
 
-  <main>
+  <main id="qr-admin-main" style="display:none;">
     <div class="page-title-block no-print">
       <div>
         <h2>Table QR Codes Preview</h2>
@@ -302,41 +308,91 @@
     </div>
   </main>
 
-  <script>
-    const totalTables = 19;
-    const grid = document.getElementById('qr-grid');
+  <script type="module">
+    import { supabase } from '/src/lib/supabase.js';
+    import { resolveApiUrl } from '/src/lib/api-base.js';
 
-    for (let i = 1; i <= totalTables; i++) {
-      const isIndoor = i <= 9;
-      const zoneName = isIndoor ? 'indoor' : 'outdoor';
-      const zoneLabel = isIndoor ? '🪑 Indoor Area' : '🌳 Outdoor Area';
-      const qrPath = `/images/qr/table-${i}.png`;
-      const scanUrl = `https://limraresturent.in/table/?t=${i}`;
-
-      const card = document.createElement('div');
-      card.className = `qr-card`;
-      card.id = `card-${i}`;
-      card.innerHTML = `
-        <div class="qr-container">
-          <img src="${qrPath}" alt="Table ${i} QR Code">
-        </div>
-        <h3 class="table-title">Table ${i}</h3>
-        <span class="zone-badge ${zoneName}">${zoneLabel}</span>
-        <div class="actions no-print">
-          <button class="btn btn-outline" onclick="printSingle(${i})">🖨️ Print</button>
-          <a href="${qrPath}" download="table_${i}_qr.png" class="btn" style="text-decoration:none;">📥 Download</a>
-        </div>
-      `;
-      grid.appendChild(card);
+    function redirectToStaffLogin() {
+      const target = '/admin-login?redirect=' + encodeURIComponent('/table/qr-admin');
+      window.location.replace(target);
     }
 
-    function printAll() {
+    async function verifyStaffSessionAndRender() {
+      try {
+        const { data: sessData } = await supabase.auth.getSession();
+        const token = sessData?.session?.access_token;
+        if (!token) {
+          redirectToStaffLogin();
+          return;
+        }
+
+        const resp = await fetch(resolveApiUrl('/api/rbac'), {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` }
+        });
+        if (!resp.ok) {
+          redirectToStaffLogin();
+          return;
+        }
+        const payload = await resp.json().catch(() => null);
+        const role = String(payload?.currentUser?.role || payload?.role || '').toLowerCase();
+        if (!role || role === 'customer') {
+          redirectToStaffLogin();
+          return;
+        }
+
+        // Staff verified — reveal QR admin UI and render cards
+        const gate = document.getElementById('qr-auth-gate');
+        if (gate) gate.remove();
+        const hdr = document.getElementById('qr-admin-header');
+        if (hdr) hdr.style.display = 'flex';
+        const mainEl = document.getElementById('qr-admin-main');
+        if (mainEl) mainEl.style.display = 'block';
+
+        renderQrCards();
+      } catch (err) {
+        console.error('[QR Admin Auth]', err);
+        redirectToStaffLogin();
+      }
+    }
+
+    function renderQrCards() {
+      const totalTables = 19;
+      const grid = document.getElementById('qr-grid');
+      if (!grid) return;
+      grid.innerHTML = '';
+
+      for (let i = 1; i <= totalTables; i++) {
+        const isIndoor = i <= 9;
+        const zoneName = isIndoor ? 'indoor' : 'outdoor';
+        const zoneLabel = isIndoor ? '🪑 Indoor Area' : '🌳 Outdoor Area';
+        const qrPath = `/images/qr/table-${i}.png`;
+
+        const card = document.createElement('div');
+        card.className = 'qr-card';
+        card.id = `card-${i}`;
+        card.innerHTML = `
+          <div class="qr-container">
+            <img src="${qrPath}" alt="Table ${i} QR Code">
+          </div>
+          <h3 class="table-title">Table ${i}</h3>
+          <span class="zone-badge ${zoneName}">${zoneLabel}</span>
+          <div class="actions no-print">
+            <button class="btn btn-outline" onclick="printSingle(${i})">🖨️ Print</button>
+            <a href="${qrPath}" download="table_${i}_qr.png" class="btn" style="text-decoration:none;">📥 Download</a>
+          </div>
+        `;
+        grid.appendChild(card);
+      }
+    }
+
+    window.printAll = function printAll() {
       document.body.classList.remove('single-print-active');
       document.querySelectorAll('.qr-card').forEach(c => c.classList.remove('printing'));
       window.print();
-    }
+    };
 
-    function printSingle(id) {
+    window.printSingle = function printSingle(id) {
       document.body.classList.add('single-print-active');
       document.querySelectorAll('.qr-card').forEach(c => {
         if (c.id === `card-${id}`) {
@@ -346,7 +402,9 @@
         }
       });
       window.print();
-    }
+    };
+
+    verifyStaffSessionAndRender();
   </script>
 </body>
 </html>

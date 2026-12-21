@@ -141,16 +141,41 @@ describe("Smart Phone Auth (OTP + Password) & Delivery Accept + Live Rider GPS",
       error: null
     });
 
-    // Send OTP via SMS without gateway keys -> must return 200 with fallbackMode: true & 6-digit otp
-    const sendCall = createMockReqRes({
+    // Send OTP via SMS without gateway keys -> must return 200 with fallbackMode: true and NEVER leak plaintext otp by default
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevEchoFlag = process.env.ALLOW_DEV_OTP_ECHO;
+    delete process.env.ALLOW_DEV_OTP_ECHO;
+    const sendCallNoEcho = createMockReqRes({
       ip: "203.0.113.201",
       body: { action: "send-otp", phone: "9876501234", channel: "sms" }
     });
-    await authHandler(sendCall.req, sendCall.res);
-    assert.equal(sendCall.resData.statusCode, 200);
-    assert.equal(sendCall.resData.body.success, true);
-    assert.equal(sendCall.resData.body.fallbackMode, true);
-    assert.match(String(sendCall.resData.body.otp || ""), /^\d{6}$/);
+    await authHandler(sendCallNoEcho.req, sendCallNoEcho.res);
+    assert.equal(sendCallNoEcho.resData.statusCode, 200);
+    assert.equal(sendCallNoEcho.resData.body.success, true);
+    assert.equal(sendCallNoEcho.resData.body.fallbackMode, true);
+    assert.equal(sendCallNoEcho.resData.body.otp, undefined, "Must never leak plaintext OTP without ALLOW_DEV_OTP_ECHO");
+
+    // In explicit development echo mode, verify-otp still works via in-memory fallback store
+    clearInMemoryOtpStore();
+    let devOtp = null;
+    try {
+      process.env.NODE_ENV = "development";
+      process.env.ALLOW_DEV_OTP_ECHO = "true";
+      const sendCall = createMockReqRes({
+        ip: "203.0.113.201",
+        body: { action: "send-otp", phone: "9876501234", channel: "sms" }
+      });
+      await authHandler(sendCall.req, sendCall.res);
+      assert.equal(sendCall.resData.statusCode, 200);
+      assert.equal(sendCall.resData.body.fallbackMode, true);
+      assert.match(String(sendCall.resData.body.otp || ""), /^\d{6}$/);
+      devOtp = sendCall.resData.body.otp;
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevEchoFlag === undefined) delete process.env.ALLOW_DEV_OTP_ECHO;
+      else process.env.ALLOW_DEV_OTP_ECHO = prevEchoFlag;
+    }
 
     // Verify OTP using in-memory fallback record -> must stamp email_confirm: true + return magicLinkTokenHash
     const verifyCall = createMockReqRes({
@@ -158,7 +183,7 @@ describe("Smart Phone Auth (OTP + Password) & Delivery Accept + Live Rider GPS",
       body: {
         action: "verify-otp",
         phone: "9876501234",
-        otp: sendCall.resData.body.otp,
+        otp: devOtp,
         channel: "sms"
       }
     });

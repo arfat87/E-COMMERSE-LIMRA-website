@@ -5,8 +5,11 @@ import {
   ADMIN_DASHBOARD_PATH,
   getAuthRedirectUrl,
   getRedirectTarget,
+  isAdminDashboardPath,
 } from './lib/admin-routes.js';
 import { fetchMyAccess, portalPathForRole } from './lib/staff-api.js';
+
+const INTENDED_PORTAL_STORAGE_KEY = 'limra_intended_portal_redirect';
 
 let pendingVerifyEmail = '';
 
@@ -52,22 +55,114 @@ function applyRoleLoginBranding() {
   });
 }
 
-async function goToDashboard() {
-  // Explicit ?redirect= always wins; otherwise staff land on their dedicated role portal.
-  const hasExplicitRedirect = new URLSearchParams(window.location.search).has('redirect');
-  if (!hasExplicitRedirect) {
-    try {
-      const me = await fetchMyAccess();
-      const portal = portalPathForRole(me?.role);
-      if (portal) {
-        window.location.href = portal;
-        return;
-      }
-    } catch (e) {
-      // Fall through to the full admin dashboard (owner/admin/manager or legacy allow-list).
-    }
+function showLoginToast(msg, isError = false) {
+  if (typeof document === 'undefined') return;
+  const el = document.createElement('div');
+  el.textContent = msg;
+  el.style.cssText = [
+    'position:fixed',
+    'bottom:20px',
+    'left:50%',
+    'transform:translateX(-50%)',
+    'z-index:9999',
+    'padding:10px 18px',
+    'border-radius:10px',
+    'font-size:0.85rem',
+    'font-weight:600',
+    'box-shadow:0 8px 24px rgba(0,0,0,0.2)',
+    `background:${isError ? '#b91c1c' : '#0f766e'}`,
+    'color:#ffffff'
+  ].join(';');
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 4000);
+}
+
+function getIntendedPortalRedirect() {
+  const fromQuery = new URLSearchParams(window.location.search).get('redirect');
+  if (fromQuery && fromQuery.startsWith('/') && !fromQuery.startsWith('//')) {
+    return fromQuery;
   }
-  window.location.href = getRedirectTarget(ADMIN_DASHBOARD_PATH);
+  try {
+    const saved = sessionStorage.getItem(INTENDED_PORTAL_STORAGE_KEY);
+    if (saved && saved.startsWith('/') && !saved.startsWith('//')) {
+      return saved;
+    }
+  } catch {}
+  return '';
+}
+
+function setIntendedPortalRedirect(target) {
+  try {
+    if (target && target.startsWith('/') && !target.startsWith('//')) {
+      sessionStorage.setItem(INTENDED_PORTAL_STORAGE_KEY, target);
+    } else {
+      sessionStorage.removeItem(INTENDED_PORTAL_STORAGE_KEY);
+    }
+  } catch {}
+}
+
+function renderAccessRetryError(message) {
+  showLoginToast(message, true);
+  const errEl = $('login-error');
+  if (!errEl) return;
+  errEl.innerHTML = '';
+  const span = document.createElement('span');
+  span.textContent = message;
+  const retryBtn = document.createElement('button');
+  retryBtn.type = 'button';
+  retryBtn.textContent = 'Retry';
+  retryBtn.className = 'adm-btn adm-btn-outline';
+  retryBtn.style.cssText = 'margin-left:10px;padding:3px 10px;font-size:0.75rem;';
+  retryBtn.addEventListener('click', () => {
+    hide(errEl);
+    goToDashboard();
+  });
+  errEl.appendChild(span);
+  errEl.appendChild(retryBtn);
+  show(errEl);
+}
+
+async function goToDashboard() {
+  // ALWAYS call fetchMyAccess() first so dedicated staff roles can never land on /admin.html.
+  let me = null;
+  try {
+    me = await fetchMyAccess();
+  } catch (err) {
+    if (err?.status === 401 || err?.status === 403) {
+      try { await insforge.auth.signOut(); } catch {}
+      const errEl = $('login-error');
+      if (errEl) {
+        errEl.textContent = err.message || 'Staff access not granted yet. Contact the restaurant owner.';
+        show(errEl);
+      }
+      showLoginToast(err.message || 'Staff access denied.', true);
+      showAuthForms();
+      return;
+    }
+    // Never silently fall back to /admin.html on fetchMyAccess() error.
+    renderAccessRetryError(
+      err?.message || 'Unable to verify your staff role right now. Please check your connection and retry.'
+    );
+    return;
+  }
+
+  const role = String(me?.role || '').toLowerCase().trim();
+  const dedicatedPortal = portalPathForRole(role);
+  const intended = getIntendedPortalRedirect();
+  setIntendedPortalRedirect('');
+
+  if (dedicatedPortal) {
+    // Dedicated staff roles (cashier, delivery, waiter, kitchen, data_user) ALWAYS route to their own portal,
+    // ignoring ?redirect=%2Fadmin.html or any admin redirect.
+    window.location.href = dedicatedPortal;
+    return;
+  }
+
+  // Owner / Admin / Manager: honor valid ?redirect= (e.g. /cashier, /delivery, or /admin.html)
+  const target = intended && !isAdminDashboardPath(intended)
+    ? intended
+    : getRedirectTarget(ADMIN_DASHBOARD_PATH);
+  window.location.href = target;
 }
 
 function isEmailVerificationError(error) {
@@ -81,19 +176,15 @@ function isEmailVerificationError(error) {
 async function checkAdminAccess(user) {
   if (!user) return false;
   const cleanEmail = (user.email || '').toLowerCase().trim();
-  const knownAdmins = ['arfatalis451@gmail.com', 'admin@limra.com', 'orkiya220@gmail.com', 'arifsk78637@gmail.com'];
-  if (knownAdmins.includes(cleanEmail)) {
-    return true;
-  }
 
   if (user.id) {
     try {
       const { data: byId } = await insforge.database
         .from('admin_users')
-        .select('user_id')
+        .select('user_id, is_active')
         .eq('user_id', user.id)
         .maybeSingle();
-      if (byId) return true;
+      if (byId && byId.is_active !== false) return true;
     } catch (e) {}
   }
 
@@ -101,10 +192,10 @@ async function checkAdminAccess(user) {
     try {
       const { data: byEmail } = await insforge.database
         .from('admin_users')
-        .select('email')
+        .select('email, is_active')
         .eq('email', cleanEmail)
         .maybeSingle();
-      if (byEmail) return true;
+      if (byEmail && byEmail.is_active !== false) return true;
     } catch (e) {}
   }
   return false;
@@ -175,16 +266,10 @@ function handleEmailVerifyCallback() {
 }
 
 async function afterAuthSuccess(user) {
-  const isAdmin = await checkAdminAccess(user);
-  if (isAdmin) {
-    await goToDashboard();
-    return;
-  }
-  await insforge.auth.signOut();
-  $('login-error').textContent = 'Account created but admin access not granted yet. Contact the restaurant owner.';
-  show($('login-error'));
-  showAuthForms();
-  document.querySelector('[data-auth-tab="login"]')?.click();
+  if (!user) return;
+  // Delegate directly to goToDashboard(), which verifies active staff role via /api/rbac (fetchMyAccess)
+  // and enforces dedicated role portal routing without hardcoded admin email lists.
+  await goToDashboard();
 }
 
 function initAuthUI() {
@@ -344,7 +429,11 @@ function initAuthUI() {
       const text = $('google-btn-text');
       if (text) text.textContent = 'Connecting to Google...';
     }
-    const redirectTo = window.location.origin + '/admin-login.html';
+    const currentRedirect = new URLSearchParams(window.location.search).get('redirect');
+    if (currentRedirect && currentRedirect.startsWith('/') && !currentRedirect.startsWith('//')) {
+      setIntendedPortalRedirect(currentRedirect);
+    }
+    const redirectTo = getAuthRedirectUrl();
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
       redirectTo,
@@ -430,7 +519,19 @@ async function init() {
     (import.meta.env?.DEV === true && import.meta.env?.VITE_DEV_AUTO_LOGIN !== 'false')
   );
   if (isLocalDev && allowDevAutoLogin && !isStrict) {
-    window.location.replace('/admin.html');
+    try {
+      const { data: sessionData } = await supabase.auth.getSession();
+      if (sessionData?.session?.user) {
+        const me = await fetchMyAccess();
+        const rolePortal = portalPathForRole(me?.role);
+        if (rolePortal) {
+          window.location.replace(rolePortal);
+          return;
+        }
+      }
+    } catch {}
+    const requestedTarget = getRedirectTarget(ADMIN_DASHBOARD_PATH);
+    window.location.replace(requestedTarget);
     return;
   }
 
@@ -487,7 +588,10 @@ async function init() {
       const url = new URL(window.location.href);
       url.searchParams.set('redirect', target);
       window.history.replaceState({}, '', url.pathname + url.search);
+      setIntendedPortalRedirect(target);
       applyRoleLoginBranding();
+      const quickBtn = $('btn-dev-quick-login');
+      if (quickBtn) quickBtn.setAttribute('href', target);
     });
   });
 

@@ -30,19 +30,32 @@ export {
   DEFAULT_TTLS
 };
 
-const DEFAULT_URL = "https://ynrtlcasbndkrqeotgzt.supabase.co";
-const DEFAULT_ANON_KEY = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InlucnRsY2FzYm5ka3JxZW90Z3p0Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODgzMTgyMjEsImV4cCI6MjEwMzg5NDIyMX0.xTeCPhHFhlGz3fm6hcfstN1DPWuhhRSlLJnXtTCOkm4";
+const _metaEnv = typeof import.meta !== "undefined" && import.meta.env ? import.meta.env : {};
+const _procEnv = typeof process !== "undefined" && process.env ? process.env : {};
+const _isTestEnv = _procEnv.NODE_ENV === "test" || _procEnv.LIMRA_TEST_ENV === "true";
 
 const supabaseUrl =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_URL) ||
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_INSFORGE_URL) ||
-  DEFAULT_URL;
+  _metaEnv.VITE_SUPABASE_URL ||
+  _metaEnv.VITE_INSFORGE_URL ||
+  _procEnv.VITE_SUPABASE_URL ||
+  _procEnv.SUPABASE_URL ||
+  (_isTestEnv ? "http://localhost:54321" : "");
 
 const supabaseAnonKey =
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_PUBLISHABLE_KEY) ||
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_SUPABASE_ANON_KEY) ||
-  (typeof import.meta !== "undefined" && import.meta.env?.VITE_INSFORGE_ANON_KEY) ||
-  DEFAULT_ANON_KEY;
+  _metaEnv.VITE_SUPABASE_PUBLISHABLE_KEY ||
+  _metaEnv.VITE_SUPABASE_ANON_KEY ||
+  _metaEnv.VITE_INSFORGE_ANON_KEY ||
+  _procEnv.VITE_SUPABASE_ANON_KEY ||
+  _procEnv.SUPABASE_ANON_KEY ||
+  (_isTestEnv ? "test-anon-key-placeholder" : "");
+
+if (!supabaseUrl || !supabaseAnonKey) {
+  const msg = "[supabase] Missing VITE_SUPABASE_URL or VITE_SUPABASE_ANON_KEY environment configuration.";
+  console.error(msg);
+  if (!_isTestEnv) {
+    throw new Error(msg);
+  }
+}
 
 // Initialize Supabase Client
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
@@ -269,32 +282,139 @@ if (!supabase.realtime) {
 const activeChannels = new Map();
 const realtimeEventHandlers = new Map();
 
+function dispatchRealtimeEvent(eventName, payload, meta = {}) {
+  const exact = realtimeEventHandlers.get(eventName) || [];
+  const wildcard = realtimeEventHandlers.get("*") || [];
+  for (const fn of exact) {
+    try { fn(payload, meta); } catch (e) { console.warn("[Realtime Handler Error]:", e?.message || e); }
+  }
+  for (const fn of wildcard) {
+    try { fn({ event: eventName, payload, ...meta }); } catch (e) { console.warn("[Realtime Wildcard Error]:", e?.message || e); }
+  }
+}
+
 supabase.realtime.on = function (event, handler) {
+  if (typeof handler !== "function") return () => {};
   if (!realtimeEventHandlers.has(event)) {
     realtimeEventHandlers.set(event, []);
   }
-  realtimeEventHandlers.get(event).push(handler);
+  const list = realtimeEventHandlers.get(event);
+  if (!list.includes(handler)) {
+    list.push(handler);
+  }
+  return () => {
+    const arr = realtimeEventHandlers.get(event);
+    if (!arr) return;
+    const idx = arr.indexOf(handler);
+    if (idx >= 0) arr.splice(idx, 1);
+  };
+};
+
+supabase.realtime.off = function (event, handler) {
+  if (!realtimeEventHandlers.has(event)) return;
+  if (!handler) {
+    realtimeEventHandlers.delete(event);
+    return;
+  }
+  const arr = realtimeEventHandlers.get(event);
+  const idx = arr.indexOf(handler);
+  if (idx >= 0) arr.splice(idx, 1);
 };
 
 supabase.realtime.connect = async function () {
-  const handlers = realtimeEventHandlers.get('connect') || [];
-  handlers.forEach(fn => fn());
+  const handlers = realtimeEventHandlers.get("connect") || [];
+  handlers.forEach((fn) => {
+    try { fn(); } catch {}
+  });
   return { success: true };
 };
 
-supabase.realtime.subscribe = async function (channelName) {
+/**
+ * Subscribe to a Supabase Realtime channel with full broadcast AND optional postgres_changes support.
+ * Awaits actual `SUBSCRIBED` status (with timeout) and returns `{ data: null, error }` on failure
+ * so callers can reliably activate HTTP polling fallbacks.
+ */
+supabase.realtime.subscribe = async function (channelName, options = {}) {
+  const timeoutMs = Number(options?.timeoutMs) > 0 ? Number(options.timeoutMs) : 6000;
   try {
     let ch = activeChannels.get(channelName);
-    if (!ch) {
-      ch = supabase.channel(channelName);
-      ch.subscribe((status) => {
-        if (status === 'SUBSCRIBED') {
-          const handlers = realtimeEventHandlers.get('connect') || [];
-          handlers.forEach(fn => fn());
+    if (ch) {
+      return { data: { channel: channelName }, error: null };
+    }
+
+    ch = supabase.channel(channelName, {
+      config: { broadcast: { self: false, ack: true } }
+    });
+
+    // Bind wildcard broadcast listener so ALL `realtime.on(event, fn)` handlers receive payloads
+    ch.on("broadcast", { event: "*" }, (msg) => {
+      const evtName = msg?.event || "broadcast";
+      const data = msg?.payload !== undefined ? msg.payload : msg;
+      dispatchRealtimeEvent(evtName, data, { channel: channelName, type: "broadcast" });
+    });
+
+    // Optional postgres_changes bindings (array or single filter object)
+    const pgConfigs = Array.isArray(options?.postgresChanges)
+      ? options.postgresChanges
+      : options?.postgresChanges
+        ? [options.postgresChanges]
+        : [];
+
+    for (const pgCfg of pgConfigs) {
+      if (!pgCfg || !pgCfg.table) continue;
+      const filterObj = {
+        event: pgCfg.event || "*",
+        schema: pgCfg.schema || "public",
+        table: pgCfg.table,
+        ...(pgCfg.filter ? { filter: pgCfg.filter } : {})
+      };
+      ch.on("postgres_changes", filterObj, (pgPayload) => {
+        if (typeof pgCfg.callback === "function") {
+          try { pgCfg.callback(pgPayload); } catch (e) { console.warn("[Realtime PG Callback Error]:", e?.message || e); }
+        }
+        if (typeof options?.onPostgresChange === "function") {
+          try { options.onPostgresChange(pgPayload); } catch {}
+        }
+        dispatchRealtimeEvent("postgres_changes", pgPayload, { channel: channelName, table: pgCfg.table });
+        if (pgCfg.emitEvent) {
+          dispatchRealtimeEvent(pgCfg.emitEvent, pgPayload?.new || pgPayload, { channel: channelName, type: "postgres_changes" });
         }
       });
-      activeChannels.set(channelName, ch);
     }
+
+    const subscribed = await new Promise((resolve) => {
+      let settled = false;
+      const finish = (res) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(res);
+      };
+
+      const timer = setTimeout(() => {
+        finish({ ok: false, error: new Error(`Realtime subscription timed out for channel '${channelName}'`) });
+      }, timeoutMs);
+
+      ch.subscribe((status, err) => {
+        if (status === "SUBSCRIBED") {
+          activeChannels.set(channelName, ch);
+          const handlers = realtimeEventHandlers.get("connect") || [];
+          handlers.forEach((fn) => {
+            try { fn(); } catch {}
+          });
+          finish({ ok: true, error: null });
+        } else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") {
+          activeChannels.delete(channelName);
+          finish({ ok: false, error: err || new Error(`Realtime channel '${channelName}' failed (${status})`) });
+        }
+      });
+    });
+
+    if (!subscribed.ok) {
+      try { await supabase.removeChannel(ch); } catch {}
+      return { data: null, error: subscribed.error };
+    }
+
     return { data: { channel: channelName }, error: null };
   } catch (err) {
     return { data: null, error: err };
@@ -318,16 +438,42 @@ supabase.realtime.publish = async function (channelName, event, payload) {
   try {
     const existing = activeChannels.get(channelName);
     if (existing) {
-      existing.send({ type: "broadcast", event, payload });
-    } else {
-      // Ephemeral channel: broadcast and immediately clean up to prevent channel accumulation
-      const ch = supabase.channel(channelName);
-      await ch.subscribe();
-      await ch.send({ type: "broadcast", event, payload });
-      await supabase.removeChannel(ch);
+      const sendRes = await existing.send({ type: "broadcast", event, payload });
+      return { success: sendRes === "ok", status: sendRes };
+    }
+
+    // Ephemeral channel: wait for actual SUBSCRIBED state before sending, then clean up
+    const ch = supabase.channel(channelName, {
+      config: { broadcast: { self: false, ack: true } }
+    });
+    try {
+      const joined = await new Promise((resolve) => {
+        let settled = false;
+        const finish = (ok) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(ok);
+        };
+        const timer = setTimeout(() => finish(false), 5000);
+        ch.subscribe((status) => {
+          if (status === "SUBSCRIBED") finish(true);
+          else if (status === "CHANNEL_ERROR" || status === "TIMED_OUT" || status === "CLOSED") finish(false);
+        });
+      });
+
+      if (!joined) {
+        return { success: false, error: new Error(`Failed to join channel '${channelName}' for publish`) };
+      }
+
+      const sendRes = await ch.send({ type: "broadcast", event, payload });
+      return { success: sendRes === "ok", status: sendRes };
+    } finally {
+      try { await supabase.removeChannel(ch); } catch {}
     }
   } catch (e) {
-    console.warn("[Realtime Publish Notice]:", e.message);
+    console.warn("[Realtime Publish Notice]:", e?.message || e);
+    return { success: false, error: e };
   }
 };
 
@@ -365,8 +511,18 @@ export async function saveOrder({
   latitude = null,
   longitude = null,
   landmark = null,
+  deliveryAddress = null,
+  delivery_address = null,
   deliveryNotes = null,
   locationVerified = false,
+  distanceKm = null,
+  distance_km = null,
+  deliveryFee = null,
+  delivery_fee = null,
+  lateNightFee = null,
+  late_night_fee = null,
+  userId = null,
+  user_id = null,
   orderType = "delivery",
   tableNumber = null,
   tableZone = null,
@@ -378,6 +534,21 @@ export async function saveOrder({
   if (!items || !items.length) {
     throw new Error("Your cart is empty");
   }
+
+  const resolvedDeliveryAddress = deliveryAddress ?? delivery_address ?? null;
+  const resolvedDistanceKm = distance_km ?? distanceKm ?? null;
+  const resolvedDeliveryFee = delivery_fee ?? deliveryFee ?? null;
+  const resolvedLateNightFee = late_night_fee ?? lateNightFee ?? null;
+
+  let resolvedUserId = userId ?? user_id ?? null;
+  let sessionAccessToken = null;
+  try {
+    const { data: sessData } = await supabase.auth.getSession();
+    sessionAccessToken = sessData?.session?.access_token || null;
+    if (!resolvedUserId && sessData?.session?.user?.id) {
+      resolvedUserId = sessData.session.user.id;
+    }
+  } catch {}
 
   const isOnlinePayment = paymentMethod === "online" || (paymentStatus === "paid" && txnRef);
 
@@ -397,8 +568,14 @@ export async function saveOrder({
       latitude,
       longitude,
       landmark,
+      deliveryAddress: resolvedDeliveryAddress,
+      delivery_address: resolvedDeliveryAddress,
       deliveryNotes,
       locationVerified,
+      distance_km: resolvedDistanceKm,
+      delivery_fee: resolvedDeliveryFee,
+      late_night_fee: resolvedLateNightFee,
+      user_id: resolvedUserId,
       orderType,
       tableNumber,
       tableZone,
@@ -424,6 +601,54 @@ export async function saveOrder({
   const finalPayMethod = paymentMethod || (txnRef ? "online" : "cod");
   const cleanKey = idempotencyKey ? String(idempotencyKey).trim() : null;
 
+  // Prefer authoritative backend /api/orders when delivery fee / distance / late-night fee / delivery_address / user_id are present,
+  // or fall back cleanly if place_order RPC is used for legacy compatibility.
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (cleanKey) headers["x-idempotency-key"] = cleanKey;
+    if (sessionAccessToken) headers["Authorization"] = `Bearer ${sessionAccessToken}`;
+
+    const res = await fetch(resolveApiUrl("/api/orders"), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        customerName,
+        customerPhone,
+        items: p_items,
+        notes: taggedNotes,
+        latitude,
+        longitude,
+        landmark,
+        deliveryAddress: resolvedDeliveryAddress,
+        delivery_address: resolvedDeliveryAddress,
+        deliveryNotes,
+        locationVerified,
+        distance_km: resolvedDistanceKm,
+        delivery_fee: resolvedDeliveryFee,
+        late_night_fee: resolvedLateNightFee,
+        user_id: resolvedUserId,
+        orderType,
+        tableNumber,
+        tableZone,
+        paymentMethod: finalPayMethod,
+        paymentStatus: finalPayStatus,
+        txnRef,
+        idempotencyKey: cleanKey
+      })
+    });
+
+    const json = await res.json();
+    if (json.success && json.data) return json.data;
+    if (res.status >= 400 && res.status < 500) {
+      throw new Error(json?.error?.message || json?.error || "Failed to place order");
+    }
+  } catch (apiErr) {
+    if (isOnlinePayment && apiErr?.message && !/fetch|network/i.test(apiErr.message)) {
+      throw apiErr;
+    }
+    console.warn("[supabase] /api/orders failed, trying place_order RPC fallback:", apiErr?.message || apiErr);
+  }
+
   try {
     const result = await supabase.rpc("place_order", {
       p_customer_name: (customerName || "Customer").trim(),
@@ -443,48 +668,9 @@ export async function saveOrder({
     });
 
     if (!result.error && result.data) {
-      if (finalPayStatus === "paid" && result.data.id) {
-        try {
-          await supabase.from("orders").update({ payment_status: "paid", txn_ref: txnRef }).eq("id", result.data.id);
-          result.data.payment_status = "paid";
-        } catch (e) {}
-      }
       return result.data;
     }
-  } catch (e) {
-    console.warn("[supabase] place_order RPC failed, falling back to backend API:", e);
-  }
-
-  // Fallback to backend /api/orders
-  try {
-    const headers = { "Content-Type": "application/json" };
-    if (cleanKey) headers["x-idempotency-key"] = cleanKey;
-
-    const res = await fetch(resolveApiUrl("/api/orders"), {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        customerName,
-        customerPhone,
-        items: p_items,
-        notes: taggedNotes,
-        latitude,
-        longitude,
-        landmark,
-        deliveryNotes,
-        orderType,
-        tableNumber,
-        tableZone,
-        paymentMethod: finalPayMethod,
-        paymentStatus: finalPayStatus,
-        txnRef,
-        idempotencyKey: cleanKey
-      })
-    });
-
-    const json = await res.json();
-    if (json.success && json.data) return json.data;
-    throw new Error(json.error || "Failed to place order");
+    throw new Error(result.error?.message || "Failed to place order");
   } catch (networkErr) {
     if (isOnlinePayment) {
       throw networkErr;
@@ -494,12 +680,18 @@ export async function saveOrder({
       customerName,
       customerPhone,
       items,
-      notes,
+      notes: taggedNotes,
       latitude,
       longitude,
       landmark,
+      deliveryAddress: resolvedDeliveryAddress,
+      delivery_address: resolvedDeliveryAddress,
       deliveryNotes,
       locationVerified,
+      distance_km: resolvedDistanceKm,
+      delivery_fee: resolvedDeliveryFee,
+      late_night_fee: resolvedLateNightFee,
+      user_id: resolvedUserId,
       orderType,
       tableNumber,
       tableZone,

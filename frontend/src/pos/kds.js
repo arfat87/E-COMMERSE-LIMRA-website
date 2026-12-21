@@ -515,7 +515,20 @@ export function renderKitchenPanel() {
   container.querySelectorAll('.kitchen-bump-served-btn').forEach(btn => {
     btn.addEventListener('click', async () => {
       const orderId = btn.dataset.id;
-      await updateKitchenOrderStatus(orderId, 'delivered', '✓ Order marked Served!');
+      const order = posState.getOrderById(orderId);
+      const isDineIn = Boolean(
+        order && (
+          order.table_number ||
+          String(order.order_type || '').toLowerCase().replace(/_/g, '-') === 'dine-in'
+        )
+      );
+      const isPaid = String(order?.payment_status || 'unpaid').toLowerCase() === 'paid';
+      // Never mark an unpaid dine-in order 'delivered' from KDS — that frees the table before bill settlement
+      if (isDineIn && !isPaid) {
+        await updateKitchenOrderStatus(orderId, 'ready', '🍽️ Food Ready/Served (Table stays active until bill is settled)');
+      } else {
+        await updateKitchenOrderStatus(orderId, 'delivered', '✓ Order marked Served!');
+      }
     });
   });
 

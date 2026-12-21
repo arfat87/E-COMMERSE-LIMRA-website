@@ -1,13 +1,22 @@
 import { supabase } from "./lib/supabase.js";
 import { authenticateUser, hasRequiredRole, hasSectionAccess } from "./lib/auth-middleware.js";
+import { applyCorsAndHandleOptions } from "./lib/api-response.js";
+
+const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
 function getTodayIstStartIso() {
-  const istOffsetMs = 5.5 * 60 * 60 * 1000;
-  const istDate = new Date(Date.now() + istOffsetMs).toISOString().slice(0, 10);
+  const istDate = new Date(Date.now() + IST_OFFSET_MS).toISOString().slice(0, 10);
   return `${istDate}T00:00:00.000+05:30`;
 }
 
+function getIstHour(isoTimestamp) {
+  const ms = new Date(isoTimestamp).getTime();
+  if (!Number.isFinite(ms)) return null;
+  return new Date(ms + IST_OFFSET_MS).getUTCHours();
+}
+
 export default async function handler(req, res) {
+  if (applyCorsAndHandleOptions(req, res)) return;
   if (req.method !== "GET") {
     return res.status(405).json({ success: false, error: "Method not allowed" });
   }
@@ -37,12 +46,17 @@ export default async function handler(req, res) {
       });
     }
 
-    // 1. Fetch Orders for analytics (strictly scoped to Today IST for daily-only cashiers)
+    // 1. Fetch Orders for analytics (strictly scoped to Today IST for daily-only cashiers, or optional from/to date range)
     let ordersQuery = supabase
       .from("orders")
       .select("id, total_amount, status, payment_status, order_type, created_at");
     if (!hasFullSales && hasDailyOnly) {
       ordersQuery = ordersQuery.gte("created_at", getTodayIstStartIso());
+    } else if (requestedScope === "daily") {
+      ordersQuery = ordersQuery.gte("created_at", getTodayIstStartIso());
+    } else {
+      if (req.query?.from) ordersQuery = ordersQuery.gte("created_at", String(req.query.from));
+      if (req.query?.to) ordersQuery = ordersQuery.lte("created_at", String(req.query.to));
     }
     const { data: allOrders, error: ordErr } = await ordersQuery.limit(5000);
 
@@ -59,6 +73,7 @@ export default async function handler(req, res) {
     const orderTypeMap = {};
     const paymentMap = {};
     const hourlyMap = {};
+    const activeOrderIds = [];
 
     for (const o of orders) {
       const amt = Number(o.total_amount) || 0;
@@ -76,6 +91,7 @@ export default async function handler(req, res) {
 
       if (status !== "cancelled") {
         grossRevenue += amt;
+        if (o.id) activeOrderIds.push(o.id);
 
         orderTypeMap[type] = orderTypeMap[type] || { _id: type, count: 0, revenue: 0 };
         orderTypeMap[type].count++;
@@ -86,10 +102,12 @@ export default async function handler(req, res) {
         paymentMap[payStatus].revenue += amt;
 
         if (o.created_at) {
-          const hour = new Date(o.created_at).getHours();
-          hourlyMap[hour] = hourlyMap[hour] || { _id: hour, orderCount: 0, revenue: 0 };
-          hourlyMap[hour].orderCount++;
-          hourlyMap[hour].revenue += amt;
+          const hour = getIstHour(o.created_at);
+          if (hour !== null) {
+            hourlyMap[hour] = hourlyMap[hour] || { _id: hour, orderCount: 0, revenue: 0 };
+            hourlyMap[hour].orderCount++;
+            hourlyMap[hour].revenue += amt;
+          }
         }
       }
     }
@@ -102,18 +120,24 @@ export default async function handler(req, res) {
     const paymentBreakdown = Object.values(paymentMap).sort((a, b) => b.count - a.count);
     const hourlyHeatmap = Object.values(hourlyMap).sort((a, b) => a._id - b._id);
 
-    // 2. Fetch Top Dishes
-    const { data: orderItems } = await supabase
-      .from("order_items")
-      .select("item_name, quantity, line_total")
-      .limit(1000);
-
+    // 2. Fetch Top Dishes strictly scoped to the fetched orders' date range
     const dishMap = {};
-    for (const it of orderItems || []) {
-      const name = it.item_name || "Item";
-      dishMap[name] = dishMap[name] || { _id: name, totalQuantity: 0, totalRevenue: 0 };
-      dishMap[name].totalQuantity += Number(it.quantity) || 1;
-      dishMap[name].totalRevenue += Number(it.line_total) || 0;
+    if (activeOrderIds.length > 0) {
+      const chunkSize = 250;
+      for (let i = 0; i < activeOrderIds.length; i += chunkSize) {
+        const idChunk = activeOrderIds.slice(i, i + chunkSize);
+        const { data: orderItems } = await supabase
+          .from("order_items")
+          .select("item_name, quantity, line_total")
+          .in("order_id", idChunk);
+
+        for (const it of orderItems || []) {
+          const name = it.item_name || "Item";
+          dishMap[name] = dishMap[name] || { _id: name, totalQuantity: 0, totalRevenue: 0 };
+          dishMap[name].totalQuantity += Number(it.quantity) || 1;
+          dishMap[name].totalRevenue += Number(it.line_total) || 0;
+        }
+      }
     }
     const topDishes = Object.values(dishMap)
       .sort((a, b) => b.totalQuantity - a.totalQuantity)

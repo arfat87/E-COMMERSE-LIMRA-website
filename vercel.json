@@ -28,7 +28,6 @@
     { "source": "/stock-user", "destination": "/portal.html" },
     { "source": "/table/qr-admin", "destination": "/table/qr-admin.html" },
     { "source": "/table", "destination": "/table/index.html" },
-    { "source": "/stock-manager", "destination": "/stock-manager/index.html" },
     { "source": "/(.*)", "destination": "/index.html" }
   ]
 }

@@ -1,9 +1,12 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { supabase } from "./lib/supabase.js";
 import { requireRole } from "./lib/auth-middleware.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import { applyCorsAndHandleOptions } from "./lib/api-response.js";
+
+const MENU_STORAGE_BUCKET = process.env.SUPABASE_MENU_BUCKET || "menu-images";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -88,32 +91,77 @@ export default async function handler(req, res) {
 
     const targetFileName = `${safeBase}_${Date.now()}${extension}`;
 
-    // Write to local disk when writable; on Vercel read-only serverless FS (EROFS/EACCES), fall back cleanly to inline data URL
+    // On Vercel (or read-only serverless FS), upload to Supabase Storage instead of stuffing base64 blobs into Postgres
     let publicUrl = `/uploads/menu/${targetFileName}`;
     let storageMode = "local_disk";
 
-    try {
-      if (process.env.VERCEL) {
-        throw Object.assign(new Error("Read-only serverless filesystem"), { code: "EROFS" });
+    const uploadToSupabaseStorage = async () => {
+      if (!supabase?.storage || typeof supabase.storage.from !== "function") {
+        throw new Error(
+          `Supabase Storage is not configured for bucket '${MENU_STORAGE_BUCKET}'. ` +
+          `Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and a public '${MENU_STORAGE_BUCKET}' bucket.`
+        );
       }
-      if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
-        fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
+      const storagePath = `menu/${targetFileName}`;
+      const { error: uploadError } = await supabase.storage
+        .from(MENU_STORAGE_BUCKET)
+        .upload(storagePath, buffer, {
+          contentType: mimeType,
+          upsert: true
+        });
+      if (uploadError) {
+        throw new Error(
+          `Supabase Storage upload failed for bucket '${MENU_STORAGE_BUCKET}': ${uploadError.message}. ` +
+          `Ensure the public '${MENU_STORAGE_BUCKET}' bucket exists and SUPABASE_SERVICE_ROLE_KEY is configured.`
+        );
       }
-      const publicPath = path.join(PUBLIC_UPLOADS_DIR, targetFileName);
-      fs.writeFileSync(publicPath, buffer);
+      const { data: pubData } = supabase.storage.from(MENU_STORAGE_BUCKET).getPublicUrl(storagePath);
+      if (!pubData?.publicUrl) {
+        throw new Error(`Supabase Storage did not return a public URL for '${storagePath}'.`);
+      }
+      return pubData.publicUrl;
+    };
 
+    if (process.env.VERCEL) {
       try {
-        if (fs.existsSync(DIST_UPLOADS_DIR)) {
-          const distPath = path.join(DIST_UPLOADS_DIR, targetFileName);
-          fs.writeFileSync(distPath, buffer);
+        publicUrl = await uploadToSupabaseStorage();
+        storageMode = "supabase_storage";
+      } catch (storageErr) {
+        console.error("[Upload API] Supabase Storage error on Vercel:", storageErr.message);
+        return res.status(503).json({
+          success: false,
+          error: storageErr.message
+        });
+      }
+    } else {
+      try {
+        if (!fs.existsSync(PUBLIC_UPLOADS_DIR)) {
+          fs.mkdirSync(PUBLIC_UPLOADS_DIR, { recursive: true });
         }
-      } catch {}
-    } catch (fsErr) {
-      if (fsErr?.code === "EROFS" || fsErr?.code === "EACCES" || fsErr?.code === "ENOENT" || process.env.VERCEL) {
-        publicUrl = `data:${mimeType};base64,${buffer.toString("base64")}`;
-        storageMode = "inline_data_url";
-      } else {
-        throw fsErr;
+        const publicPath = path.join(PUBLIC_UPLOADS_DIR, targetFileName);
+        fs.writeFileSync(publicPath, buffer);
+
+        try {
+          if (fs.existsSync(DIST_UPLOADS_DIR)) {
+            const distPath = path.join(DIST_UPLOADS_DIR, targetFileName);
+            fs.writeFileSync(distPath, buffer);
+          }
+        } catch {}
+      } catch (fsErr) {
+        if (fsErr?.code === "EROFS" || fsErr?.code === "EACCES" || fsErr?.code === "ENOENT") {
+          try {
+            publicUrl = await uploadToSupabaseStorage();
+            storageMode = "supabase_storage";
+          } catch (storageErr) {
+            console.error("[Upload API] Storage fallback failed:", storageErr.message);
+            return res.status(503).json({
+              success: false,
+              error: storageErr.message
+            });
+          }
+        } else {
+          throw fsErr;
+        }
       }
     }
 

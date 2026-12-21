@@ -30,6 +30,15 @@ export const API_ROUTES = {
   delivery: deliveryHandler,
   menu: menuHandler,
   orders: ordersHandler,
+  "print-silent": (req, res) => {
+    return res.status(501).json({
+      success: false,
+      error: {
+        code: "LOCAL_ONLY_ENDPOINT",
+        message: "Silent thermal printing (/api/print-silent) is only available on the local restaurant POS bridge (localhost:3000) or Electron desktop app."
+      }
+    });
+  },
   "razorpay-webhook": webhookHandler,
   rbac: rbacHandler,
   upload: uploadHandler,

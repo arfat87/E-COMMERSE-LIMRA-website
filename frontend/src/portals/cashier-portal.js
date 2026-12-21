@@ -1615,6 +1615,52 @@ export function mountCashierPortal({
     }
   };
 
+  // ── Realtime Customer Status Broadcast Helper (Bug 2) ─────────────────────
+  const publishCashierOrderStatusRealtime = async (ord, newStatus, { ticketStatus, deliveryStatus } = {}) => {
+    if (!ord?.id) return;
+    try {
+      const { supabase } = await import('../lib/supabase.js');
+      if (!supabase?.realtime?.publish) return;
+      const orderId = ord.id;
+      const orderNum = ord.order_number || String(orderId).slice(0, 6);
+      const cleanPhone = String(ord.customer_phone || '').replace(/\D/g, '').slice(-10);
+
+      await supabase.realtime.publish(`order-updates:${orderId}`, 'order_status_updated', {
+        order_id: orderId,
+        order_number: orderNum,
+        status: newStatus,
+        ticket_status: ticketStatus || ord.ticket_status || null,
+        delivery_status: deliveryStatus || ord.delivery_status || null,
+        updated_at: new Date().toISOString()
+      });
+
+      if (cleanPhone && cleanPhone !== '9999999999') {
+        const statusTitles = {
+          confirmed: ['Order Confirmed', `Your order #${orderNum} has been confirmed by the restaurant.`, 'order_confirmed'],
+          preparing: ['Preparing Your Order', `The kitchen is preparing your order #${orderNum}.`, 'order_preparing'],
+          ready: ['Order Ready', `Your order #${orderNum} is ready!`, 'order_ready'],
+          delivered: ['Order Completed', `Your order #${orderNum} has been completed.`, 'order_delivered'],
+          cancelled: ['Order Cancelled', `Your order #${orderNum} has been cancelled.`, 'order_rejected']
+        };
+        const [title, message, notifType] = statusTitles[String(newStatus || '').toLowerCase()] || [
+          'Order Updated',
+          `Your order #${orderNum} status is now ${newStatus}.`,
+          'order_status'
+        ];
+        await supabase.realtime.publish(`customer-notifications:${cleanPhone}`, 'notification_created', {
+          title,
+          message,
+          order_id: orderId,
+          status: newStatus,
+          type: notifType,
+          created_at: new Date().toISOString()
+        });
+      }
+    } catch (rtErr) {
+      console.warn('[Cashier Realtime Publish Warning]:', rtErr?.message || rtErr);
+    }
+  };
+
   // ── Thermal Printing Helpers (WS / Silent Bridge + Admin-Exact 80mm Iframe Fallback) ──
   const sendSingleEscPosJob = async ({ order, items, type }) => {
     const rawBuffer =
@@ -1638,37 +1684,73 @@ export function mountCashierPortal({
       },
       async (queuedJob) => {
         if (state.printerSettings?.direct_print_enabled) {
-          // 1. Best-effort local hardware daemon ws://127.0.0.1:3000 (non-blocking 600ms timeout)
+          const uniqueJobId = `${queuedJob.orderNumber || 'COUNTER'}_${queuedJob.type}_${queuedJob.id}`;
+          const plainText = stripEscPosControls(queuedJob.payload);
+          let htmlDoc = null;
+          try {
+            const { qrDataUrl, reviewQrDataUrl } = await resolveThermalQrAssets({
+              order,
+              items,
+              type,
+              printerSettings: state.printerSettings
+            });
+            htmlDoc = buildPrintableThermalHtml({
+              order,
+              items,
+              type,
+              printerSettings: state.printerSettings,
+              qrDataUrl,
+              reviewQrDataUrl
+            });
+          } catch {}
+
+          // 1. Local hardware daemon ws://127.0.0.1:3000 with explicit ack (2.5s timeout)
           if (typeof WebSocket !== 'undefined') {
             const sent = await new Promise((resolve) => {
               let done = false;
+              let ws = null;
+              const finish = (ok) => {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                try { ws?.close(); } catch {}
+                resolve(ok);
+              };
+              const timer = setTimeout(() => finish(false), 2500);
               try {
-                const ws = new WebSocket('ws://127.0.0.1:3000');
-                const timer = setTimeout(() => {
-                  if (!done) {
-                    done = true;
-                    try { ws.close(); } catch {}
-                    resolve(false);
-                  }
-                }, 600);
+                ws = new WebSocket('ws://127.0.0.1:3000');
                 ws.onopen = () => {
-                  ws.send(JSON.stringify({ type: queuedJob.type, raw: queuedJob.payload }));
-                  clearTimeout(timer);
-                  if (!done) {
-                    done = true;
-                    ws.close();
-                    resolve(true);
+                  try {
+                    ws.send(JSON.stringify({
+                      action: 'print',
+                      type: queuedJob.type,
+                      jobId: uniqueJobId,
+                      escposText: queuedJob.payload,
+                      html: htmlDoc,
+                      plainText,
+                      printerName: state.printerSettings?.printer_name || 'RP3200 plus(U) 1',
+                      paperWidth
+                    }));
+                  } catch {
+                    finish(false);
                   }
                 };
-                ws.onerror = () => {
-                  clearTimeout(timer);
-                  if (!done) {
-                    done = true;
-                    resolve(false);
+                ws.onmessage = (event) => {
+                  try {
+                    const ack = JSON.parse(String(event?.data || '{}'));
+                    if (ack && (ack.ok === true || ack.success === true)) {
+                      finish(true);
+                    } else {
+                      finish(false);
+                    }
+                  } catch {
+                    finish(false);
                   }
                 };
+                ws.onerror = () => finish(false);
+                ws.onclose = () => finish(false);
               } catch {
-                resolve(false);
+                finish(false);
               }
             });
             if (sent) {
@@ -1679,31 +1761,19 @@ export function mountCashierPortal({
 
           // 2. Fallback to local silent HTTP spooler (/api/print-silent) when running with local server
           try {
-            const { qrDataUrl, reviewQrDataUrl } = await resolveThermalQrAssets({
-              order,
-              items,
-              type,
-              printerSettings: state.printerSettings
-            });
-            const htmlDoc = buildPrintableThermalHtml({
-              order,
-              items,
-              type,
-              printerSettings: state.printerSettings,
-              qrDataUrl,
-              reviewQrDataUrl
-            });
             const silentRes = await staffFetch('/api/print-silent', {
               method: 'POST',
               body: {
                 html: htmlDoc,
                 escposText: queuedJob.payload,
+                plainText,
+                type: queuedJob.type,
                 printerName: state.printerSettings?.printer_name || 'RP3200 plus(U) 1',
                 paperWidth,
-                jobId: queuedJob.orderNumber
+                jobId: uniqueJobId
               }
             });
-            if (silentRes && silentRes.success !== false) {
+            if (silentRes && (silentRes.ok === true || silentRes.success !== false)) {
               spooledToBridge = true;
               return { success: true, spooled: true };
             }
@@ -1891,7 +1961,7 @@ export function mountCashierPortal({
             }
             toast(`Authorized by ${res.staff.name || staffRole}`);
             closeModal();
-            if (typeof onVerified === 'function') onVerified(res.staff);
+            if (typeof onVerified === 'function') onVerified({ ...res.staff, _verifiedPin: pin });
           } catch (e) {
             errEl.textContent = e.message || 'PIN verification failed.';
             errEl.classList.remove('lp-hidden');
@@ -2601,11 +2671,13 @@ export function mountCashierPortal({
           renderActiveTabBody();
           await refreshOrdersAndTabs();
           // Create Bill & Settle auto-prints KOT first, then Customer Bill
+          await publishCashierOrderStatusRealtime(receiptOrder, 'delivered', { ticketStatus: 'CLOSED' });
           await dispatchToPrintQueue({
             order: receiptOrder,
             items: itemsForPrint,
             type: 'KOT_AND_BILL',
-            title: `KOT & Receipt #${receiptOrder.order_number}`
+            title: `KOT & Receipt #${receiptOrder.order_number}`,
+            forceBrowserPrint: true
           });
         } catch (e) {
           toast(e.message || 'Settlement failed', true);
@@ -4139,6 +4211,7 @@ export function mountCashierPortal({
                 closeModal();
                 toast(`✅ Hold Order #${orderNum} settled (${paymentMethod.toUpperCase()}) · Printing Bill…`);
                 await refreshOrdersAndTabs();
+                await publishCashierOrderStatusRealtime(settled || ord, 'delivered', { ticketStatus: 'CLOSED' });
                 await dispatchToPrintQueue({
                   order: {
                     ...(settled || ord),
@@ -4153,7 +4226,8 @@ export function mountCashierPortal({
                   },
                   items: saved.activeItems,
                   type: 'BILL',
-                  title: `Customer Bill #${orderNum}`
+                  title: `Customer Bill #${orderNum}`,
+                  forceBrowserPrint: true
                 });
               } catch (err) {
                 toast(err?.message || 'Settlement failed', true);
@@ -4444,6 +4518,7 @@ export function mountCashierPortal({
               closeModal();
               toast(`✅ Hold Order #${ord.order_number || ''} confirmed & settled (${paymentMethod.toUpperCase()}) · Printing Bill…`);
               await refreshOrdersAndTabs();
+              await publishCashierOrderStatusRealtime(settled || ord, 'delivered', { ticketStatus: 'CLOSED' });
               await dispatchToPrintQueue({
                 order: {
                   ...(settled || ord),
@@ -4456,7 +4531,8 @@ export function mountCashierPortal({
                 },
                 items: activeItems,
                 type: 'BILL',
-                title: `Customer Bill #${ord.order_number || ''}`
+                title: `Customer Bill #${ord.order_number || ''}`,
+                forceBrowserPrint: true
               });
             } catch (e) {
               toast(e.message || 'Failed to settle held order', true);
@@ -4500,10 +4576,15 @@ export function mountCashierPortal({
                 method: 'PATCH',
                 body: {
                   id: ord.id,
+                  action: 'void',
                   status: 'cancelled',
                   payment_status: 'refunded',
                   ticket_status: 'CANCELLED',
-                  notes: `${ord.notes || ''} [REFUNDED] ${pinTag} [REASON: ${reason}]`.trim()
+                  reason,
+                  ...(authorizedBy?._verifiedPin ? { manager_pin: authorizedBy._verifiedPin } : {}),
+                  ...(authorizedBy?.id ? { authorized_by_staff_id: authorizedBy.id } : {}),
+                  notes: `${ord.notes || ''} [REFUNDED] ${pinTag} [REASON: ${reason}]`.trim(),
+                  idempotencyKey: makeIdempotencyKey('refund')
                 }
               });
               closeModal();
@@ -5111,7 +5192,8 @@ export function mountCashierPortal({
         if (!ord) return;
         btn.disabled = true;
         try {
-          await staffFetch('/api/orders', { method: 'PATCH', body: { id: ord.id, status: 'confirmed' } });
+          const updatedOrd = await staffFetch('/api/orders', { method: 'PATCH', body: { id: ord.id, status: 'confirmed' } });
+          await publishCashierOrderStatusRealtime(updatedOrd || ord, 'confirmed');
           toast(`Order #${ord.order_number} confirmed!`);
           await refreshOrdersAndTabs();
           if (allowed('cashier.kot_print')) {
@@ -5146,7 +5228,7 @@ export function mountCashierPortal({
               const reason = String(modal.querySelector('#cp-cancel-reason')?.value || '').trim();
               if (reason.length < 3) return toast('Enter a valid reason (min 3 chars).', true);
               try {
-                await staffFetch('/api/orders', {
+                const cancelledOrd = await staffFetch('/api/orders', {
                   method: 'PATCH',
                   body: {
                     id: ord.id,
@@ -5155,6 +5237,7 @@ export function mountCashierPortal({
                     notes: `${ord.notes || ''} [CANCEL_REASON: ${reason}]`.trim()
                   }
                 });
+                await publishCashierOrderStatusRealtime(cancelledOrd || ord, 'cancelled', { ticketStatus: 'CANCELLED' });
                 closeModal();
                 toast(`Order #${ord.order_number} cancelled.`);
                 await refreshOrdersAndTabs();

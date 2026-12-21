@@ -1,11 +1,14 @@
 import { randomBytes } from "node:crypto";
-import { supabase } from "./lib/supabase.js";
+import { supabase, SUPABASE_SERVICE_KEY, IS_TEST_MODE, IS_DATABASE_SANDBOX_ACTIVE } from "./lib/supabase.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
 import {
   authenticateUser,
+  requireOwnerOrAdmin,
+  canManageRole,
   hasRequiredRole,
   isStaffBackendRole,
   normalizeBackendRole,
+  lookupRoleRecord,
   isMissingSchemaError,
   DEFAULT_ROLE_SECTION_TOGGLES,
   DEFAULT_CASHIER_GUARDRAILS,
@@ -67,24 +70,24 @@ export default async function handler(req, res) {
   }
 
   try {
-    const auth = await authenticateUser(req);
-    if (!auth.user) {
-      return sendError(req, res, {
-        status: 401,
-        code: "UNAUTHORIZED",
-        message: auth.error || "Authentication required."
-      });
-    }
-
-    if (!isStaffBackendRole(auth.role)) {
-      return sendError(req, res, {
-        status: 403,
-        code: "FORBIDDEN",
-        message: "Staff authorization required."
-      });
-    }
-
     if (req.method === "GET") {
+      const auth = await authenticateUser(req);
+      if (!auth.user) {
+        return sendError(req, res, {
+          status: 401,
+          code: "UNAUTHORIZED",
+          message: auth.error || "Authentication required."
+        });
+      }
+
+      if (!isStaffBackendRole(auth.role)) {
+        return sendError(req, res, {
+          status: 403,
+          code: "FORBIDDEN",
+          message: "Staff authorization required."
+        });
+      }
+
       const resolvedToggles = auth.sectionToggles || resolveEffectiveSectionToggles(auth.role);
       const cashierGuardrails =
         auth.cashierGuardrails ||
@@ -178,14 +181,8 @@ export default async function handler(req, res) {
 
     // ── Master User Creator: POST { action: "create_staff" } (Owner / Admin only) ──
     if (req.method === "POST") {
-      // Strict check (hasRequiredRole is hierarchical and would let Managers through).
-      if (!["owner", "admin"].includes(normalizeBackendRole(auth.role))) {
-        return sendError(req, res, {
-          status: 403,
-          code: "FORBIDDEN",
-          message: "Only Owner or Administrator can create staff users."
-        });
-      }
+      const auth = await requireOwnerOrAdmin(req, res);
+      if (!auth) return;
 
       const body = req.body || {};
       if (String(body.action || "").trim().toLowerCase() !== "create_staff") {
@@ -215,12 +212,21 @@ export default async function handler(req, res) {
           message: `Role must be one of: ${[...STAFF_ASSIGNABLE_ROLES].join(", ")}.`
         });
       }
-      // Only an Owner can mint another Owner / Admin.
-      if (["owner", "admin"].includes(role) && normalizeBackendRole(auth.role) !== "owner") {
+      // Enforce strict hierarchy: only Owner can create Owner or Administrator accounts.
+      if (!canManageRole(auth.role, role)) {
         return sendError(req, res, {
           status: 403,
           code: "FORBIDDEN",
           message: "Only the Owner can create Owner or Administrator accounts."
+        });
+      }
+
+      if (!IS_TEST_MODE && !IS_DATABASE_SANDBOX_ACTIVE && !SUPABASE_SERVICE_KEY) {
+        return sendError(req, res, {
+          status: 503,
+          code: "SERVICE_ROLE_KEY_MISSING",
+          message:
+            "SUPABASE_SERVICE_ROLE_KEY is not configured on the server. Set SUPABASE_SERVICE_ROLE_KEY in your environment variables to create staff accounts."
         });
       }
 
@@ -248,6 +254,10 @@ export default async function handler(req, res) {
         return sendError(req, res, { status: 409, code: "STAFF_EXISTS", message: "A staff account with this email already exists." });
       }
 
+      // Resolve canonical role_id from public.roles so PIN login & permission joins work
+      const matchedRoleRow = await lookupRoleRecord(supabase, { roleName: role });
+      const resolvedRoleId = matchedRoleRow?.id || null;
+
       let authUserId = null;
       const { data: created, error: createErr } = await supabase.auth.admin.createUser({
         email,
@@ -270,6 +280,7 @@ export default async function handler(req, res) {
         name,
         phone,
         role,
+        ...(resolvedRoleId ? { role_id: resolvedRoleId } : {}),
         shift: shift || undefined,
         status: "on_duty",
         is_active: true,
@@ -279,12 +290,15 @@ export default async function handler(req, res) {
       let { data: staffRow, error: insErr } = await supabase
         .from("admin_users")
         .insert(insertRow)
-        .select("id, user_id, email, name, phone, role, shift, status, is_active, section_overrides, created_at")
+        .select("id, user_id, email, name, phone, role, role_id, shift, status, is_active, section_overrides, created_at")
         .maybeSingle();
 
       if (insErr && isMissingSchemaError(insErr)) {
         const legacyRow = { ...insertRow };
         delete legacyRow.section_overrides;
+        if (/role_id/i.test(String(insErr.message || ""))) {
+          delete legacyRow.role_id;
+        }
         const retry = await supabase
           .from("admin_users")
           .insert(legacyRow)
@@ -311,13 +325,8 @@ export default async function handler(req, res) {
     }
 
     if (req.method === "PATCH" || req.method === "PUT") {
-      if (!hasRequiredRole(auth.role, ["owner", "admin"])) {
-        return sendError(req, res, {
-          status: 403,
-          code: "FORBIDDEN",
-          message: "Only Owner or Administrator can modify RBAC roles or section toggles."
-        });
-      }
+      const auth = await requireOwnerOrAdmin(req, res);
+      if (!auth) return;
 
       const body = req.body || {};
       const {
@@ -436,6 +445,30 @@ export default async function handler(req, res) {
         });
       }
 
+      // Fetch target staff record to enforce hierarchy (forbid non-owner from mutating owner/admin accounts)
+      let targetStaff = null;
+      try {
+        const { data: existingTarget, error: targetErr } = await supabase
+          .from("admin_users")
+          .select("id, role, role_id, email")
+          .eq("id", staffId)
+          .maybeSingle();
+        if (!targetErr && existingTarget) {
+          targetStaff = existingTarget;
+        }
+      } catch {}
+
+      if (targetStaff) {
+        const currentTargetRole = normalizeBackendRole(targetStaff.role);
+        if (currentTargetRole && !canManageRole(auth.role, currentTargetRole)) {
+          return sendError(req, res, {
+            status: 403,
+            code: "FORBIDDEN",
+            message: `Forbidden. Role '${auth.role}' cannot modify a '${currentTargetRole}' account.`
+          });
+        }
+      }
+
       const staffPatch = { updated_at: new Date().toISOString() };
       if (cleanOverrides) {
         if (Object.prototype.hasOwnProperty.call(cleanOverrides, "cashier.pos_billing")) {
@@ -443,7 +476,28 @@ export default async function handler(req, res) {
         }
         staffPatch.section_overrides = cleanOverrides;
       }
-      if (role !== undefined) staffPatch.role = normalizeBackendRole(role) || String(role).trim();
+      if (role !== undefined) {
+        const nextRole = normalizeBackendRole(role);
+        if (!nextRole || !STAFF_ASSIGNABLE_ROLES.has(nextRole)) {
+          return sendError(req, res, {
+            status: 400,
+            code: "INVALID_ROLE",
+            message: `Role must be one of: ${[...STAFF_ASSIGNABLE_ROLES].join(", ")}.`
+          });
+        }
+        if (!canManageRole(auth.role, nextRole)) {
+          return sendError(req, res, {
+            status: 403,
+            code: "FORBIDDEN",
+            message: `Forbidden. Only the Owner can assign the '${nextRole}' role.`
+          });
+        }
+        staffPatch.role = nextRole;
+        const matchedRoleRow = await lookupRoleRecord(supabase, { roleName: nextRole });
+        if (matchedRoleRow?.id) {
+          staffPatch.role_id = matchedRoleRow.id;
+        }
+      }
       if (isActive !== undefined) staffPatch.is_active = Boolean(isActive);
       if (shift !== undefined) staffPatch.shift = String(shift).trim().slice(0, 80);
       if (phone !== undefined) staffPatch.phone = String(phone).trim().slice(0, 30);

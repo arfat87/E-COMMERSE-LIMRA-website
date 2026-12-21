@@ -1,4 +1,5 @@
 import { supabase as insforge } from './supabase.js';
+import { resolveApiUrl } from './api-base.js';
 
 export const PaymentService = {
   /**
@@ -89,6 +90,53 @@ export const PaymentService = {
         created_at: new Date().toISOString()
       });
     }
+  },
+
+  /**
+   * Creates an authoritative Razorpay gateway order bound to an existing internal order_id.
+   * Never trusts client-side tampered totals when order_id is provided.
+   */
+  async createRazorpayOrder({ orderId, items, amount, customerPhone, receipt } = {}) {
+    const res = await fetch(resolveApiUrl('/api/create-order'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...(orderId ? { order_id: orderId } : {}),
+        ...(Array.isArray(items) ? { items } : {}),
+        ...(amount !== undefined ? { amount } : {}),
+        ...(customerPhone ? { customerPhone } : {}),
+        ...(receipt ? { receipt } : {}),
+        currency: 'INR'
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || 'Failed to initialize Razorpay payment order.');
+    }
+    return data;
+  },
+
+  /**
+   * Verifies Razorpay signature + gateway captured amount strictly on the backend.
+   * Fails closed — never marks paid if server verification fails.
+   */
+  async verifyRazorpayPayment({ razorpay_order_id, razorpay_payment_id, razorpay_signature, order_id, amount } = {}) {
+    const res = await fetch(resolveApiUrl('/api/verify-payment'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        razorpay_order_id,
+        razorpay_payment_id,
+        razorpay_signature,
+        ...(order_id ? { order_id } : {}),
+        ...(amount !== undefined ? { amount } : {})
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data?.success) {
+      throw new Error(data?.error || 'Payment verification failed on server.');
+    }
+    return data;
   },
 
   /**
