@@ -11,6 +11,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = process.env.PORT || 3000;
+const HOST = process.env.HOST || "127.0.0.1";
 
 // Resolve static dist directory from frontend/dist
 const CANDIDATE_DIST_DIRS = [
@@ -430,14 +431,14 @@ wss.on("connection", (ws, req) => {
   });
 });
 
-server.listen(PORT, async () => {
+server.listen(PORT, HOST, async () => {
   console.log(`\n==================================================`);
   console.log(`🚀 LIMRA RESTAURANT — BACKEND API SERVER RUNNING`);
-  console.log(`📍 Local URL:       http://localhost:${PORT}`);
-  console.log(`🖨️ Thermal Bridge: ws://127.0.0.1:${PORT} (TVS RP 3200 Plus)`);
-  console.log(`📊 Admin Login:     http://localhost:${PORT}/admin-login.html`);
-  console.log(`🍽️ Table Order:     http://localhost:${PORT}/table/index.html`);
-  console.log(`📦 Stock Inventory: http://localhost:${PORT}/admin.html#panel-stock`);
+  console.log(`📍 Local URL:       http://${HOST}:${PORT}`);
+  console.log(`🖨️ Thermal Bridge: ws://${HOST}:${PORT} (TVS RP 3200 Plus)`);
+  console.log(`📊 Admin Login:     http://${HOST}:${PORT}/admin-login.html`);
+  console.log(`🍽️ Table Order:     http://${HOST}:${PORT}/table/index.html`);
+  console.log(`📦 Stock Inventory: http://${HOST}:${PORT}/admin.html#panel-stock`);
   console.log(`==================================================\n`);
 
   try {

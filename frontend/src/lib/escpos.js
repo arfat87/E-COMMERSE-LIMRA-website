@@ -117,14 +117,18 @@ export function buildEscPosBill(order = {}, items = [], settings = {}, options =
   }
 
   let contactLine = '';
+  const gstin = order.gstin || settings.restaurant_gstin || settings.gstin || '';
+  const fssai = order.fssai || settings.restaurant_fssai || settings.fssai || '';
+  const sacCode = order.sac_code || settings.sac_code || '996331';
   if (settings.restaurant_phone) contactLine += `Tel: ${settings.restaurant_phone} `;
-  if (settings.restaurant_gstin) contactLine += `GSTIN: ${settings.restaurant_gstin}`;
+  if (gstin) contactLine += `GSTIN: ${gstin}`;
   if (contactLine) {
     wrapText(contactLine.trim(), width).forEach(l => { out += l + COMMANDS.LINE_FEED; });
   }
-  if (settings.restaurant_fssai) {
-    out += `FSSAI: ${settings.restaurant_fssai}` + COMMANDS.LINE_FEED;
+  if (fssai) {
+    out += `FSSAI: ${fssai}` + COMMANDS.LINE_FEED;
   }
+  out += `SAC: ${sacCode}` + COMMANDS.LINE_FEED;
 
   if (isReprint) {
     out += doubleSeparator + COMMANDS.LINE_FEED;
@@ -154,10 +158,14 @@ export function buildEscPosBill(order = {}, items = [], settings = {}, options =
   // 4. Order Metadata
   out += COMMANDS.ALIGN_LEFT;
   const ordNo = order.order_number ? `#${order.order_number}` : '—';
+  const invoiceNo = order.invoice_number ? String(order.invoice_number) : '';
   const orderDate = new Date(order.created_at || Date.now()).toLocaleString('en-IN', {
     day: '2-digit', month: 'short', year: '2-digit', hour: '2-digit', minute: '2-digit', hour12: true
   });
   out += formatTwoColumns(`Bill: ${ordNo}`, orderDate, width) + COMMANDS.LINE_FEED;
+  if (invoiceNo) {
+    out += formatTwoColumns(`Inv: ${invoiceNo}`, `SAC: ${sacCode}`, width) + COMMANDS.LINE_FEED;
+  }
   if (order.customer_name) {
     const custPhone = order.customer_phone ? ` (${order.customer_phone})` : '';
     out += `Guest: ${order.customer_name}${custPhone}`.slice(0, width) + COMMANDS.LINE_FEED;

@@ -36,14 +36,23 @@
     }
   },
   "workspaces": [
+    "packages/*",
+    "apps/*",
     "frontend",
     "backend"
   ],
+  "overrides": {
+    "cross-spawn": "^7.1.2"
+  },
   "scripts": {
     "dev": "node scripts/run-dev.mjs",
+    "dev:api": "npm run dev --workspace=@limra/api",
+    "dev:web": "npm run dev --workspace=@limra/web",
     "dev:frontend": "npm run dev --prefix frontend",
     "dev:backend": "npm run dev --prefix backend",
-    "build": "npm run build --prefix frontend && node -e \"import('fs').then(fs => fs.cpSync('frontend/dist', 'dist', { recursive: true }))\"",
+    "typecheck": "tsc -b tsconfig.json",
+    "lint:boundaries": "node scripts/check-module-boundaries.mjs",
+    "build": "npm run build --workspace=@limra/shared && npm run typecheck && npm run build --workspace=@limra/web && node scripts/sync-dist.mjs",
     "deploy:insforge": "npm run build && node scripts/deploy.mjs",
     "migrate:supabase": "node scripts/migrate-to-supabase.mjs",
     "start": "npm run start --prefix backend",
@@ -59,18 +68,23 @@
     "@capacitor/android": "^8.5.2",
     "@capacitor/cli": "^8.5.2",
     "@capacitor/core": "^8.5.2",
+    "@types/node": "^22.14.0",
     "electron": "^44.4.3",
     "electron-builder": "^26.15.3",
-    "vite": "^6.3.5"
+    "typescript": "^5.8.2",
+    "vite": "^6.4.6"
   },
   "dependencies": {
-    "@insforge/sdk": "^1.5.2",
+    "@hono/node-server": "^1.14.0",
+    "@hono/zod-openapi": "^1.7.0",
     "@supabase/supabase-js": "^2.112.4",
     "@tailwindcss/vite": "^4.3.0",
     "chart.js": "^4.5.1",
     "dotenv": "^17.4.2",
+    "hono": "^4.13.18",
     "qrcode": "^1.5.4",
     "razorpay": "^2.9.6",
-    "tailwindcss": "^4.3.0"
+    "tailwindcss": "^4.3.0",
+    "zod": "^4.0.0"
   }
 }

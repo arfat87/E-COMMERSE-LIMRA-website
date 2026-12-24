@@ -255,12 +255,15 @@ describe("Sprint #53: Distance Delivery Pricing (₹10/km + Late-Night IST) & Ad
     assert.equal(normalizeWebsiteMedia({ hero_bg_url: "javascript:alert(1)" }).hero_bg_url, DEFAULT_WEBSITE_MEDIA.hero_bg_url);
   });
 
-  it("5. Vercel vs Local parity: unified api/index.js routes /api/upload & /api/upload-image within Hobby 12-function limit and upload.js enforces Supabase Storage (503 when unconfigured, never inline base64) on Vercel", async () => {
+  it("5. Vercel vs Local parity: sole api/index.ts & apps/api/src/app.ts mount /api/upload & /api/upload-image within Hobby 12-function limit and upload enforces Supabase Storage (503 when unconfigured, never inline base64) on Vercel", async () => {
     const apiFiles = fs.readdirSync(path.join(ROOT_DIR, "api")).filter((f) => /\.(js|mjs|cjs|ts)$/i.test(f));
-    assert.ok(apiFiles.length <= 12, `api/ must stay <= 12 functions for Vercel Hobby plan (found ${apiFiles.length})`);
-    const routerSrc = fs.readFileSync(path.join(ROOT_DIR, "api/index.js"), "utf8");
-    assert.ok(routerSrc.includes("../backend/api/upload.js"), "api/index.js must statically import backend/api/upload.js");
-    assert.ok(routerSrc.includes("upload:") && routerSrc.includes('"upload-image":'), "api/index.js must register both upload and upload-image routes");
+    assert.equal(apiFiles.length, 1, `api/ must contain sole index.ts function (found ${apiFiles.join(", ")})`);
+    assert.equal(apiFiles[0], "index.ts", "api/index.ts must be the sole Vercel serverless function");
+    const routerSrc = fs.readFileSync(path.join(ROOT_DIR, "api/index.ts"), "utf8");
+    assert.ok(routerSrc.includes("../apps/api/src/app"), "api/index.ts must import apps/api/src/app");
+    const appSrc = fs.readFileSync(path.join(ROOT_DIR, "apps/api/src/app.ts"), "utf8");
+    assert.ok(appSrc.includes("./routes/upload"), "apps/api/src/app.ts must import ./routes/upload");
+    assert.ok(appSrc.includes('"/api/upload"') && appSrc.includes('"/api/upload-image"'), "apps/api/src/app.ts must mount both /api/upload and /api/upload-image");
     const serverSrc = fs.readFileSync(path.join(ROOT_DIR, "backend/server.js"), "utf8");
     assert.ok(serverSrc.includes('"/api/upload"'), "server.js must mount /api/upload");
     assert.ok(serverSrc.includes('"/api/upload-image"'), "server.js must mount /api/upload-image");

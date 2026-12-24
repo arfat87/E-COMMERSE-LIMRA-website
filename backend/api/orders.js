@@ -1,4 +1,4 @@
-import { supabase } from "./lib/supabase.js";
+import { supabase, IS_DATABASE_SANDBOX_ACTIVE } from "./lib/supabase.js";
 import { authenticateUser, isStaffBackendRole, normalizeBackendRole } from "./lib/auth-middleware.js";
 import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
@@ -34,6 +34,19 @@ if (Array.isArray(legacyMenuItems)) {
 
 const BILLING_SETTLE_ROLES = new Set(["owner", "admin", "manager", "cashier"]);
 const VALID_DELIVERY_STATUSES = new Set(["assigned", "accepted", "picked_up", "out_for_delivery", "delivered"]);
+const HOLD_SETTLE_PAYMENT_METHODS = new Set(["cash", "upi", "card", "mixed"]);
+const SAC_RESTAURANT_SERVICE = "996331";
+let legacyInvoiceSeq = 0;
+
+function formatLegacyFyInvoiceNumber(date = new Date()) {
+  const ist = new Date(date.getTime() + 330 * 60 * 1000);
+  const year = ist.getUTCFullYear();
+  const month = ist.getUTCMonth() + 1;
+  const fyStart = month >= 4 ? year : year - 1;
+  const fy = `${String(fyStart % 100).padStart(2, "0")}-${String((fyStart + 1) % 100).padStart(2, "0")}`;
+  legacyInvoiceSeq += 1;
+  return `LIM/${fy}/${String(legacyInvoiceSeq).padStart(4, "0")}`;
+}
 
 function generateOrderNumber() {
   return Math.floor(100000 + Math.random() * 900000);
@@ -691,6 +704,9 @@ export default async function handler(req, res) {
 
       const assignedOrderNumber = (isSubsequentRound && activeParentOrder) ? activeParentOrder.order_number : orderNumber;
 
+      const initialInvoiceNumber =
+        cleanPayStatus === "paid" && IS_DATABASE_SANDBOX_ACTIVE ? formatLegacyFyInvoiceNumber() : null;
+
       const orderInsertPayload = {
         id: orderUuid,
         order_number: assignedOrderNumber,
@@ -703,6 +719,8 @@ export default async function handler(req, res) {
         taxable_amount: billing.taxableAmount,
         cgst_amount: billing.cgstAmt,
         sgst_amount: billing.sgstAmt,
+        sac_code: SAC_RESTAURANT_SERVICE,
+        ...(initialInvoiceNumber ? { invoice_number: initialInvoiceNumber } : {}),
         delivery_fee: billing.deliveryFee,
         distance_km: computedDistanceKm,
         late_night_fee: computedLateNightFee,
@@ -744,6 +762,8 @@ export default async function handler(req, res) {
           ordErr.message.includes("late_night_fee") ||
           ordErr.message.includes("delivery_address") ||
           ordErr.message.includes("location_verified") ||
+          ordErr.message.includes("sac_code") ||
+          ordErr.message.includes("invoice_number") ||
           ordErr.code === "PGRST204")
       ) {
         if (ordErr.message.includes("ticket_status")) delete orderInsertPayload.ticket_status;
@@ -751,6 +771,8 @@ export default async function handler(req, res) {
         if (ordErr.message.includes("distance_km") || ordErr.code === "PGRST204") delete orderInsertPayload.distance_km;
         if (ordErr.message.includes("late_night_fee") || ordErr.code === "PGRST204") delete orderInsertPayload.late_night_fee;
         if (ordErr.message.includes("delivery_address") || ordErr.code === "PGRST204") delete orderInsertPayload.delivery_address;
+        if (ordErr.message.includes("sac_code") || ordErr.code === "PGRST204") delete orderInsertPayload.sac_code;
+        if (ordErr.message.includes("invoice_number") || ordErr.code === "PGRST204") delete orderInsertPayload.invoice_number;
         if (ordErr.message.includes("location_verified")) delete orderInsertPayload.location_verified;
         const retryInsert = await supabase.from("orders").insert([orderInsertPayload]).select();
         ordData = retryInsert.data;
@@ -861,6 +883,8 @@ export default async function handler(req, res) {
         data: {
           id: orderUuid,
           order_number: assignedOrderNumber,
+          invoice_number: (Array.isArray(ordData) && ordData[0]?.invoice_number) || initialInvoiceNumber,
+          sac_code: SAC_RESTAURANT_SERVICE,
           customer_name: finalCustomerName,
           customer_phone: finalCustomerPhone,
           order_type: cleanType,
@@ -1360,9 +1384,33 @@ export default async function handler(req, res) {
         }
       }
 
+      // Mandatory Hold-Bill Cash vs Online/UPI Gate:
+      // HOLD -> CLOSED/PAID MUST explicitly provide payment_method in ['cash','upi','card','mixed'] AND payment_confirmed_by_cashier === true
+      const currentIsHold =
+        String(currentOrder.ticket_status || "").toUpperCase() === "HOLD" ||
+        String(currentOrder.status || "").toLowerCase() === "hold";
+      const targetTicketUpper = String(ticket_status || "").toUpperCase().trim();
+      const targetPayClean = payment_status ? sanitizePaymentStatus(payment_status) : "";
+      const isHoldSettlement =
+        currentIsHold &&
+        (targetTicketUpper === "CLOSED" || targetTicketUpper === "PAID" || targetPayClean === "paid");
+
+      if (isHoldSettlement) {
+        const rawPm = String(req.body?.payment_method || "").toLowerCase().trim();
+        const normPm = rawPm === "online" ? "upi" : rawPm;
+        if (!HOLD_SETTLE_PAYMENT_METHODS.has(normPm) || req.body?.payment_confirmed_by_cashier !== true) {
+          return res.status(400).json({
+            success: false,
+            code: "PAYMENT_CONFIRMATION_REQUIRED",
+            error:
+              "Cashier must explicitly select payment_method (cash, upi, card, or mixed) and set payment_confirmed_by_cashier: true to settle a held order."
+          });
+        }
+      }
+
       // Concurrency Control for Final Bill Settlement (Prevents two cashiers from settling the same order)
-      const isSettling = (ticket_status === "CLOSED" || sanitizePaymentStatus(payment_status) === "paid") &&
-                         (status === "delivered" || currentOrder.status === "delivered" || ticket_status === "CLOSED");
+      const isSettling = (targetTicketUpper === "CLOSED" || targetTicketUpper === "PAID" || targetPayClean === "paid") &&
+                         (status === "delivered" || currentOrder.status === "delivered" || targetTicketUpper === "CLOSED" || targetTicketUpper === "PAID");
 
       if (isSettling) {
         if (currentOrder.status === "cancelled" || currentOrder.ticket_status === "CANCELLED") {
@@ -1407,6 +1455,12 @@ export default async function handler(req, res) {
               .limit(1);
 
             const settledRecord = refreshed && refreshed.length > 0 ? refreshed[0] : currentOrder;
+            if (!settledRecord.invoice_number && settleRes.invoice_number) {
+              settledRecord.invoice_number = settleRes.invoice_number;
+            }
+            if (!settledRecord.sac_code) {
+              settledRecord.sac_code = settleRes.sac_code || SAC_RESTAURANT_SERVICE;
+            }
             await insertCustomerOrderNotification(settledRecord, {
               prevStatus: currentOrder.status,
               prevTicketStatus: currentOrder.ticket_status,

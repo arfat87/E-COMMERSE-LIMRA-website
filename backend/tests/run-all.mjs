@@ -103,7 +103,11 @@ const TEST_STEPS = [
   { name: "59. Automated Low-Stock Email Trigger, Cooldown & Daily Digest", cmd: "node --test backend/tests/low-stock-email-trigger.test.mjs" },
   { name: "60. 16 Granular Cashier RBAC Toggles, Guardrails & Live Realtime Sync", cmd: "node --test backend/tests/cashier-granular-rbac-live.test.mjs" },
   { name: "61. Smart Phone Auth (OTP + Password) & Delivery Accept + Live Rider GPS", cmd: "node --test backend/tests/smart-phone-auth-and-delivery-gps.test.mjs" },
-  { name: "62. Distance Delivery Pricing (₹10/km + Late-Night IST) & Admin Website Media", cmd: "node --test backend/tests/delivery-pricing-and-website-media.test.mjs" }
+  { name: "62. Distance Delivery Pricing (₹10/km + Late-Night IST) & Admin Website Media", cmd: "node --test backend/tests/delivery-pricing-and-website-media.test.mjs" },
+  { name: "63. M3 Hold-Bill Cash vs Online/UPI Settlement Gate", cmd: "node --test backend/tests/m3-hold-cash-online-gate.test.mjs" },
+  { name: "64. M3 Stock Godown Ledger, FIFO & RBAC Cost Masking", cmd: "node --test backend/tests/m3-stock-godown-rbac-masking.test.mjs" },
+  { name: "65. M3 DB Broadcast Migration, Rider GPS, IDOR & Security Gates", cmd: "node --test backend/tests/m3-db-broadcast-rider-gps.test.mjs" },
+  { name: "66. M3 Indian GST Rule 46 FY Invoice, SAC 996331 & Receipts", cmd: "node --test backend/tests/m3-gst-invoice-rule46.test.mjs" }
 ];
 
 let allPassed = true;

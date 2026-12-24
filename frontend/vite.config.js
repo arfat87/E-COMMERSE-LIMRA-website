@@ -58,14 +58,26 @@ export default defineConfig({
     }
   ],
   server: {
+    host: '127.0.0.1',
     port: 5173,
+    strictPort: true,
     proxy: {
-      '/api': {
-        target: 'http://localhost:3000',
+      '/api/print-silent': {
+        target: 'http://127.0.0.1:3000',
         changeOrigin: true,
         secure: false
+      },
+      '/api': {
+        target: 'http://127.0.0.1:3001',
+        changeOrigin: true,
+        secure: false,
+        ws: false
       }
     }
+  },
+  preview: {
+    host: '127.0.0.1',
+    port: 4173
   },
   build: {
     chunkSizeWarningLimit: 2000,

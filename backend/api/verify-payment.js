@@ -129,6 +129,8 @@ export default async function handler(req, res) {
     let gatewayCurrency = "INR";
     let gatewayStatus = null;
     let gatewayFetchError = null;
+    let hasPaymentRecord = false;
+    let hasGatewayRecord = false;
 
     try {
       const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
@@ -142,9 +144,10 @@ export default async function handler(req, res) {
         try {
           const orderRecord = await razorpay.orders.fetch(cleanOrderId);
           if (orderRecord && Number.isFinite(Number(orderRecord.amount))) {
+            hasGatewayRecord = true;
             gatewayAmountInPaise = Math.round(Number(orderRecord.amount));
-            gatewayCurrency = orderRecord.currency || "INR";
-            gatewayStatus = orderRecord.status === "paid" ? "captured" : orderRecord.status;
+            gatewayCurrency = String(orderRecord.currency || "INR").trim().toUpperCase();
+            gatewayStatus = orderRecord.status ? String(orderRecord.status).toLowerCase().trim() : null;
             gatewayFetchError = null;
           }
         } catch (ordFetchErr) {
@@ -154,26 +157,14 @@ export default async function handler(req, res) {
       }
 
       if (paymentRecord) {
-        gatewayAmountInPaise = Math.round(Number(paymentRecord.amount));
-        gatewayCurrency = paymentRecord.currency || "INR";
-        gatewayStatus = paymentRecord.status; // 'captured', 'authorized', etc.
+        hasPaymentRecord = true;
+        hasGatewayRecord = true;
+        gatewayAmountInPaise = Number.isFinite(Number(paymentRecord.amount))
+          ? Math.round(Number(paymentRecord.amount))
+          : null;
+        gatewayCurrency = String(paymentRecord.currency || "INR").trim().toUpperCase();
+        gatewayStatus = paymentRecord.status ? String(paymentRecord.status).toLowerCase().trim() : null; // 'captured', 'authorized', etc.
         gatewayFetchError = null;
-
-        // Verify currency
-        if (gatewayCurrency !== "INR") {
-          return res.status(400).json({
-            success: false,
-            error: `Payment currency mismatch. Expected INR, got ${gatewayCurrency}.`
-          });
-        }
-
-        // Verify status
-        if (!["captured", "authorized"].includes(gatewayStatus)) {
-          return res.status(400).json({
-            success: false,
-            error: `Payment is not in a captured state (current status: ${gatewayStatus}).`
-          });
-        }
       }
     } catch (gwErr) {
       gatewayFetchError = gwErr;
@@ -191,6 +182,30 @@ export default async function handler(req, res) {
         success: false,
         error: "Unable to verify payment details with Razorpay gateway. Payment not marked as paid."
       });
+    }
+
+    if (hasGatewayRecord) {
+      // Verify currency
+      if (gatewayCurrency !== "INR") {
+        return res.status(400).json({
+          success: false,
+          code: "CURRENCY_MISMATCH",
+          error: `Payment currency mismatch. Expected INR, got ${gatewayCurrency}.`
+        });
+      }
+
+      // Verify capture/paid status
+      const isGatewayPaidOrCaptured = hasPaymentRecord
+        ? Boolean(gatewayStatus && ["captured", "authorized"].includes(gatewayStatus))
+        : gatewayStatus === "paid";
+
+      if (!isGatewayPaidOrCaptured) {
+        return res.status(400).json({
+          success: false,
+          code: "PAYMENT_NOT_CAPTURED",
+          error: `Payment is not in a captured state (current status: ${gatewayStatus}).`
+        });
+      }
     }
 
     const gatewayAmountInRupees = gatewayAmountInPaise !== null ? gatewayAmountInPaise / 100 : null;

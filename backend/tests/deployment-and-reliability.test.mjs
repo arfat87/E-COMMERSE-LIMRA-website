@@ -113,25 +113,26 @@ for (const routeFile of EXPECTED_ROUTES) {
   });
 }
 
-test("2.0 Vercel api/ directory stays within Hobby 12-function limit via unified api/index.js router", () => {
+test("2.0 Vercel api/ directory stays within Hobby 12-function limit via sole api/index.ts Hono router", () => {
   const apiDir = path.join(ROOT_DIR, "api");
   const fnFiles = fs.readdirSync(apiDir).filter((f) => /\.(js|mjs|cjs|ts)$/i.test(f));
-  assert.ok(fnFiles.length >= 1 && fnFiles.length <= 12, `api/ must have <= 12 functions for Vercel Hobby plan (found ${fnFiles.length})`);
-  assert.ok(fs.existsSync(path.join(apiDir, "index.js")), "Unified Vercel router api/index.js must exist");
+  assert.ok(fnFiles.length === 1 && fnFiles[0] === "index.ts", `api/ must have sole index.ts function (found ${fnFiles.join(", ")})`);
+  assert.ok(fs.existsSync(path.join(apiDir, "index.ts")), "Unified Vercel router api/index.ts must exist");
+  const entryContent = fs.readFileSync(path.join(apiDir, "index.ts"), "utf-8");
+  assert.ok(entryContent.includes("getRequestListener"), "api/index.ts must use @hono/node-server getRequestListener");
+  assert.ok(entryContent.includes("../apps/api/src/app"), "api/index.ts must mount apps/api/src/app");
 });
 
 for (const routeFile of EXPECTED_ROUTES) {
-  test(`2. Unified Vercel router api/index.js maps ${routeFile} to backend handler`, () => {
-    const routerPath = path.join(ROOT_DIR, "api", "index.js");
-    const content = fs.readFileSync(routerPath, "utf-8");
+  test(`2. Unified Hono router apps/api/src/app.ts mounts ${routeFile} route parity`, () => {
+    const appPath = path.join(ROOT_DIR, "apps/api/src/app.ts");
+    const content = fs.readFileSync(appPath, "utf-8");
     const routeKey = routeFile.replace(/\.js$/i, "");
+    const routeTsPath = path.join(ROOT_DIR, "apps/api/src/routes", `${routeKey}.ts`);
+    assert.ok(fs.existsSync(routeTsPath), `Hono route module apps/api/src/routes/${routeKey}.ts must exist`);
     assert.ok(
-      content.includes(`../backend/api/${routeFile}`) || content.includes(`backend/api/${routeFile}`),
-      `Router api/index.js must statically import backend/api/${routeFile}`
-    );
-    assert.ok(
-      content.includes(`"${routeKey}"`) || content.includes(`${routeKey}:`),
-      `Router api/index.js must register route key '${routeKey}'`
+      content.includes(`/api/${routeKey}`),
+      `apps/api/src/app.ts must mount route '/api/${routeKey}'`
     );
   });
 }

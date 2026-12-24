@@ -4,12 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "vite --host 127.0.0.1",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview --host 127.0.0.1"
   },
   "dependencies": {
-    "@insforge/sdk": "^1.5.2",
     "@supabase/supabase-js": "^2.49.1",
     "@tailwindcss/vite": "^4.3.0",
     "chart.js": "^4.5.1",
@@ -17,6 +16,6 @@
     "tailwindcss": "^4.3.0"
   },
   "devDependencies": {
-    "vite": "^6.3.5"
+    "vite": "^6.4.6"
   }
 }

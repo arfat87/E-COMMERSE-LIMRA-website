@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": ".",
+    "types": ["node"]
+  },
+  "include": [
+    "api/index.ts"
+  ],
+  "references": [
+    { "path": "./packages/shared" },
+    { "path": "./apps/api" }
+  ]
+}
