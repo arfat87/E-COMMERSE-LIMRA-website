@@ -333,36 +333,15 @@ Located in `processNotificationsAndAlerts` (`frontend/src/admin.js`, lines 1278�
 ### 10.1 Deterministic Source Mapping
 Since every order is stored in `public.orders`, the source can be reliably classified using the following evaluation hierarchy:
 
-```
-                     ┌───────────────────────────────┐
-                     │         Incoming Order        │
-                     └───────────────┬───────────────┘
-                                     │
-                 Is order_type == 'table' OR table_number != null?
-                                     │
-                         ┌───────────┴───────────┐
-                        YES                      NO
-                         │                       │
-             ┌───────────────────────┐  Is order in cashierCreatedOrderIds
-             │  SOURCE: TABLE_QR     │  OR notes contains '[FINAL_BILL]'/'[POS]'?
-             │  (Dining Table QR)    │           │
-             └───────────────────────┘   ┌───────┴───────┐
-                                        YES              NO
-                                         │               │
-                             ┌───────────────────┐ ┌───────────────────┐
-                             │    SOURCE: POS    │ │  SOURCE: WEBSITE  │
-                             │ (Cashier Billing) │ │(Customer Website) │
-                             └───────────────────┘ └─────────┬─────────┘
-                                                             │
-                                                  Is order_type == 'delivery'?
-                                                             │
-                                                 ┌───────────┴───────────┐
-                                                YES                      NO
-                                                 │                       │
-                                     ┌───────────────────────┐ ┌───────────────────┐
-                                     │   Website Delivery    │ │  Website Takeaway │
-                                     │    (Home Delivery)    │ │ (In-store Pickup) │
-                                     └───────────────────────┘ └───────────────────┘
+```mermaid
+flowchart TD
+    A[Incoming Order] --> B{order_type == 'table' OR table_number != null?}
+    B -- Yes --> C[SOURCE: TABLE_QR<br>Dining Table QR]
+    B -- No --> D{Order in cashierCreatedOrderIds<br>OR notes contains FINAL_BILL/POS?}
+    D -- Yes --> E[SOURCE: POS<br>Cashier Billing Terminal]
+    D -- No --> F{order_type == 'delivery'?}
+    F -- Yes --> G[Website Delivery<br>Home Delivery]
+    F -- No --> H[Website Pickup<br>In-store Takeaway]
 ```
 
 ### 10.2 Recommended Helper Function (Zero Database Migration Required)
@@ -417,45 +396,14 @@ export function getOrderSource(order) {
 
 ### 11.1 Lifecycle States
 
-```
-                ┌────────────────────────────────────────────────────────┐
-                │                     INCOMING ORDER                     │
-                │                (Website OR Table QR)                   │
-                │               status: 'pending', ticket: 'OPEN'        │
-                └───────────────────────────┬────────────────────────────┘
-                                            │
-                           ┌────────────────┴────────────────┐
-                           │                                 │
-                   [Accept & Print KOT]                 [Reject Order]
-                           │                                 │
-                           ▼                                 ▼
-           ┌───────────────────────────────┐ ┌───────────────────────────────┐
-           │        IN PREPARATION         │ │           CANCELLED           │
-           │      status: 'preparing'      │ │      status: 'cancelled'      │
-           │     ticket_status: 'OPEN'     │ │   ticket_status: 'CANCELLED'  │
-           │  KOT dispatched to kitchen    │ └───────────────────────────────┘
-           └───────────────┬───────────────┘
-                           │
-                    [Mark as Ready]
-                           │
-                           ▼
-           ┌───────────────────────────────┐
-           │        FOOD IS READY          │
-           │       status: 'ready'         │
-           │ Ready for dispatch / serving  │
-           └───────────────┬───────────────┘
-                           │
-              ┌────────────┴────────────┐
-              │                         │
-     [Website Delivery/Pickup]  [Table QR Dine-in]
-              │                         │
-              ▼                         ▼
-┌───────────────────────────┐ ┌───────────────────────────┐
-│     DELIVERED / SETTLED   │ │      SETTLED AT POS       │
-│    status: 'delivered'    │ │   status: 'delivered'     │
-│   payment_status: 'paid'  │ │   ticket_status: 'CLOSED' │
-│  ticket_status: 'CLOSED'  │ │   payment_status: 'paid'  │
-└───────────────────────────┘ └───────────────────────────┘
+```mermaid
+flowchart TD
+    A[INCOMING ORDER<br>Website OR Table QR<br>status: pending, ticket: OPEN]
+    A -->|Accept & Print KOT| B[IN PREPARATION<br>status: preparing, ticket: OPEN<br>KOT sent to kitchen]
+    A -->|Reject Order| C[CANCELLED<br>status: cancelled<br>ticket_status: CANCELLED]
+    B -->|Mark Ready| D[FOOD IS READY<br>status: ready]
+    D -->|Website Delivery/Pickup| E[DELIVERED & SETTLED<br>status: delivered, ticket: CLOSED]
+    D -->|Table QR Dine-in| F[SETTLED AT POS BILLING<br>status: delivered, ticket: CLOSED]
 ```
 
 ### 11.2 Required Actions by Source
@@ -513,11 +461,11 @@ The workspace layout consists of:
 ```
 New Order Arrives (Realtime / Polling)
          │
-         ├── 1. Add order to in-memory state (`orders.unshift(order)`)
-         ├── 2. Increment badge `#online-orders-badge`
+         ├── 1. Add order to in-memory state (orders.unshift(order))
+         ├── 2. Increment badge #online-orders-badge
          ├── 3. Play chime sound (notification chime or table round chime)
-         ├── 4. Trigger floating non-blocking toast in `#dashboard-toast-container`
-         └── 5. Update `#panel-online-orders` in background (DO NOT redirect or open popup)
+         ├── 4. Trigger floating non-blocking toast in #dashboard-toast-container
+         └── 5. Update #panel-online-orders in background (DO NOT redirect or open popup)
 ```
 
 ---
