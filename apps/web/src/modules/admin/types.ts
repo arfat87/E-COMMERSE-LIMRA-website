@@ -1,4 +1,11 @@
-import type { DeliveryPricingConfig, WebsiteMediaConfig } from '@limra/shared';
+import type {
+  DeliveryPartnerControls,
+  DeliveryPricingConfig,
+  PaginationMeta,
+  PosWorkstationConfig,
+  PrinterStudioConfig,
+  WebsiteMediaConfig,
+} from '@limra/shared';
 import type { OrderRecord, PrinterSettingsRecord } from '../../core/module-types.js';
 
 export type AdminSectionKey =
@@ -7,12 +14,29 @@ export type AdminSectionKey =
   | 'online'
   | 'orders'
   | 'tables'
+  | 'printer'
   | 'menu'
+  | 'website'
+  | 'blog'
   | 'customers'
+  | 'delivery_control'
   | 'rbac'
   | 'reports'
   | 'stock'
+  | 'system_health'
   | 'settings';
+
+export type AdminReportsTabKey = 'items' | 'sales' | 'gst' | 'customers' | 'audit';
+export type AdminStockTabKey = 'ledger' | 'in' | 'out' | 'valuation';
+export type AdminMenuSubTabKey = 'dishes' | 'categories' | 'combos' | 'coupons' | 'zones';
+export type AdminWebsiteTabKey =
+  | 'branding'
+  | 'hero'
+  | 'blocks'
+  | 'sections'
+  | 'story'
+  | 'gallery'
+  | 'footer';
 
 export interface AdminMenuItem {
   id: number;
@@ -142,9 +166,20 @@ export interface AdminDeliveryPayload {
     is_active?: boolean;
   }>;
   defaultDeliveryPartnerId: string | null;
+  googleMapsEnabled?: boolean;
+  deliveryPricing?: DeliveryPricingConfig;
+  deliveryControls?: DeliveryPartnerControls;
   riderLocations: Record<
     string,
-    { riderId: string; latitude: number; longitude: number; updatedAt: string }
+    {
+      riderId: string;
+      latitude: number;
+      longitude: number;
+      accuracy?: number | null;
+      speed?: number | null;
+      orderId?: string | null;
+      updatedAt: string;
+    }
   >;
 }
 
@@ -161,17 +196,81 @@ export interface AdminStockResponse {
     closeQty: number;
     rate?: number | null;
     closeValue?: number | null;
+    retailPrice?: number | null;
+    retailValue?: number | null;
     status: string;
   }>;
   ins: Array<Record<string, unknown>>;
   outs: Array<Record<string, unknown>>;
   lowStockCount: number;
+  lowStock?: Array<Record<string, unknown>>;
   valuation: {
     totalItems: number;
     totalCostValue: number | null;
     totalRetailValue: number | null;
     totalPotentialProfit: number | null;
+    overallMarginPct?: number | null;
   };
 }
 
-export type { OrderRecord, PrinterSettingsRecord };
+export interface LatencyHistogramStats {
+  p50: number;
+  p95: number;
+  p99: number;
+  count: number;
+  errorCount?: number;
+  errorRate: number;
+}
+
+export interface SystemHealthResponse {
+  telemetry?: {
+    global?: LatencyHistogramStats;
+    routes?: Record<string, LatencyHistogramStats>;
+  };
+  redis?: {
+    mode?: 'upstash' | 'memory_lru' | string;
+    configured?: boolean;
+    hits?: number;
+    misses?: number;
+    hitRate?: number;
+    entries?: number;
+  };
+  circuitBreakers?: Array<{
+    name: string;
+    state: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | string;
+    failures?: number;
+    failureThreshold?: number;
+    lastFailureAt?: string | null;
+    nextAttemptAt?: string | null;
+  }> | Record<string, {
+    state: 'CLOSED' | 'OPEN' | 'HALF_OPEN' | string;
+    failures?: number;
+    failureThreshold?: number;
+    lastFailureAt?: string | null;
+    nextAttemptAt?: string | null;
+  }>;
+  recentLogs?: Array<{
+    timestamp?: string;
+    level?: 'info' | 'warn' | 'error' | string;
+    requestId?: string;
+    traceId?: string;
+    method?: string;
+    path?: string;
+    status?: number;
+    durationMs?: number;
+    role?: string;
+    message?: string;
+    meta?: Record<string, unknown>;
+  }>;
+  uptimeSec?: number;
+  timestamp?: string;
+}
+
+export type {
+  DeliveryPartnerControls,
+  OrderRecord,
+  PaginationMeta,
+  PosWorkstationConfig,
+  PrinterSettingsRecord,
+  PrinterStudioConfig,
+};

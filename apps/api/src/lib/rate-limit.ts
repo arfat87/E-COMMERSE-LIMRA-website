@@ -1,8 +1,9 @@
 /**
- * @limra/api — In-Memory Sliding Window Rate Limiter
+ * @limra/api — In-Memory Sliding Window & Distributed Upstash Redis Rate Limiter
  */
 
 import type { Context } from "hono";
+import { isRedisConfigured, redisCommand } from "./redis.js";
 import type { AppEnv } from "./types.js";
 
 interface RateRecord {
@@ -15,7 +16,7 @@ const rateLimitStore = new Map<string, RateRecord>();
 setInterval(() => {
   const now = Date.now();
   for (const [key, record] of rateLimitStore.entries()) {
-    if (now - record.resetTime > 60000) {
+    if (now > record.resetTime) {
       rateLimitStore.delete(key);
     }
   }
@@ -33,17 +34,21 @@ export interface RateLimitResult {
   resetInSeconds: number;
 }
 
+function resolveClientIp(c: Context<AppEnv>): string {
+  const forwarded = c.req.header("x-forwarded-for");
+  const realIp = c.req.header("x-real-ip");
+  return (
+    forwarded?.split(",")[0]?.trim() ||
+    realIp?.trim() ||
+    "127.0.0.1"
+  );
+}
+
 export function checkRateLimit(c: Context<AppEnv>, options: RateLimitOptions = {}): RateLimitResult {
   const windowMs = options.windowMs ?? 60000;
   const maxRequests = options.maxRequests ?? 60;
   const prefix = options.keyPrefix ?? "api";
-
-  const forwarded = c.req.header("x-forwarded-for");
-  const realIp = c.req.header("x-real-ip");
-  const clientIp =
-    forwarded?.split(",")[0]?.trim() ||
-    realIp?.trim() ||
-    "127.0.0.1";
+  const clientIp = resolveClientIp(c);
 
   const key = `${prefix}:${clientIp}`;
   const now = Date.now();
@@ -78,4 +83,37 @@ export function checkRateLimit(c: Context<AppEnv>, options: RateLimitOptions = {
     remaining,
     resetInSeconds,
   };
+}
+
+export async function checkRateLimitDistributed(
+  c: Context<AppEnv>,
+  options: RateLimitOptions = {}
+): Promise<RateLimitResult> {
+  const windowMs = options.windowMs ?? 60000;
+  const maxRequests = options.maxRequests ?? 60;
+  const prefix = options.keyPrefix ?? "api";
+  const windowSec = Math.max(1, Math.ceil(windowMs / 1000));
+
+  if (isRedisConfigured()) {
+    const clientIp = resolveClientIp(c);
+    const windowBucket = Math.floor(Date.now() / windowMs);
+    const redisKey = `rl:${prefix}:${clientIp}:${windowBucket}`;
+
+    const res = await redisCommand<number>(
+      ["INCR", redisKey],
+      ["EXPIRE", redisKey, windowSec + 1]
+    );
+    const count = Number(res?.[0]?.result);
+    if (res && Number.isFinite(count) && count >= 1) {
+      const remaining = Math.max(0, maxRequests - count);
+      const resetInSeconds = Math.max(1, windowSec - Math.floor((Date.now() % windowMs) / 1000));
+      return {
+        allowed: count <= maxRequests,
+        remaining,
+        resetInSeconds,
+      };
+    }
+  }
+
+  return checkRateLimit(c, options);
 }

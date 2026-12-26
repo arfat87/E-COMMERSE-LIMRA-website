@@ -3,13 +3,22 @@
  */
 
 import { OpenAPIHono } from "@hono/zod-openapi";
-import { applyCorsHeaders, jsonError, resolveRequestId } from "./lib/responses.js";
+import { compress } from "hono/compress";
+import { logError, logInfo } from "./lib/logger.js";
+import {
+  applyCorsHeaders,
+  applySecurityHeaders,
+  jsonError,
+  resolveRequestId,
+} from "./lib/responses.js";
 import { ensureSupabaseReady } from "./lib/supabase.js";
+import { parseOrCreateTraceparent, recordRequestTelemetry } from "./lib/telemetry.js";
 import type { AppEnv } from "./lib/types.js";
 
 import alertsRoutes from "./routes/alerts.js";
 import analyticsRoutes from "./routes/analytics.js";
 import authRoutes from "./routes/auth.js";
+import cmsRoutes from "./routes/cms.js";
 import createOrderRoutes from "./routes/create-order.js";
 import cronWatchdogRoutes from "./routes/cron-watchdog.js";
 import customerProfileRoutes from "./routes/customer-profile.js";
@@ -28,10 +37,26 @@ import webhookRoutes from "./routes/webhook.js";
 
 export const app = new OpenAPIHono<AppEnv>();
 
-// Global CORS, Request-ID & Test-Sandbox Initialization Middleware
+const compressMiddleware = compress();
+
+// Conditional Response Compression (ONLY when client sends Accept-Encoding)
+app.use("/api/*", async (c, next) => {
+  if (!c.req.header("accept-encoding")) {
+    return next();
+  }
+  return compressMiddleware(c, next);
+});
+
+// Global CORS, Security Headers, Telemetry, Structured Logger & Test-Sandbox Initialization Middleware
 app.use("*", async (c, next) => {
-  resolveRequestId(c);
+  const startMs = Date.now();
+  const startHr = performance.now();
+  const requestId = resolveRequestId(c);
+  const trace = parseOrCreateTraceparent(c.req.header("traceparent"));
+
+  c.header("traceparent", trace.traceparent);
   applyCorsHeaders(c);
+  applySecurityHeaders(c);
 
   if (c.req.method === "OPTIONS") {
     return c.body(null, 204);
@@ -39,7 +64,46 @@ app.use("*", async (c, next) => {
 
   await ensureSupabaseReady();
   await next();
+
   applyCorsHeaders(c);
+  applySecurityHeaders(c);
+  c.header("traceparent", trace.traceparent);
+
+  const durationMs = Math.round((performance.now() - startHr) * 100) / 100;
+  const status = c.res?.status ?? 200;
+  const role = c.get("auth")?.role ?? null;
+
+  recordRequestTelemetry({
+    method: c.req.method,
+    path: c.req.path,
+    status,
+    durationMs,
+    trace,
+    startTimeMs: startMs,
+  });
+
+  if (status >= 500) {
+    logError("HTTP 5xx response", {
+      requestId,
+      traceId: trace.traceId,
+      method: c.req.method,
+      path: c.req.path,
+      status,
+      durationMs,
+      role,
+    });
+  } else {
+    logInfo("HTTP request completed", {
+      requestId,
+      traceId: trace.traceId,
+      method: c.req.method,
+      path: c.req.path,
+      status,
+      durationMs,
+      role,
+    });
+  }
+
   return undefined;
 });
 
@@ -58,6 +122,7 @@ app.doc("/api/openapi.json", {
 app.route("/api/alerts", alertsRoutes);
 app.route("/api/analytics", analyticsRoutes);
 app.route("/api/auth", authRoutes);
+app.route("/api/cms", cmsRoutes);
 app.route("/api/create-order", createOrderRoutes);
 app.route("/api/cron-watchdog", cronWatchdogRoutes);
 app.route("/api/customer-profile", customerProfileRoutes);
@@ -87,7 +152,14 @@ app.notFound((c) => {
 
 // Global Error Handler
 app.onError((err, c) => {
-  console.error("[LIMRA Hono API Error]:", err);
+  const requestId = resolveRequestId(c);
+  logError("Unhandled Hono API error", {
+    requestId,
+    method: c.req.method,
+    path: c.req.path,
+    status: 500,
+    meta: { error: err instanceof Error ? err.message : String(err) },
+  });
   const errObj = err as unknown as { status?: unknown; code?: unknown };
   const status =
     typeof errObj?.status === "number"

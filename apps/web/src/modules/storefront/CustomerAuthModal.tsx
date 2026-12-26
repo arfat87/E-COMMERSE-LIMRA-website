@@ -253,29 +253,29 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md bg-white rounded-3xl border border-[#e7e0d6] shadow-2xl overflow-hidden">
-        <div className="px-5 py-4 border-b border-[#e7e0d6] bg-[#faf8f5] flex items-center justify-between">
+      <div className="w-full max-w-md bg-white rounded-3xl border border-[#e2e8f0] shadow-2xl overflow-hidden">
+        <div className="px-5 py-4 border-b border-[#e2e8f0] bg-[#f8fafc] flex items-center justify-between">
           <div>
-            <h3 className="text-base font-extrabold text-stone-900">Sign In to LIMRA</h3>
-            <p className="text-[11px] text-stone-500">Save addresses, track orders &amp; faster checkout</p>
+            <h3 className="text-base font-extrabold text-[#0f172a]">Sign In to LIMRA</h3>
+            <p className="text-[11px] text-[#64748b]">Save addresses, track orders &amp; faster checkout</p>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close sign-in modal"
-            className="w-8 h-8 rounded-full hover:bg-stone-200/70 flex items-center justify-center text-stone-500 cursor-pointer"
+            className="w-8 h-8 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#f6f2ec] border border-[#e7e0d6]">
+          <div className="grid grid-cols-3 gap-1 p-1 rounded-2xl bg-[#f8fafc] border border-[#e2e8f0]">
             {(
               [
                 { id: 'phone_otp', label: 'Phone OTP', Icon: Phone },
@@ -295,8 +295,8 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                 }}
                 className={`py-2 px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer transition-all ${
                   tab === id
-                    ? 'bg-white text-[#a16207] shadow-2xs border border-amber-200'
-                    : 'text-stone-600 hover:text-stone-900'
+                    ? 'bg-white text-[#0c831f] shadow-2xs border border-[#bbf7d0]'
+                    : 'text-[#64748b] hover:text-[#0f172a]'
                 }`}
               >
                 <Icon className="w-3.5 h-3.5" />
@@ -306,7 +306,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           </div>
 
           {infoMsg && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-medium">
+            <div className="p-2.5 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-xs text-emerald-800 font-medium">
               {infoMsg}
             </div>
           )}
@@ -321,7 +321,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                 <button
                   type="button"
                   onClick={onNavigateStaffLogin}
-                  className="px-3 py-1.5 rounded-lg bg-stone-900 text-white text-[11px] font-bold cursor-pointer"
+                  className="px-3 py-1.5 rounded-lg bg-[#0f172a] text-white text-[11px] font-bold cursor-pointer"
                 >
                   Open Staff Login Portal →
                 </button>
@@ -332,7 +332,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           {tab === 'phone_otp' && (
             <form onSubmit={handleVerifyPhoneOtp} className="space-y-3">
               <div>
-                <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                   Mobile Number (+91)
                 </label>
                 <div className="flex gap-2">
@@ -343,13 +343,13 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
                     placeholder="10-digit mobile number"
-                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm font-medium text-stone-900"
+                    className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm font-medium text-[#0f172a]"
                     required
                   />
                   <select
                     value={channel}
                     onChange={(e) => setChannel(e.target.value as 'whatsapp' | 'sms')}
-                    className="px-2.5 py-2.5 rounded-xl border border-[#e7e0d6] bg-[#faf8f5] text-xs font-bold text-stone-700"
+                    className="px-2.5 py-2.5 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] text-xs font-bold text-slate-700"
                   >
                     <option value="whatsapp">WhatsApp</option>
                     <option value="sms">SMS</option>
@@ -362,14 +362,14 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   type="button"
                   onClick={handleSendPhoneOtp}
                   disabled={loading}
-                  className="w-full py-3 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  className="w-full py-3 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                 >
                   {loading ? 'Sending OTP…' : 'Send 6-Digit OTP'}
                 </button>
               ) : (
                 <>
                   <div>
-                    <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                    <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                       6-Digit OTP
                     </label>
                     <input
@@ -379,13 +379,13 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                       value={otp}
                       onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="Enter 6-digit code"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm font-mono tracking-widest text-stone-900"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm font-mono tracking-widest text-[#0f172a]"
                       required
                     />
                   </div>
                   {needsName && (
                     <div>
-                      <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                      <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                         Full Name
                       </label>
                       <input
@@ -393,7 +393,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                         value={name}
                         onChange={(e) => setName(e.target.value)}
                         placeholder="Enter your name"
-                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                        className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                         required
                       />
                     </div>
@@ -403,14 +403,14 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                       type="button"
                       onClick={handleSendPhoneOtp}
                       disabled={loading}
-                      className="px-3.5 py-3 rounded-xl border border-[#e7e0d6] text-xs font-bold text-stone-700 cursor-pointer"
+                      className="px-3.5 py-3 rounded-xl border border-[#e2e8f0] text-xs font-bold text-slate-700 hover:bg-[#f8fafc] cursor-pointer"
                     >
                       Resend
                     </button>
                     <button
                       type="submit"
                       disabled={loading}
-                      className="flex-1 py-3 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                      className="flex-1 py-3 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                     >
                       {loading ? 'Verifying…' : 'Verify & Continue'}
                     </button>
@@ -423,7 +423,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           {tab === 'phone_password' && (
             <form onSubmit={handlePhonePasswordSubmit} className="space-y-3">
               <div className="flex items-center justify-between text-xs">
-                <span className="font-bold text-stone-700">
+                <span className="font-bold text-slate-700">
                   {isRegisterMode ? 'Create Phone Account' : 'Sign In with Password'}
                 </span>
                 <button
@@ -432,7 +432,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                     setIsRegisterMode((v) => !v);
                     resetMessages();
                   }}
-                  className="text-[#a16207] font-bold underline cursor-pointer"
+                  className="text-[#0c831f] font-bold underline cursor-pointer"
                 >
                   {isRegisterMode ? 'Already registered? Sign In' : 'New here? Register'}
                 </button>
@@ -443,7 +443,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="Full Name"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                   required
                 />
               )}
@@ -454,7 +454,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                 value={phone}
                 onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
                 placeholder="10-digit mobile number"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                 required
               />
               {isRegisterMode && (
@@ -463,7 +463,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="Email (optional)"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                 />
               )}
               <input
@@ -471,13 +471,13 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Password (min 6 characters)"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                 required
               />
               <button
                 type="submit"
                 disabled={loading}
-                className="w-full py-3 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                className="w-full py-3 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
               >
                 {loading
                   ? 'Signing in…'
@@ -491,7 +491,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
           {tab === 'email_otp' && (
             <form onSubmit={handleVerifyEmailOtp} className="space-y-3">
               <div>
-                <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                   Customer Email
                 </label>
                 <input
@@ -499,7 +499,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="you@example.com"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                  className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                   required
                 />
               </div>
@@ -509,7 +509,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                   type="button"
                   onClick={handleSendEmailOtp}
                   disabled={loading}
-                  className="w-full py-3 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                  className="w-full py-3 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                 >
                   {loading ? 'Sending Email Code…' : 'Send Email OTP'}
                 </button>
@@ -522,7 +522,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                     value={otp}
                     onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
                     placeholder="Enter 6-digit email OTP"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm font-mono tracking-widest text-stone-900"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm font-mono tracking-widest text-[#0f172a]"
                     required
                   />
                   {needsName && (
@@ -531,7 +531,7 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                       value={name}
                       onChange={(e) => setName(e.target.value)}
                       placeholder="Full Name"
-                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm text-stone-900"
+                      className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                       required
                     />
                   )}
@@ -540,14 +540,14 @@ export const CustomerAuthModal: React.FC<CustomerAuthModalProps> = ({
                       type="button"
                       onClick={handleSendEmailOtp}
                       disabled={loading}
-                      className="px-3.5 py-3 rounded-xl border border-[#e7e0d6] text-xs font-bold text-stone-700 cursor-pointer"
+                      className="px-3.5 py-3 rounded-xl border border-[#e2e8f0] text-xs font-bold text-slate-700 hover:bg-[#f8fafc] cursor-pointer"
                     >
                       Resend
                     </button>
                     <button
                       type="submit"
                       disabled={loading}
-                      className="flex-1 py-3 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                      className="flex-1 py-3 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
                     >
                       {loading ? 'Verifying…' : 'Verify Email & Continue'}
                     </button>

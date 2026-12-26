@@ -1,3 +1,4 @@
+import QRCode from 'qrcode';
 import {
   calculateOrderBilling,
   CGST_RATE_PCT,
@@ -115,6 +116,29 @@ export interface ReceiptBuildOptions {
   isReprint?: boolean;
   roundNumber?: number;
   isNewOnly?: boolean;
+  upiQrDataUrl?: string;
+  reviewQrDataUrl?: string;
+  copyNumber?: number;
+  totalCopies?: number;
+}
+
+function clampInt(val: unknown, fallback: number, min: number, max: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(n)));
+}
+
+function buildUpiPayUri(
+  upiId: string,
+  payeeName: string,
+  amount: number,
+  invoiceNumber?: string,
+): string {
+  const pa = encodeURIComponent(upiId.trim());
+  const pn = encodeURIComponent((payeeName || 'LIMRA RESTAURANT').trim());
+  const am = Math.max(0, amount).toFixed(2);
+  const tn = invoiceNumber ? `&tn=${encodeURIComponent(`Inv ${invoiceNumber}`)}` : '';
+  return `upi://pay?pa=${pa}&pn=${pn}&am=${am}&cu=INR${tn}`;
 }
 
 function resolveRegulatoryMetadata(order: OrderRecord, settings: PrinterSettingsRecord) {
@@ -164,9 +188,19 @@ export function buildEscPosReceipt(
   }
 
   out += ESC_COMMANDS.ALIGN_CENTER;
+  if (settings.bill_show_logo !== false) {
+    out += '[ LIMRA ]' + ESC_COMMANDS.LINE_FEED;
+  }
   out += ESC_COMMANDS.BOLD_ON + ESC_COMMANDS.DOUBLE_SIZE;
   out += (settings.restaurant_name || 'LIMRA RESTAURANT') + ESC_COMMANDS.LINE_FEED;
   out += ESC_COMMANDS.NORMAL;
+
+  const customHeaderText = String(settings.bill_header_text || '').trim();
+  if (customHeaderText) {
+    for (const line of wrapText(customHeaderText, width)) {
+      out += line + ESC_COMMANDS.LINE_FEED;
+    }
+  }
 
   if (settings.restaurant_address) {
     for (const line of wrapText(settings.restaurant_address, width)) {
@@ -291,11 +325,35 @@ export function buildEscPosReceipt(
   const paymentStatus = String(order.payment_status || 'PAID').toUpperCase();
   out += formatTwoColumns(`Payment: ${paymentMode}`, `Status: ${paymentStatus}`, width) + ESC_COMMANDS.LINE_FEED;
 
+  const upiId = String(settings.bill_upi_id || '').trim();
+  if (settings.bill_show_upi_qr && upiId) {
+    const upiUri = buildUpiPayUri(
+      upiId,
+      settings.restaurant_name || 'LIMRA RESTAURANT',
+      grandTotal,
+      reg.invoiceNumber,
+    );
+    out += sep + ESC_COMMANDS.LINE_FEED + ESC_COMMANDS.ALIGN_CENTER;
+    out += ESC_COMMANDS.BOLD_ON + 'SCAN & PAY VIA UPI' + ESC_COMMANDS.LINE_FEED + ESC_COMMANDS.BOLD_OFF;
+    out += `UPI ID: ${upiId}` + ESC_COMMANDS.LINE_FEED;
+    out += `Amount: Rs.${grandTotal.toFixed(2)}` + ESC_COMMANDS.LINE_FEED;
+    out += upiUri.slice(0, width) + ESC_COMMANDS.LINE_FEED;
+  }
+
+  const reviewUrl = String(settings.bill_review_url || '').trim();
+  if (settings.bill_show_review_qr && reviewUrl) {
+    out += sep + ESC_COMMANDS.LINE_FEED + ESC_COMMANDS.ALIGN_CENTER;
+    out += ESC_COMMANDS.BOLD_ON + (settings.bill_review_heading || 'LOVE YOUR EXPERIENCE?') + ESC_COMMANDS.LINE_FEED + ESC_COMMANDS.BOLD_OFF;
+    for (const line of wrapText(reviewUrl, width)) {
+      out += line + ESC_COMMANDS.LINE_FEED;
+    }
+  }
+
   out += sep + ESC_COMMANDS.LINE_FEED + ESC_COMMANDS.ALIGN_CENTER;
   out += (settings.bill_footer_message || 'Thank you for dining with us! Visit again.') + ESC_COMMANDS.LINE_FEED;
   out += (settings.restaurant_name || 'LIMRA RESTAURANT') + ESC_COMMANDS.LINE_FEED;
 
-  const feedLines = Math.max(2, Number(settings.bill_bottom_feed ?? 3));
+  const feedLines = clampInt(settings.bill_bottom_feed, 3, 0, 10);
   out += ESC_COMMANDS.LINE_FEED.repeat(feedLines);
   out += settings.bill_auto_cut === 'full' ? ESC_COMMANDS.FULL_CUT : ESC_COMMANDS.PARTIAL_CUT;
   return out;
@@ -345,7 +403,7 @@ export function buildEscPosKot(
   }
 
   out += dsep + ESC_COMMANDS.LINE_FEED;
-  const feedLines = Math.max(2, Number(settings.kot_bottom_feed ?? 3));
+  const feedLines = clampInt(settings.kot_bottom_feed, 3, 0, 10);
   out += ESC_COMMANDS.LINE_FEED.repeat(feedLines);
   out += settings.kot_auto_cut === 'full' ? ESC_COMMANDS.FULL_CUT : ESC_COMMANDS.PARTIAL_CUT;
   return out;
@@ -380,6 +438,20 @@ export function buildReceiptHtml(
   });
   const grandTotal = Number(order.total_amount ?? billing.grandTotal);
   const paperWidthMm = String(settings.bill_paper_width || 80) === '58' ? '58mm' : '72mm';
+  const showLogo = settings.bill_show_logo !== false;
+  const customHeaderText = String(settings.bill_header_text || '').trim();
+  const upiId = String(settings.bill_upi_id || '').trim();
+  const showUpiQr = Boolean(settings.bill_show_upi_qr && upiId);
+  const upiUri = showUpiQr
+    ? buildUpiPayUri(
+        upiId,
+        settings.restaurant_name || 'LIMRA RESTAURANT',
+        grandTotal,
+        reg.invoiceNumber,
+      )
+    : '';
+  const reviewUrl = String(settings.bill_review_url || '').trim();
+  const showReviewQr = Boolean(settings.bill_show_review_qr && reviewUrl);
 
   const rowsHtml = items
     .map((item) => {
@@ -398,7 +470,9 @@ export function buildReceiptHtml(
 
   return `<div style="width:${paperWidthMm};font-family:'Courier New',monospace;font-size:11px;color:#000;background:#fff;padding:6px 4px;">
     <div style="text-align:center;border-bottom:1px dashed #000;padding-bottom:6px;margin-bottom:6px;">
+      ${showLogo ? `<img src="/images/logo.png" alt="${escapeHtml(settings.restaurant_name || 'LIMRA')} Logo" style="width:40px;height:40px;object-fit:contain;margin:0 auto 4px;display:block;" />` : ''}
       <div style="font-size:15px;font-weight:800;">${escapeHtml(settings.restaurant_name || 'LIMRA RESTAURANT')}</div>
+      ${customHeaderText ? `<div style="font-size:10px;font-weight:600;margin-top:2px;">${escapeHtml(customHeaderText)}</div>` : ''}
       ${settings.restaurant_address ? `<div style="font-size:10px;">${escapeHtml(settings.restaurant_address)}</div>` : ''}
       ${settings.restaurant_phone ? `<div style="font-size:10px;">Tel: ${escapeHtml(settings.restaurant_phone)}</div>` : ''}
       ${reg.gstin ? `<div style="font-size:10px;font-weight:700;">GSTIN: ${escapeHtml(reg.gstin)}</div>` : ''}
@@ -422,14 +496,16 @@ export function buildReceiptHtml(
       </thead>
       <tbody>${rowsHtml}</tbody>
     </table>
-    <div style="font-size:10.5px;space-y:2px;">
+    <div style="font-size:10.5px;">
       <div style="display:flex;justify-content:space-between;"><span>Subtotal</span><span>₹${billing.subtotal.toFixed(2)}</span></div>
       ${billing.discountAmt > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Discount</span><span>-₹${billing.discountAmt.toFixed(2)}</span></div>` : ''}
       ${
-        billing.isInterstate
-          ? `<div style="display:flex;justify-content:space-between;"><span>IGST @ ${billing.totalGstRate}% (SAC ${escapeHtml(reg.sacCode)})</span><span>₹${billing.totalGst.toFixed(2)}</span></div>`
-          : `<div style="display:flex;justify-content:space-between;"><span>CGST @ ${cgstRate}% (SAC ${escapeHtml(reg.sacCode)})</span><span>₹${billing.cgstAmt.toFixed(2)}</span></div>
-             <div style="display:flex;justify-content:space-between;"><span>SGST @ ${sgstRate}% (SAC ${escapeHtml(reg.sacCode)})</span><span>₹${billing.sgstAmt.toFixed(2)}</span></div>`
+        settings.bill_show_tax_summary !== false
+          ? billing.isInterstate
+            ? `<div style="display:flex;justify-content:space-between;"><span>IGST @ ${billing.totalGstRate}% (SAC ${escapeHtml(reg.sacCode)})</span><span>₹${billing.totalGst.toFixed(2)}</span></div>`
+            : `<div style="display:flex;justify-content:space-between;"><span>CGST @ ${cgstRate}% (SAC ${escapeHtml(reg.sacCode)})</span><span>₹${billing.cgstAmt.toFixed(2)}</span></div>
+               <div style="display:flex;justify-content:space-between;"><span>SGST @ ${sgstRate}% (SAC ${escapeHtml(reg.sacCode)})</span><span>₹${billing.sgstAmt.toFixed(2)}</span></div>`
+          : ''
       }
       ${deliveryFee > 0 ? `<div style="display:flex;justify-content:space-between;"><span>Delivery Fee</span><span>₹${deliveryFee.toFixed(2)}</span></div>` : ''}
       <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:800;border-top:1px solid #000;border-bottom:1px solid #000;padding:4px 0;margin-top:4px;">
@@ -440,6 +516,32 @@ export function buildReceiptHtml(
         <span>Status: ${escapeHtml(String(order.payment_status || 'PAID').toUpperCase())}</span>
       </div>
     </div>
+    ${
+      showUpiQr
+        ? `<div data-upi-uri="${escapeHtml(upiUri)}" style="text-align:center;margin-top:8px;padding-top:6px;border-top:1px dashed #000;">
+            <div style="font-size:10px;font-weight:800;">SCAN &amp; PAY VIA UPI</div>
+            ${
+              options.upiQrDataUrl
+                ? `<img src="${escapeHtml(options.upiQrDataUrl)}" alt="UPI QR" style="width:110px;height:110px;margin:4px auto;display:block;" />`
+                : `<div style="display:inline-block;margin:4px auto;padding:6px 10px;border:1.5px solid #000;font-size:10px;font-weight:700;">UPI QR · ₹${grandTotal.toFixed(2)}</div>`
+            }
+            <div style="font-size:10px;font-weight:700;">UPI: ${escapeHtml(upiId)}</div>
+          </div>`
+        : ''
+    }
+    ${
+      showReviewQr
+        ? `<div style="text-align:center;margin-top:6px;padding-top:6px;border-top:1px dashed #000;">
+            <div style="font-size:10px;font-weight:700;">${escapeHtml(settings.bill_review_heading || 'LOVE YOUR EXPERIENCE?')}</div>
+            ${
+              options.reviewQrDataUrl
+                ? `<img src="${escapeHtml(options.reviewQrDataUrl)}" alt="Review QR" style="width:90px;height:90px;margin:4px auto;display:block;" />`
+                : ''
+            }
+            <div style="font-size:9px;word-break:break-all;">${escapeHtml(reviewUrl)}</div>
+          </div>`
+        : ''
+    }
     <div style="text-align:center;margin-top:8px;font-size:10px;border-top:1px dashed #000;padding-top:6px;">
       ${escapeHtml(settings.bill_footer_message || 'Thank you for dining with us!')}
     </div>
@@ -709,6 +811,174 @@ export async function dispatchPrintJob(input: DispatchPrintPayload): Promise<Dis
   };
 }
 
+export async function buildReceiptHtmlWithQr(
+  order: OrderRecord,
+  items: OrderItemRecord[] = [],
+  settings: PrinterSettingsRecord = {},
+  options: ReceiptBuildOptions = {},
+): Promise<string> {
+  const reg = resolveRegulatoryMetadata(order, settings);
+  const parsedMeta = parseNotesBillingMetadata(order.notes);
+  const deliveryFee =
+    String(order.order_type || '').toLowerCase() === 'delivery'
+      ? Number(order.delivery_fee ?? parsedMeta.deliveryFee ?? 0)
+      : 0;
+  const billing = calculateOrderBilling({
+    items,
+    deliveryFee,
+    discountAmt: Number(order.discount_amount ?? parsedMeta.discountAmt ?? 0),
+    discountPct: Number(parsedMeta.discountPct ?? 0),
+    cgstRate: Number(settings.cgst_rate ?? parsedMeta.cgstRate ?? CGST_RATE_PCT),
+    sgstRate: Number(settings.sgst_rate ?? parsedMeta.sgstRate ?? SGST_RATE_PCT),
+    isInterstate: Boolean(parsedMeta.isInterstate),
+  });
+  const grandTotal = Number(order.total_amount ?? billing.grandTotal);
+
+  let upiQrDataUrl = options.upiQrDataUrl;
+  const upiId = String(settings.bill_upi_id || '').trim();
+  if (!upiQrDataUrl && settings.bill_show_upi_qr && upiId) {
+    try {
+      const upiUri = buildUpiPayUri(
+        upiId,
+        settings.restaurant_name || 'LIMRA RESTAURANT',
+        grandTotal,
+        reg.invoiceNumber,
+      );
+      upiQrDataUrl = await QRCode.toDataURL(upiUri, {
+        width: 140,
+        margin: 1,
+        color: { dark: '#000000', light: '#ffffff' },
+      });
+    } catch {
+      // Non-fatal QR generation failure
+    }
+  }
+
+  let reviewQrDataUrl = options.reviewQrDataUrl;
+  const reviewUrl = String(settings.bill_review_url || '').trim();
+  if (!reviewQrDataUrl && settings.bill_show_review_qr && reviewUrl) {
+    try {
+      reviewQrDataUrl = await QRCode.toDataURL(reviewUrl, {
+        width: 110,
+        margin: 1,
+        color: { dark: '#000000', light: '#ffffff' },
+      });
+    } catch {
+      // Non-fatal QR generation failure
+    }
+  }
+
+  return buildReceiptHtml(order, items, settings, {
+    ...options,
+    upiQrDataUrl,
+    reviewQrDataUrl,
+  });
+}
+
+export function triggerReceiptPreviewPopup(
+  html: string,
+  title = 'Thermal Receipt Preview',
+  onPrintNow?: () => void | Promise<void>,
+): boolean {
+  if (typeof document === 'undefined') return false;
+
+  const existing = document.getElementById('limra-receipt-preview-modal');
+  if (existing) existing.remove();
+
+  const overlay = document.createElement('div');
+  overlay.id = 'limra-receipt-preview-modal';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  overlay.setAttribute('aria-label', title);
+  overlay.style.cssText =
+    'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.72);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:16px;';
+
+  const card = document.createElement('div');
+  card.style.cssText =
+    'width:100%;max-width:440px;background:#0f172a;color:#f8fafc;border:1px solid rgba(245,158,11,0.35);border-radius:16px;box-shadow:0 24px 60px rgba(0,0,0,0.45);overflow:hidden;font-family:system-ui,-apple-system,sans-serif;';
+
+  const header = document.createElement('div');
+  header.style.cssText =
+    'display:flex;align-items:center;justify-content:space-between;padding:12px 16px;border-bottom:1px solid rgba(148,163,184,0.2);background:#1e293b;';
+
+  const heading = document.createElement('div');
+  heading.textContent = title;
+  heading.style.cssText = 'font-size:14px;font-weight:700;color:#fbbf24;';
+
+  const closeIconBtn = document.createElement('button');
+  closeIconBtn.type = 'button';
+  closeIconBtn.textContent = '×';
+  closeIconBtn.setAttribute('aria-label', 'Close receipt preview');
+  closeIconBtn.style.cssText =
+    'background:transparent;border:none;color:#cbd5e1;font-size:22px;line-height:1;cursor:pointer;padding:2px 6px;border-radius:6px;';
+
+  header.appendChild(heading);
+  header.appendChild(closeIconBtn);
+
+  const body = document.createElement('div');
+  body.style.cssText = 'padding:14px;background:#0f172a;';
+
+  const iframe = document.createElement('iframe');
+  iframe.title = title;
+  iframe.style.cssText =
+    'width:100%;min-height:360px;max-height:60vh;border:1px solid #334155;border-radius:10px;background:#ffffff;';
+  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:12px;display:flex;justify-content:center;background:#ffffff;">${html}</body></html>`;
+  body.appendChild(iframe);
+
+  const footer = document.createElement('div');
+  footer.style.cssText =
+    'display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:12px 16px;border-top:1px solid rgba(148,163,184,0.2);background:#1e293b;';
+
+  const closeBtn = document.createElement('button');
+  closeBtn.type = 'button';
+  closeBtn.textContent = 'Close';
+  closeBtn.style.cssText =
+    'padding:8px 14px;border-radius:8px;border:1px solid #475569;background:#334155;color:#f8fafc;font-size:13px;font-weight:600;cursor:pointer;';
+
+  const printBtn = document.createElement('button');
+  printBtn.type = 'button';
+  printBtn.textContent = 'Print Now';
+  printBtn.style.cssText =
+    'padding:8px 16px;border-radius:8px;border:none;background:#d97706;color:#ffffff;font-size:13px;font-weight:700;cursor:pointer;';
+
+  footer.appendChild(closeBtn);
+  footer.appendChild(printBtn);
+
+  card.appendChild(header);
+  card.appendChild(body);
+  card.appendChild(footer);
+  overlay.appendChild(card);
+  document.body.appendChild(overlay);
+
+  const cleanup = () => {
+    document.removeEventListener('keydown', onKeyDown);
+    overlay.remove();
+  };
+
+  const onKeyDown = (evt: KeyboardEvent) => {
+    if (evt.key === 'Escape') {
+      cleanup();
+    }
+  };
+
+  document.addEventListener('keydown', onKeyDown);
+  closeIconBtn.addEventListener('click', cleanup);
+  closeBtn.addEventListener('click', cleanup);
+  overlay.addEventListener('click', (evt) => {
+    if (evt.target === overlay) cleanup();
+  });
+  printBtn.addEventListener('click', () => {
+    if (onPrintNow) {
+      void Promise.resolve(onPrintNow()).finally(cleanup);
+    } else {
+      triggerBrowserPrintFallback(html);
+      cleanup();
+    }
+  });
+
+  return true;
+}
+
 export async function printOrderBill(
   order: OrderRecord,
   items: OrderItemRecord[] = [],
@@ -716,27 +986,46 @@ export async function printOrderBill(
   options: ReceiptBuildOptions & { type?: PrintJobType } = {},
 ): Promise<DispatchPrintResult> {
   const type: PrintJobType = options.type || 'BILL';
-  const html = buildReceiptHtml(order, items, settings, options);
+  const rawCopies = type === 'KOT' ? settings.kot_copies : settings.bill_copies;
+  const copies = clampInt(rawCopies, 1, 1, 5);
+
+  const html =
+    type === 'KOT'
+      ? buildReceiptHtml(order, items, settings, options)
+      : await buildReceiptHtmlWithQr(order, items, settings, options);
   const escposText =
     type === 'KOT'
       ? buildEscPosKot(order, items, settings, options)
       : buildEscPosReceipt(order, items, settings, options);
 
-  const uniqueJobId = `${order.id}-${type}-${Date.now()}`;
-  return dispatchPrintJob({
-    orderId: order.id,
-    orderNumber: order.order_number ? String(order.order_number) : undefined,
-    type,
-    html,
-    escposText,
-    printerName:
-      type === 'KOT' ? settings.kot_printer_name : settings.bill_printer_name,
-    paperWidth: Number(
-      type === 'KOT' ? settings.kot_paper_width || 80 : settings.bill_paper_width || 80,
-    ),
-    jobId: uniqueJobId,
-    isReprint: options.isReprint,
-  });
+  const stamp = Date.now();
+  let lastResult: DispatchPrintResult = {
+    success: false,
+    channel: 'browser',
+    hardwareConfirmed: false,
+    jobId: `${order.id}-${type}-${stamp}-c1`,
+    error: 'No copies dispatched',
+  };
+
+  for (let copyIdx = 1; copyIdx <= copies; copyIdx++) {
+    const uniqueJobId = `${order.id}-${type}-${stamp}-c${copyIdx}`;
+    lastResult = await dispatchPrintJob({
+      orderId: order.id,
+      orderNumber: order.order_number ? String(order.order_number) : undefined,
+      type,
+      html,
+      escposText,
+      printerName:
+        type === 'KOT' ? settings.kot_printer_name : settings.bill_printer_name,
+      paperWidth: Number(
+        type === 'KOT' ? settings.kot_paper_width || 80 : settings.bill_paper_width || 80,
+      ),
+      jobId: uniqueJobId,
+      isReprint: options.isReprint || copyIdx > 1,
+    });
+  }
+
+  return lastResult;
 }
 
 export async function pingThermalBridge(): Promise<{

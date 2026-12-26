@@ -4,11 +4,12 @@
 
 import crypto from "node:crypto";
 import type { Context } from "hono";
+import type { CustomerProfileDto as _Unused, PaginationMeta } from "@limra/shared";
 import { CustomerProfileDto } from "@limra/shared";
 import { createRoute, createRouter, StandardErrorResponses, z } from "../lib/openapi.js";
 import { hasRequiredRole, requireAuth } from "../lib/auth.js";
 import { getDeliveryPricingAndMedia } from "../lib/delivery-pricing.js";
-import { checkRateLimit } from "../lib/rate-limit.js";
+import { checkRateLimitDistributed } from "../lib/rate-limit.js";
 import { jsonError, jsonSuccess } from "../lib/responses.js";
 import { supabase } from "../lib/supabase.js";
 import type { AppEnv } from "../lib/types.js";
@@ -68,7 +69,7 @@ const getProfileRoute = createRoute({
 });
 
 app.openapi(getProfileRoute, async (c) => {
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 100, keyPrefix: "customer-profile-api" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 100, keyPrefix: "customer-profile-api" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,
@@ -193,6 +194,33 @@ app.openapi(getProfileRoute, async (c) => {
       return jsonSuccess(c, { profile: oneProfile });
     }
 
+    const pageParam = c.req.query("page");
+    const limitParam = c.req.query("limit");
+    const hasPagination = Boolean(pageParam || limitParam);
+
+    if (hasPagination) {
+      const page = Math.max(1, parseInt(pageParam || "1", 10) || 1);
+      const limit = Math.min(500, Math.max(1, parseInt(limitParam || "50", 10) || 50));
+      const offset = (page - 1) * limit;
+
+      const { data: profiles, error: listErr, count } = await supabase
+        .from("customer_profiles")
+        .select("*", { count: "exact" })
+        .order("updated_at", { ascending: false })
+        .range(offset, offset + limit - 1);
+      if (listErr) throw listErr;
+      const list = profiles || [];
+      const total = typeof count === "number" ? count : offset + list.length;
+      const pagination: PaginationMeta = {
+        page,
+        limit,
+        offset,
+        total,
+        hasMore: offset + list.length < total,
+      };
+      return jsonSuccess(c, { profiles: list, pagination });
+    }
+
     const { data: profiles, error: listErr } = await supabase
       .from("customer_profiles")
       .select("*")
@@ -217,7 +245,7 @@ app.openapi(getProfileRoute, async (c) => {
 });
 
 async function handleUpsertProfile(c: Context<AppEnv>) {
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 100, keyPrefix: "customer-profile-api" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 100, keyPrefix: "customer-profile-api" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,

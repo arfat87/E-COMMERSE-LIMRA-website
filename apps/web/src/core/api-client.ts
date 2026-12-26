@@ -57,7 +57,57 @@ export interface ApiRequestOptions {
   idempotencyKey?: string | null;
   autoIdempotency?: boolean;
   signal?: AbortSignal;
+  timeoutMs?: number;
   emitAuthEvent?: boolean;
+}
+
+const DEFAULT_API_TIMEOUT_MS = 15000;
+
+function composeTimeoutSignal(callerSignal?: AbortSignal, timeoutMs = DEFAULT_API_TIMEOUT_MS): {
+  signal: AbortSignal;
+  cleanup: () => void;
+} {
+  const safeTimeout = Math.max(1000, timeoutMs);
+  const hasAbortSignalTimeout = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function';
+  const hasAbortSignalAny = typeof AbortSignal !== 'undefined' && typeof (AbortSignal as unknown as { any?: unknown }).any === 'function';
+
+  if (!callerSignal && hasAbortSignalTimeout) {
+    return { signal: AbortSignal.timeout(safeTimeout), cleanup: () => {} };
+  }
+
+  if (callerSignal && hasAbortSignalTimeout && hasAbortSignalAny) {
+    const anyFn = (AbortSignal as unknown as { any: (signals: AbortSignal[]) => AbortSignal }).any;
+    return {
+      signal: anyFn([callerSignal, AbortSignal.timeout(safeTimeout)]),
+      cleanup: () => {},
+    };
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    controller.abort(new Error(`Request timed out after ${safeTimeout}ms`));
+  }, safeTimeout);
+
+  const onCallerAbort = () => {
+    clearTimeout(timer);
+    controller.abort(callerSignal?.reason);
+  };
+
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onCallerAbort();
+    } else {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+    }
+  }
+
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
 }
 
 function assertNotGenericDbProxy(urlPath: string): void {
@@ -130,12 +180,22 @@ export async function apiRequest<T = unknown>(
     }
   }
 
-  const res = await fetch(fullUrl, {
-    method,
-    headers,
-    body: bodyInit,
-    signal: options.signal,
-  });
+  const { signal: effectiveSignal, cleanup } = composeTimeoutSignal(
+    options.signal,
+    options.timeoutMs ?? DEFAULT_API_TIMEOUT_MS,
+  );
+
+  let res: Response;
+  try {
+    res = await fetch(fullUrl, {
+      method,
+      headers,
+      body: bodyInit,
+      signal: effectiveSignal,
+    });
+  } finally {
+    cleanup();
+  }
 
   const rawText = await res.text();
   interface ParsedApiEnvelope<U> {

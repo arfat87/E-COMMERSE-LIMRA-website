@@ -107,7 +107,14 @@ const TEST_STEPS = [
   { name: "63. M3 Hold-Bill Cash vs Online/UPI Settlement Gate", cmd: "node --test backend/tests/m3-hold-cash-online-gate.test.mjs" },
   { name: "64. M3 Stock Godown Ledger, FIFO & RBAC Cost Masking", cmd: "node --test backend/tests/m3-stock-godown-rbac-masking.test.mjs" },
   { name: "65. M3 DB Broadcast Migration, Rider GPS, IDOR & Security Gates", cmd: "node --test backend/tests/m3-db-broadcast-rider-gps.test.mjs" },
-  { name: "66. M3 Indian GST Rule 46 FY Invoice, SAC 996331 & Receipts", cmd: "node --test backend/tests/m3-gst-invoice-rule46.test.mjs" }
+  { name: "66. M3 Indian GST Rule 46 FY Invoice, SAC 996331 & Receipts", cmd: "node --test backend/tests/m3-gst-invoice-rule46.test.mjs" },
+  { name: "67. M4 Admin Super CMS, Blog/Letters & Multi-Panel Controls", cmd: "node --test backend/tests/m4-admin-super-cms-and-panel-controls.test.mjs" },
+  { name: "68. M5 Catalog Sentinel Guard, Missing-Item Placeholder & Table Preservation", cmd: "node --test backend/tests/suite-68-catalog-sentinel.test.mjs" },
+  { name: "69. M5 Redis LRU Fallback, Distributed Rate Limit, Compression & Pagination", cmd: "node --test backend/tests/suite-69-redis-ratelimit-pagination.test.mjs" },
+  { name: "70. M5 Argon2id Hashing, Security Headers & Secret Isolation", cmd: "node --test backend/tests/suite-70-argon2-headers-secrets.test.mjs" },
+  { name: "71. M5 Circuit Breaker, Idempotency, Background Jobs & Delivery Controls", cmd: "node --test backend/tests/suite-71-circuit-breaker-idempotency-jobs.test.mjs" },
+  { name: "72. M5 Telemetry, Redacting Logger, Timeouts & Health P95", cmd: "node --test backend/tests/suite-72-telemetry-timeouts-p95.test.mjs" },
+  { name: "73. M5 Gate 2 Challenger Idempotency Concurrency Regressions", cmd: "node --test backend/tests/suite-73-challenger-regressions.test.mjs" }
 ];
 
 let allPassed = true;

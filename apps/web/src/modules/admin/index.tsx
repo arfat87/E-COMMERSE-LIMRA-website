@@ -60,10 +60,10 @@ export default function AdminModule(props: ModuleRouteProps): React.ReactElement
 
   if (status === 'loading') {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#FAF8F5] text-stone-700">
-        <div className="text-center space-y-2">
-          <div className="w-8 h-8 rounded-full border-2 border-amber-200 border-t-[#C8860A] animate-spin mx-auto" />
-          <p className="text-xs font-bold">Checking Administrator authorization…</p>
+      <div className="min-h-screen flex items-center justify-center bg-[#f8fafc] text-slate-700">
+        <div className="text-center space-y-2.5">
+          <div className="w-8 h-8 rounded-full border-2 border-emerald-200 border-t-[#0c831f] animate-spin mx-auto" />
+          <p className="text-xs font-semibold text-slate-600">Checking Administrator authorization…</p>
         </div>
       </div>
     );

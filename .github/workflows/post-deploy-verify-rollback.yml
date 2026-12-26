@@ -1,0 +1,95 @@
+name: Post-Deploy Verify & Auto-Rollback
+
+on:
+  deployment_status:
+  workflow_dispatch:
+    inputs:
+      target_url:
+        description: "Preview/staging deployment base URL to verify"
+        required: true
+      latency_threshold_ms:
+        description: "Max acceptable P95 latency in ms"
+        required: false
+        default: "2500"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-rollback:
+    name: Verify Deployment Health & Rollback on Regression
+    if: github.event_name == 'workflow_dispatch' || github.event.deployment_status.state == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resolve target URL
+        id: target
+        env:
+          EVENT_URL: ${{ github.event.deployment_status.target_url }}
+          INPUT_URL: ${{ github.event.inputs.target_url }}
+        run: |
+          URL="${INPUT_URL:-$EVENT_URL}"
+          URL="${URL%/}"
+          if [ -z "$URL" ]; then
+            echo "::error::No target deployment URL provided."
+            exit 1
+          fi
+          echo "url=$URL" >> "$GITHUB_OUTPUT"
+
+      - name: Probe /api/db-status, /api/cms, /api/menu and measure latency
+        id: probe
+        env:
+          TARGET_URL: ${{ steps.target.outputs.url }}
+          THRESHOLD_MS: ${{ github.event.inputs.latency_threshold_ms || '2500' }}
+        run: |
+          node - <<'EOF'
+          const base = process.env.TARGET_URL;
+          const thresholdMs = Number(process.env.THRESHOLD_MS || 2500);
+          const endpoints = ["/api/db-status", "/api/cms", "/api/menu"];
+          let healthy = true;
+          const samples = [];
+
+          for (let round = 0; round < 3; round++) {
+            for (const ep of endpoints) {
+              const start = performance.now();
+              try {
+                const res = await fetch(`${base}${ep}`, { signal: AbortSignal.timeout(8000) });
+                const elapsed = Math.round(performance.now() - start);
+                samples.push(elapsed);
+                if (!res.ok) {
+                  console.error(`FAIL ${ep}: HTTP ${res.status} (${elapsed}ms)`);
+                  healthy = false;
+                } else {
+                  console.log(`OK ${ep}: HTTP ${res.status} (${elapsed}ms)`);
+                }
+              } catch (err) {
+                const elapsed = Math.round(performance.now() - start);
+                samples.push(elapsed);
+                console.error(`ERROR ${ep}: ${err.message} (${elapsed}ms)`);
+                healthy = false;
+              }
+            }
+          }
+
+          samples.sort((a, b) => a - b);
+          const p95Idx = Math.max(0, Math.ceil(0.95 * samples.length) - 1);
+          const p95 = samples[p95Idx] ?? 0;
+          console.log(`Measured P95 latency: ${p95}ms (threshold: ${thresholdMs}ms)`);
+
+          if (!healthy || p95 > thresholdMs) {
+            process.exit(1);
+          }
+          EOF
+
+      - name: Trigger Vercel Rollback on Verification Failure
+        if: failure()
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+          TARGET_URL: ${{ steps.target.outputs.url }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ]; then
+            echo "::error::Verification failed and VERCEL_TOKEN is not configured for automated rollback."
+            exit 1
+          fi
+          npx --yes vercel rollback "$TARGET_URL" --token="$VERCEL_TOKEN" --yes

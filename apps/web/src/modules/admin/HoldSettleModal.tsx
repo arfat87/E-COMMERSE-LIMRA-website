@@ -10,7 +10,12 @@ import { Banknote, CheckCircle2, CreditCard, Layers, QrCode, X } from 'lucide-re
 import { apiPatch, ApiError } from '../../core/api-client.js';
 import type { OrderRecord, PrinterSettingsRecord } from '../../core/module-types.js';
 import { generateIdempotencyKey } from '../../core/offline-db.js';
-import { printOrderBill } from '../../core/print-bridge.js';
+import {
+  buildReceiptHtml,
+  buildReceiptHtmlWithQr,
+  printOrderBill,
+  triggerReceiptPreviewPopup,
+} from '../../core/print-bridge.js';
 
 export interface HoldSettleModalProps {
   open: boolean;
@@ -99,9 +104,23 @@ export function HoldSettleModal({
         items: res?.items ?? items,
       };
 
-      await printOrderBill(finalOrder, finalOrder.items ?? items, printerSettings, {
-        type: 'BILL',
-      }).catch(() => {});
+      const billItems = finalOrder.items ?? items;
+      if (printerSettings?.auto_silent_print === false) {
+        const html = await buildReceiptHtmlWithQr(finalOrder, billItems, printerSettings).catch(
+          () => buildReceiptHtml(finalOrder, billItems, printerSettings),
+        );
+        triggerReceiptPreviewPopup(
+          html,
+          `Print Preview — Tax Invoice #${finalOrder.order_number || finalOrder.id.slice(0, 6)}`,
+          async () => {
+            await printOrderBill(finalOrder, billItems, printerSettings, { type: 'BILL' });
+          },
+        );
+      } else {
+        await printOrderBill(finalOrder, billItems, printerSettings, {
+          type: 'BILL',
+        }).catch(() => {});
+      }
 
       onToast(
         `Order #${finalOrder.order_number || finalOrder.id.slice(0, 6)} settled (${selectedMethod.toUpperCase()})`,
@@ -119,39 +138,41 @@ export function HoldSettleModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 backdrop-blur-xs p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
     >
-      <div className="w-full max-w-lg rounded-2xl bg-white border-2 border-[#d97706] shadow-2xl overflow-hidden">
-        <div className="flex items-center justify-between px-5 py-4 bg-[#FEF8EE] border-b border-[#FDE68A]">
+      <div className="w-full max-w-lg rounded-xl bg-white border border-slate-200 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 bg-white border-b border-slate-200/80">
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-[#A16207]">
-              Hold-Bill Settlement Gate · SAC {order.sac_code || SAC_RESTAURANT_SERVICE}
+            <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+              Hold-Bill Settlement · SAC {order.sac_code || SAC_RESTAURANT_SERVICE}
             </p>
-            <h2 className="text-lg font-extrabold text-stone-900">Confirm Payment &amp; Settle</h2>
+            <h2 className="text-base font-semibold text-slate-900 mt-0.5">
+              Confirm Payment &amp; Settle
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-9 h-9 rounded-full bg-white border border-stone-200 flex items-center justify-center text-stone-600 cursor-pointer"
+            className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
         <div className="p-5 space-y-4">
-          <div className="rounded-xl bg-[#FAF8F5] border border-[#E7E0D6] p-4 flex items-center justify-between">
+          <div className="rounded-xl bg-slate-50 border border-slate-200 p-4 flex items-center justify-between">
             <div>
-              <p className="font-extrabold text-stone-900">
+              <p className="font-extrabold text-slate-900">
                 Order #{order.order_number || order.id.slice(0, 6)}
               </p>
-              <p className="text-xs text-stone-600">
+              <p className="text-xs text-slate-500">
                 {order.customer_name || 'Walk-in Guest'} · {items.length} item(s)
               </p>
             </div>
             <div className="text-right">
-              <p className="text-[11px] font-semibold uppercase text-stone-500">Total Payable</p>
-              <p className="text-2xl font-black text-stone-900 tabular-nums">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">Total Payable</p>
+              <p className="text-2xl font-black text-slate-900 tabular-nums">
                 {formatBillAmount(totalPayable)}
               </p>
             </div>
@@ -170,18 +191,18 @@ export function HoldSettleModal({
                   onClick={() => setSelectedMethod(method)}
                   className={`p-3.5 rounded-xl border-2 text-left transition-all cursor-pointer ${
                     active
-                      ? 'border-[#d97706] bg-[#FEF8EE]'
-                      : 'border-stone-200 bg-white hover:border-stone-300'
+                      ? 'border-[#0c831f] bg-[#f0fdf4]'
+                      : 'border-slate-200 bg-white hover:border-slate-300'
                   }`}
                 >
                   <div className="flex items-center justify-between">
-                    <span className="inline-flex items-center gap-2 font-bold text-sm text-stone-900">
-                      <Icon className="w-4 h-4 text-[#B45309]" />
+                    <span className="inline-flex items-center gap-2 font-bold text-sm text-slate-900">
+                      <Icon className="w-4 h-4 text-[#0c831f]" />
                       {card.label}
                     </span>
-                    {active && <CheckCircle2 className="w-4 h-4 text-[#B45309]" />}
+                    {active && <CheckCircle2 className="w-4 h-4 text-[#0c831f]" />}
                   </div>
-                  <p className="text-[11px] text-stone-500 mt-1">{card.desc}</p>
+                  <p className="text-[11px] text-slate-500 mt-1">{card.desc}</p>
                 </button>
               );
             })}
@@ -193,7 +214,7 @@ export function HoldSettleModal({
               value={txnRef}
               onChange={(e) => setTxnRef(e.target.value)}
               placeholder="Optional UPI UTR / Card Approval Ref"
-              className="w-full px-3 py-2 rounded-xl border border-stone-300 text-sm"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm focus:outline-none focus:border-[#0c831f]"
             />
           )}
 
@@ -203,11 +224,11 @@ export function HoldSettleModal({
             </div>
           )}
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-stone-200">
+          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200">
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2 rounded-xl border border-stone-300 text-xs font-bold text-stone-700 cursor-pointer"
+              className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Cancel
             </button>
@@ -215,7 +236,7 @@ export function HoldSettleModal({
               type="button"
               disabled={!selectedMethod || busy}
               onClick={handleConfirm}
-              className="px-5 py-2 rounded-xl bg-[#C8860A] hover:bg-[#A16207] disabled:bg-stone-200 disabled:text-stone-400 text-white text-xs font-extrabold cursor-pointer"
+              className="px-5 py-2 rounded-xl bg-[#0c831f] hover:bg-[#096818] disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-extrabold cursor-pointer transition-colors"
             >
               {busy
                 ? 'Settling…'

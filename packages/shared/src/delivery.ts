@@ -409,6 +409,8 @@ export function computeDistanceDeliveryFee({
   const parts: string[] = [];
   if (freeDeliveryApplied) {
     parts.push("FREE Delivery");
+  } else if (roundedDist !== null && roundedDist <= 1) {
+    parts.push(`Min. local delivery fee ₹${effectiveCoreFee} (0–1 km)`);
   } else if (roundedDist !== null) {
     parts.push(`${roundedDist.toFixed(1)} km × ₹${cfg.per_km_rate}/km = ₹${effectiveCoreFee}`);
   } else {

@@ -582,9 +582,11 @@ export async function sendEmail({
   }
 
   const cleanApiKey = String(apiKey || "").trim();
+  const isTestEnv = process.env.NODE_ENV === "test" || process.env.LIMRA_TEST_ENV === "true";
+  const isCustomFetchMock = typeof fetchImpl === "function" && fetchImpl !== globalThis.fetch;
 
   // Primary Path: Resend HTTP API
-  if (cleanApiKey && typeof fetchImpl === "function") {
+  if ((!isTestEnv || isCustomFetchMock) && cleanApiKey && typeof fetchImpl === "function") {
     try {
       const response = await fetchImpl("https://api.resend.com/emails", {
         method: "POST",

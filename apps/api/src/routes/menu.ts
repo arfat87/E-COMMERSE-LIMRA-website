@@ -5,20 +5,25 @@
  * `data_user.menu_edit` & `kitchen.oos_toggle` (availability-only) enforcement.
  */
 
-import { MenuItemUpsertDto, SAC_RESTAURANT_SERVICE } from "@limra/shared";
+import { MenuItemUpsertDto, MISSING_ITEM_PLACEHOLDER_URL, SAC_RESTAURANT_SERVICE } from "@limra/shared";
 import { createRoute, createRouter, StandardErrorResponses, z } from "../lib/openapi.js";
 import { hasRequiredRole, hasSectionAccess, requireAuth } from "../lib/auth.js";
-import { getBaseMenuItems } from "../lib/menu-catalog.js";
+import {
+  getBaseMenuItems,
+  healMenuRows,
+  inferLegacyItemDiet,
+  isPlaceholderImage,
+  isSentinelCategory,
+  isSentinelDishName,
+  normalizeMenuPrice,
+  sanitizeMenuImagePath,
+} from "../lib/menu-catalog.js";
+import { cacheGet, cacheInvalidate, cacheSet } from "../lib/redis.js";
 import { jsonError } from "../lib/responses.js";
 import { isMissingSchemaError, supabase } from "../lib/supabase.js";
 
 function sanitizeImagePath(val: unknown): string {
-  const clean = String(val ?? "").trim();
-  if (!clean) return "/images/placeholder_food.jpg";
-  if (clean.startsWith("/") || /^https?:\/\//i.test(clean)) {
-    return clean.slice(0, 500);
-  }
-  return "/images/placeholder_food.jpg";
+  return sanitizeMenuImagePath(val);
 }
 
 function buildLegacyDescription(opts: {
@@ -64,6 +69,21 @@ const getMenuRoute = createRoute({
 });
 
 app.openapi(getMenuRoute, async (c) => {
+  try {
+    const cached = await cacheGet<{
+      success: boolean;
+      source: string;
+      count: number;
+      data: Array<Record<string, unknown>>;
+    }>("menu:public");
+    if (cached && Array.isArray(cached.data)) {
+      c.header("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+      return c.json(cached, 200);
+    }
+  } catch {
+    // Cache read failure is non-fatal
+  }
+
   const { data: menuRows, error: menuErr } = await supabase
     .from("menu_items")
     .select("*")
@@ -71,16 +91,23 @@ app.openapi(getMenuRoute, async (c) => {
     .order("sort_order", { ascending: true })
     .order("id", { ascending: true });
 
+  const baseCatalog = await getBaseMenuItems();
+
   if (!menuErr && Array.isArray(menuRows) && menuRows.length > 0) {
-    return c.json(
-      {
-        success: true,
-        source: "menu_items",
-        count: menuRows.length,
-        data: menuRows,
-      },
-      200
-    );
+    const healed = healMenuRows(menuRows as Array<Record<string, unknown>>, baseCatalog);
+    const payload = {
+      success: true,
+      source: "menu_items",
+      count: healed.length,
+      data: healed,
+    };
+    try {
+      await cacheSet("menu:public", payload, 60);
+    } catch {
+      // Non-fatal
+    }
+    c.header("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+    return c.json(payload, 200);
   }
 
   const { data: overrides, error: ovErr } = await supabase
@@ -92,15 +119,21 @@ app.openapi(getMenuRoute, async (c) => {
     throw ovErr;
   }
 
-  return c.json(
-    {
-      success: true,
-      source: "menu_overrides",
-      count: Array.isArray(overrides) ? overrides.length : 0,
-      data: overrides || [],
-    },
-    200
-  );
+  const rawOverrides = Array.isArray(overrides) ? (overrides as Array<Record<string, unknown>>) : [];
+  const healedOverrides = healMenuRows(rawOverrides, baseCatalog, { isOverride: true });
+  const payload = {
+    success: true,
+    source: "menu_overrides",
+    count: healedOverrides.length,
+    data: healedOverrides,
+  };
+  try {
+    await cacheSet("menu:public", payload, 60);
+  } catch {
+    // Non-fatal
+  }
+  c.header("Cache-Control", "public, s-maxage=60, stale-while-revalidate=300");
+  return c.json(payload, 200);
 });
 
 const postMenuRoute = createRoute({
@@ -146,19 +179,36 @@ app.openapi(postMenuRoute, async (c) => {
   const baseItem = dto.id ? baseCatalog.find((m) => Number(m.id) === Number(dto.id)) : undefined;
 
   const nowIso = new Date().toISOString();
-  const cleanImage = sanitizeImagePath(dto.image ?? baseItem?.image ?? "/images/placeholder_food.jpg");
-  const cleanName = dto.name || baseItem?.name || (dto.id ? `Dish #${dto.id}` : "New Dish");
-  const cleanCategory = dto.category || baseItem?.category || "General";
-  const cleanDiet = dto.diet || baseItem?.diet || "veg";
+  const cleanImage = sanitizeImagePath(
+    !isPlaceholderImage(dto.image)
+      ? dto.image
+      : !isPlaceholderImage(baseItem?.image)
+        ? baseItem?.image
+        : MISSING_ITEM_PLACEHOLDER_URL
+  );
+  const cleanName =
+    dto.name && !isSentinelDishName(dto.name)
+      ? dto.name
+      : baseItem?.name || dto.name || (dto.id ? `Dish #${dto.id}` : "New Dish");
+  const cleanCategory =
+    dto.category && !isSentinelCategory(dto.category)
+      ? dto.category
+      : baseItem?.category || "biryani";
+  const cleanDiet =
+    dto.diet ||
+    baseItem?.diet ||
+    inferLegacyItemDiet({ name: cleanName, category: cleanCategory });
   const cleanDesc = String(dto.description ?? baseItem?.description ?? "").slice(0, 4000);
+  const cleanPrice = normalizeMenuPrice(dto.price);
+  const cleanMrp = dto.mrp !== undefined && dto.mrp !== null ? normalizeMenuPrice(dto.mrp) : null;
 
   const menuItemPayload: Record<string, unknown> = {
     ...(dto.id ? { id: dto.id, legacy_menu_id: dto.id } : {}),
     name: cleanName,
     category: cleanCategory,
     diet: cleanDiet,
-    price: dto.price,
-    mrp: dto.mrp ?? null,
+    price: cleanPrice,
+    mrp: cleanMrp,
     description: cleanDesc,
     image: cleanImage,
     available: dto.available !== false,
@@ -188,8 +238,8 @@ app.openapi(postMenuRoute, async (c) => {
   if (syncId > 0) {
     const overridePayload = {
       id: syncId,
-      price: dto.price,
-      mrp: dto.mrp ?? null,
+      price: cleanPrice,
+      mrp: cleanMrp,
       available: dto.available !== false,
       featured: dto.featured === true,
       description: buildLegacyDescription({
@@ -213,6 +263,12 @@ app.openapi(postMenuRoute, async (c) => {
     if (!savedRow) {
       savedRow = ((ovData && ovData[0]) || overridePayload) as Record<string, unknown>;
     }
+  }
+
+  try {
+    await cacheInvalidate("menu:");
+  } catch {
+    // Non-fatal
   }
 
   return c.json({ success: true, data: savedRow || menuItemPayload }, 200);
@@ -296,7 +352,7 @@ app.openapi(patchMenuRoute, async (c) => {
     ovPatch["available"] = available === true;
   }
   if (price !== undefined) {
-    const numPrice = Number(price);
+    const numPrice = normalizeMenuPrice(price, Number.NaN);
     if (Number.isNaN(numPrice) || numPrice < 0) {
       return jsonError(c, {
         status: 400,
@@ -393,6 +449,12 @@ app.openapi(patchMenuRoute, async (c) => {
     });
   }
 
+  try {
+    await cacheInvalidate("menu:");
+  } catch {
+    // Non-fatal
+  }
+
   return c.json(
     {
       success: true,
@@ -451,6 +513,12 @@ app.openapi(deleteMenuRoute, async (c) => {
       .update({ available: false, description: "[DELETED]", updated_at: nowIso })
       .eq("id", numericId),
   ]);
+
+  try {
+    await cacheInvalidate("menu:");
+  } catch {
+    // Non-fatal
+  }
 
   return c.json({ success: true, message: "Menu item deleted", id: numericId }, 200);
 });

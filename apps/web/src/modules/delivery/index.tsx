@@ -1,15 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildGoogleMapsDirectionsUrl,
+  DEFAULT_DELIVERY_PARTNER_CONTROLS,
   EGRA_ORIGIN,
   hasRequiredRole,
   parseFourPartAddress,
   sanitizeDeliveryAddress,
+  type DeliveryPartnerControls,
 } from '@limra/shared';
 import {
   AlertTriangle,
   Banknote,
   Bike,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -18,6 +21,7 @@ import {
   MapPin,
   MessageCircle,
   Navigation,
+  Package,
   Phone,
   QrCode,
   Receipt,
@@ -29,12 +33,13 @@ import {
 import { ApiError, apiGet, apiPost } from '../../core/api-client.js';
 import {
   fetchMyAccess,
-  getSession,
   onAuthStateChange,
   signInWithEmailPassword,
+  signInWithGoogle,
   signOut,
 } from '../../core/auth.js';
 import type { ModuleRouteProps, StaffAccessProfile } from '../../core/module-types.js';
+import { StaffLoginCard } from '../../core/StaffLoginCard.js';
 import { subscribeFleetRealtime } from '../../core/supabase.js';
 import { DeliveryLiveMap } from './DeliveryLiveMap.js';
 import {
@@ -142,14 +147,41 @@ function sanitizeSpeed(val: number | null): number | null {
   return Math.round(val * 100) / 100;
 }
 
+function maskCustomerPhone(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return 'Masked';
+  if (s.includes('*')) return s;
+  const digits = s.replace(/\D/g, '');
+  if (digits.length <= 4) return '******';
+  return `${'*'.repeat(Math.max(4, digits.length - 4))}${digits.slice(-4)}`;
+}
+
+async function requestSingleGpsFix(): Promise<RiderGpsState | null> {
+  if (typeof navigator === 'undefined' || !navigator.geolocation) return null;
+  return await new Promise((resolve) => {
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        resolve({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: Number.isFinite(pos.coords.accuracy) ? pos.coords.accuracy : null,
+          heading: sanitizeHeading(pos.coords.heading),
+          speed: sanitizeSpeed(pos.coords.speed),
+          updatedAt: new Date().toISOString(),
+        });
+      },
+      () => resolve(null),
+      { enableHighAccuracy: true, maximumAge: 15000, timeout: 6000 },
+    );
+  });
+}
+
 export default function DeliveryPortalSurface({
   navigate,
 }: ModuleRouteProps): React.ReactElement {
   const [authChecking, setAuthChecking] = useState(true);
   const [profile, setProfile] = useState<StaffAccessProfile | null>(null);
   const [authError, setAuthError] = useState('');
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
 
   const [tab, setTab] = useState<'queue' | 'history'>('queue');
@@ -158,6 +190,9 @@ export default function DeliveryPortalSurface({
   const [soundOn, setSoundOn] = useState(() => readBoolPref(SOUND_STORAGE_KEY, true));
 
   const [orders, setOrders] = useState<DeliveryOrderRecord[]>([]);
+  const [deliveryControls, setDeliveryControls] = useState<DeliveryPartnerControls>(
+    DEFAULT_DELIVERY_PARTNER_CONTROLS,
+  );
   const [loadingOrders, setLoadingOrders] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [toastMsg, setToastMsg] = useState<{ text: string; isError: boolean } | null>(null);
@@ -204,12 +239,11 @@ export default function DeliveryPortalSurface({
     setAuthChecking(true);
     setAuthError('');
     try {
-      const session = await getSession();
-      if (!session) {
+      const access = await fetchMyAccess();
+      if (!access.authenticated) {
         setProfile(null);
         return;
       }
-      const access = await fetchMyAccess();
       setProfile(access);
     } catch (err) {
       setProfile(null);
@@ -286,10 +320,16 @@ export default function DeliveryPortalSurface({
       if (!roleAllowed || !canQueue) return;
       if (!silent) setLoadingOrders(true);
       try {
-        const data = await apiGet<DeliveryApiResponse>('/api/delivery');
+        const data = await apiGet<
+          DeliveryApiResponse & { deliveryControls?: Partial<DeliveryPartnerControls> }
+        >('/api/delivery');
         const nextOrders = Array.isArray(data?.orders) ? data.orders : [];
         setOrders(nextOrders);
         setLoadError('');
+
+        if (data?.deliveryControls && typeof data.deliveryControls === 'object') {
+          setDeliveryControls((prev) => ({ ...prev, ...data.deliveryControls }));
+        }
 
         if (data?.paymentConfig) {
           setPaymentConfig((prev) => ({
@@ -338,8 +378,25 @@ export default function DeliveryPortalSurface({
   );
 
   useEffect(() => {
+    if (!roleAllowed) return;
     void loadPublicMapsConfig();
-  }, [loadPublicMapsConfig]);
+    let active = true;
+    apiGet<{ config?: { delivery_controls?: Partial<DeliveryPartnerControls> } }>('/api/cms', {
+      auth: false,
+    })
+      .then((res) => {
+        if (active && res?.config?.delivery_controls) {
+          setDeliveryControls((prev) => ({
+            ...prev,
+            ...res.config!.delivery_controls,
+          }));
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [roleAllowed, loadPublicMapsConfig]);
 
   useEffect(() => {
     if (!roleAllowed || !canQueue) return;
@@ -501,13 +558,35 @@ export default function DeliveryPortalSurface({
       return;
     }
 
+    let currentGps = riderGps;
+    if (deliveryControls.require_gps_on_milestone && !currentGps) {
+      const freshFix = await requestSingleGpsFix();
+      if (freshFix) {
+        currentGps = freshFix;
+        setRiderGps(freshFix);
+        setGpsError('');
+        await syncRiderLocation(freshFix, true);
+      } else {
+        setGpsError('Live GPS required for milestone update');
+        showToast(
+          'GPS_REQUIRED: Enable Live GPS tracking or grant location permission before updating delivery milestone.',
+          true,
+        );
+        return;
+      }
+    }
+
     const remark = String(remarkDrafts[orderId] || '').trim();
     setBusyOrderId(orderId);
     try {
+      if (currentGps) {
+        await syncRiderLocation(currentGps, false);
+      }
       await apiPost('/api/delivery', {
         action: 'update_status',
         orderId,
         status: nextStatus,
+        ...(currentGps ? { latitude: currentGps.lat, longitude: currentGps.lng } : {}),
         ...(remark ? { notes: remark } : {}),
       });
       setRemarkDrafts((prev) => {
@@ -529,8 +608,20 @@ export default function DeliveryPortalSurface({
   };
 
   const handleCollectCash = async (order: DeliveryOrderRecord) => {
+    if (deliveryControls.allow_cod_collection === false) {
+      showToast('Cash (COD) collection is disabled by Admin Delivery Controls.', true);
+      return;
+    }
     const orderId = String(order.id);
     const amount = round2(order.total_amount);
+    const maxCashLimit = Number(deliveryControls.max_cash_in_hand || 0);
+    if (maxCashLimit > 0 && ledger.cashInHandOwed + amount > maxCashLimit) {
+      showToast(
+        `Max cash-in-hand limit (${formatInr(maxCashLimit)}) reached. Settle cash handover at counter or collect via UPI.`,
+        true,
+      );
+      return;
+    }
     setBusyOrderId(orderId);
     try {
       await apiPost('/api/delivery', {
@@ -549,6 +640,9 @@ export default function DeliveryPortalSurface({
   };
 
   const handleConfirmUpi = async (orderId: string, amount: number, txnRef: string) => {
+    if (deliveryControls.allow_upi_collection === false) {
+      throw new Error('UPI collection is disabled by Admin Delivery Controls.');
+    }
     await apiPost('/api/delivery', {
       action: 'collect_payment',
       orderId,
@@ -595,13 +689,12 @@ export default function DeliveryPortalSurface({
     }
   };
 
-  const handlePortalLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePortalLogin = async (email: string, password: string) => {
     if (loginBusy) return;
     setLoginBusy(true);
     setAuthError('');
     try {
-      const { error } = await signInWithEmailPassword(loginEmail, loginPassword);
+      const { error } = await signInWithEmailPassword(email, password);
       if (error) {
         setAuthError(error.message);
       } else {
@@ -614,7 +707,27 @@ export default function DeliveryPortalSurface({
     }
   };
 
+  const handleGoogleLogin = async () => {
+    if (loginBusy) return;
+    setLoginBusy(true);
+    setAuthError('');
+    try {
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/delivery` : undefined;
+      const { error } = await signInWithGoogle(redirectTo);
+      if (error) {
+        setAuthError(error.message || 'Google sign-in could not be started.');
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
   const ledger = useMemo(() => summarizeRiderLedger(orders), [orders]);
+  const maxCashLimit = Number(deliveryControls.max_cash_in_hand || 0);
+  const cashLimitExceeded = maxCashLimit > 0 && ledger.cashInHandOwed >= maxCashLimit;
   const pendingAcceptCount = useMemo(
     () => activeOrders.filter((o) => needsRiderAcceptance(o)).length,
     [activeOrders],
@@ -643,8 +756,8 @@ export default function DeliveryPortalSurface({
 
   if (authChecking) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#faf8f5] text-stone-700 p-6">
-        <div className="h-9 w-9 rounded-full border-3 border-amber-200 border-t-[#c8860a] animate-spin" />
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#f8fafc] text-slate-700 p-6">
+        <div className="h-9 w-9 rounded-full border-3 border-emerald-200 border-t-[#0c831f] animate-spin" />
         <p className="text-sm font-semibold">Checking Delivery Partner session…</p>
       </div>
     );
@@ -652,90 +765,36 @@ export default function DeliveryPortalSurface({
 
   if (!profile || !profile.authenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#faf8f5] p-6">
-        <div className="w-full max-w-md rounded-2xl border border-[#e7e0d6] bg-white p-6 shadow-lg space-y-5">
-          <div className="text-center space-y-2">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fef8ee] border border-[#fde68a] text-[#c8860a]">
-              <Bike className="h-6 w-6" />
-            </div>
-            <h1 className="text-xl font-extrabold text-stone-900">LIMRA · Delivery Partner</h1>
-            <p className="text-xs text-stone-500">
-              Sign in with your Rider, Manager, or Admin staff credentials to view drops &amp; collect doorstep payments.
-            </p>
-          </div>
-
-          {authError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handlePortalLogin} className="space-y-3">
-            <div>
-              <label htmlFor="dp-login-email" className="block text-xs font-bold text-stone-700 mb-1">
-                Staff Email
-              </label>
-              <input
-                id="dp-login-email"
-                type="email"
-                required
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="rider@limraresturent.in"
-                className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2.5 text-sm focus:border-[#c8860a] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="dp-login-pass" className="block text-xs font-bold text-stone-700 mb-1">
-                Password
-              </label>
-              <input
-                id="dp-login-pass"
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Enter password"
-                className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2.5 text-sm focus:border-[#c8860a] focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loginBusy}
-              className="w-full rounded-xl bg-[#c8860a] py-2.5 text-sm font-bold text-white hover:bg-[#a16207] disabled:opacity-60 cursor-pointer"
-            >
-              {loginBusy ? 'Signing In…' : 'Sign In to Delivery Portal'}
-            </button>
-          </form>
-
-          <div className="flex items-center justify-between pt-2 border-t border-stone-100 text-xs">
-            <button
-              type="button"
-              onClick={() => navigate('/admin-login?redirect=%2Fdelivery')}
-              className="font-bold text-[#a16207] hover:underline cursor-pointer"
-            >
-              Open Full Staff Login
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="font-semibold text-stone-500 hover:text-stone-800 cursor-pointer"
-            >
-              Storefront
-            </button>
-          </div>
-        </div>
-      </div>
+      <StaffLoginCard
+        title="LIMRA · Delivery Partner"
+        subtitle="Sign in with your Rider, Manager, or Admin staff credentials to view drops & collect doorstep payments."
+        emailPlaceholder="rider@limraresturent.in"
+        icon={<Bike className="w-5 h-5" />}
+        onSubmitPassword={handlePortalLogin}
+        onGoogleSignIn={handleGoogleLogin}
+        onNavigateBack={() => navigate('/')}
+        loading={loginBusy}
+        error={authError || null}
+        footerLinks={
+          <button
+            type="button"
+            onClick={() => navigate('/admin-login?redirect=%2Fdelivery')}
+            className="font-bold text-[#0c831f] hover:underline cursor-pointer"
+          >
+            Open Full Staff Login
+          </button>
+        }
+      />
     );
   }
 
   if (!roleAllowed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#faf8f5] p-6">
+      <div className="min-h-screen flex items-center justify-center bg-[#f8fafc] p-6">
         <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 text-center space-y-4 shadow-md">
           <ShieldAlert className="mx-auto h-10 w-10 text-red-600" />
-          <h1 className="text-lg font-extrabold text-stone-900">Access Restricted</h1>
-          <p className="text-xs text-stone-600">
+          <h1 className="text-lg font-extrabold text-slate-900">Access Restricted</h1>
+          <p className="text-xs text-slate-600">
             Role <strong>{profile.role}</strong> does not have permission for the Delivery Partner portal.
           </p>
           <div className="flex justify-center gap-2">
@@ -743,7 +802,7 @@ export default function DeliveryPortalSurface({
               <button
                 type="button"
                 onClick={() => navigate(profile.portalPath!)}
-                className="rounded-xl bg-[#c8860a] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                className="rounded-xl bg-[#0c831f] hover:bg-[#096a18] px-4 py-2 text-xs font-bold text-white cursor-pointer"
               >
                 Go to My Portal
               </button>
@@ -751,7 +810,7 @@ export default function DeliveryPortalSurface({
             <button
               type="button"
               onClick={() => void signOut()}
-              className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-stone-700 cursor-pointer"
+              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Sign Out
             </button>
@@ -762,20 +821,20 @@ export default function DeliveryPortalSurface({
   }
 
   return (
-    <div className="min-h-screen bg-[#faf8f5] text-stone-900 pb-20 md:pb-8">
-      <header className="sticky top-0 z-30 border-b border-[#e7e0d6] bg-white/95 backdrop-blur-xs">
+    <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] pb-20 md:pb-8">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto max-w-6xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             <img
               src="/images/logo.png"
               alt="LIMRA"
-              className="h-10 w-10 rounded-xl border border-[#e7e0d6] object-cover"
+              className="h-10 w-10 rounded-xl border border-slate-200 object-cover"
             />
             <div>
-              <h1 className="text-base font-extrabold tracking-tight text-stone-900">
+              <h1 className="text-base font-extrabold tracking-tight text-slate-900">
                 LIMRA · Delivery Partner
               </h1>
-              <p className="text-[11px] text-stone-500">
+              <p className="text-[11px] text-slate-500">
                 {profile.name || profile.email || 'Rider'} · 4-Part Address &amp; Doorstep Sync
               </p>
             </div>
@@ -794,12 +853,12 @@ export default function DeliveryPortalSurface({
               }}
               className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-bold border cursor-pointer ${
                 dutyOn
-                  ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                  : 'bg-stone-100 text-stone-600 border-stone-300'
+                  ? 'bg-[#f0fdf4] text-[#0c831f] border-[#bbf7d0]'
+                  : 'bg-slate-100 text-slate-600 border-slate-300'
               }`}
             >
               <span
-                className={`h-2 w-2 rounded-full ${dutyOn ? 'bg-emerald-600' : 'bg-stone-400'}`}
+                className={`h-2 w-2 rounded-full ${dutyOn ? 'bg-[#0c831f]' : 'bg-slate-400'}`}
               />
               {dutyOn ? 'Duty ON' : 'Duty OFF'}
             </button>
@@ -814,16 +873,16 @@ export default function DeliveryPortalSurface({
                 if (next) playSoftChime();
                 showToast(next ? 'Audio alerts ON' : 'Audio alerts muted');
               }}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#d6ccc0] bg-white px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
-              {soundOn ? <Volume2 className="h-3.5 w-3.5 text-[#c8860a]" /> : <VolumeX className="h-3.5 w-3.5" />}
+              {soundOn ? <Volume2 className="h-3.5 w-3.5 text-[#0c831f]" /> : <VolumeX className="h-3.5 w-3.5 text-slate-400" />}
               {soundOn ? 'Sound' : 'Muted'}
             </button>
 
             <button
               type="button"
               onClick={() => void refreshDeliveryQueue(false)}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#d6ccc0] bg-white px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingOrders ? 'animate-spin' : ''}`} />
               Sync
@@ -832,7 +891,7 @@ export default function DeliveryPortalSurface({
             <button
               type="button"
               onClick={() => void signOut()}
-              className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-100 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" /> Logout
             </button>
@@ -840,46 +899,62 @@ export default function DeliveryPortalSurface({
         </div>
 
         <nav
-          className="mx-auto max-w-6xl px-4 flex gap-2 pb-2"
+          className="mx-auto max-w-6xl px-4 flex gap-2 pb-2.5"
           aria-label="Delivery portal tabs"
         >
           <button
             type="button"
             onClick={() => setTab('queue')}
-            className={`rounded-xl px-4 py-2 text-xs font-bold cursor-pointer transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer transition-colors border ${
               tab === 'queue'
-                ? 'bg-stone-900 text-white'
-                : 'bg-[#faf8f5] text-stone-600 hover:bg-stone-200/60'
+                ? 'bg-[#f0fdf4] text-[#0c831f] border-[#bbf7d0] shadow-2xs'
+                : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
             }`}
           >
-            🛵 Active Drops ({activeOrders.length})
+            <Bike className="w-3.5 h-3.5" />
+            <span>Active Drops ({activeOrders.length})</span>
           </button>
           {canHistory && (
             <button
               type="button"
               onClick={() => setTab('history')}
-              className={`rounded-xl px-4 py-2 text-xs font-bold cursor-pointer transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold cursor-pointer transition-colors border ${
                 tab === 'history'
-                  ? 'bg-stone-900 text-white'
-                  : 'bg-[#faf8f5] text-stone-600 hover:bg-stone-200/60'
+                  ? 'bg-[#f0fdf4] text-[#0c831f] border-[#bbf7d0] shadow-2xs'
+                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50 hover:text-slate-900'
               }`}
             >
-              💰 Cash Handover &amp; History
+              <Banknote className="w-3.5 h-3.5" />
+              <span>Cash Handover &amp; History</span>
             </button>
           )}
         </nav>
       </header>
 
-      <main className="mx-auto max-w-6xl px-4 py-5 space-y-4">
+      <main className="mx-auto max-w-6xl px-4 py-5 space-y-4 limra-page-enter">
         {toastMsg && (
           <div
             className={`rounded-xl border px-4 py-2.5 text-xs font-bold shadow-xs ${
               toastMsg.isError
                 ? 'bg-red-50 border-red-200 text-red-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-[#f0fdf4] border-[#bbf7d0] text-[#0c831f]'
             }`}
           >
             {toastMsg.text}
+          </div>
+        )}
+
+        {cashLimitExceeded && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-red-300 bg-red-50 px-4 py-3 text-xs font-bold text-red-900"
+          >
+            <span className="inline-flex items-center gap-2">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" />
+              Cash-in-hand limit reached ({formatInr(ledger.cashInHandOwed)} /{' '}
+              {formatInr(maxCashLimit)}). Settle cash handover with Cashier/Admin before
+              collecting additional COD cash.
+            </span>
           </div>
         )}
 
@@ -892,7 +967,7 @@ export default function DeliveryPortalSurface({
                 setDutyOn(true);
                 writeBoolPref(DUTY_STORAGE_KEY, true);
               }}
-              className="rounded-xl bg-emerald-600 px-3 py-1.5 font-bold text-white cursor-pointer"
+              className="rounded-xl bg-[#0c831f] hover:bg-[#096a18] px-3 py-1.5 font-bold text-white cursor-pointer"
             >
               Go Duty ON
             </button>
@@ -900,9 +975,9 @@ export default function DeliveryPortalSurface({
         )}
 
         <section className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Active Drops</div>
-            <div className="mt-1 text-xl font-black text-stone-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Active Drops</div>
+            <div className="mt-1 text-xl font-black text-slate-900 tabular-nums">
               {activeOrders.length}
               {pendingAcceptCount > 0 && (
                 <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
@@ -911,37 +986,37 @@ export default function DeliveryPortalSurface({
               )}
             </div>
           </div>
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Delivered</div>
-            <div className="mt-1 text-xl font-black text-emerald-700">{ledger.deliveredCount}</div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Delivered</div>
+            <div className="mt-1 text-xl font-black text-[#0c831f] tabular-nums">{ledger.deliveredCount}</div>
           </div>
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Delivery Fees</div>
-            <div className="mt-1 text-xl font-black text-sky-700">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">Delivery Fees</div>
+            <div className="mt-1 text-xl font-black text-sky-700 tabular-nums">
               {formatInr(ledger.totalDeliveryCharges)}
             </div>
           </div>
           <div
             className={`rounded-2xl border p-3.5 shadow-xs ${
               ledger.cashInHandOwed > 0
-                ? 'border-amber-300 bg-[#fef8ee]'
-                : 'border-[#e7e0d6] bg-white'
+                ? 'border-amber-300 bg-amber-50'
+                : 'border-slate-200 bg-white'
             }`}
           >
-            <div className="text-[11px] font-bold uppercase text-stone-500">
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
               Cash Handover Owed
             </div>
-            <div className="mt-1 text-xl font-black text-stone-900">
+            <div className="mt-1 text-xl font-black text-slate-900 tabular-nums">
               {formatInr(ledger.cashInHandOwed)}
             </div>
           </div>
         </section>
 
         {!canQueue ? (
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-8 text-center space-y-2">
-            <Lock className="mx-auto h-8 w-8 text-stone-400" />
-            <h2 className="text-base font-bold text-stone-900">Delivery Queue Disabled</h2>
-            <p className="text-xs text-stone-500">
+          <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-2 shadow-xs">
+            <Lock className="mx-auto h-8 w-8 text-slate-400" />
+            <h2 className="text-base font-bold text-slate-900">Delivery Queue Disabled</h2>
+            <p className="text-xs text-slate-500">
               <code>delivery.order_queue</code> is turned OFF by Administrator.
             </p>
           </div>
@@ -962,23 +1037,23 @@ export default function DeliveryPortalSurface({
             )}
 
             {loadError && activeOrders.length === 0 ? (
-              <div className="rounded-2xl border border-red-200 bg-white p-6 text-center space-y-3">
+              <div className="rounded-2xl border border-red-200 bg-white p-6 text-center space-y-3 shadow-xs">
                 <p className="text-sm font-bold text-red-700">{loadError}</p>
                 <button
                   type="button"
                   onClick={() => void refreshDeliveryQueue(false)}
-                  className="rounded-xl bg-[#c8860a] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                  className="rounded-xl bg-[#0c831f] hover:bg-[#096a18] px-4 py-2 text-xs font-bold text-white cursor-pointer"
                 >
                   Retry
                 </button>
               </div>
             ) : activeOrders.length === 0 ? (
-              <div className="rounded-2xl border border-[#e7e0d6] bg-white p-8 text-center space-y-2">
-                <Bike className="mx-auto h-10 w-10 text-[#c8860a]" />
-                <h2 className="text-base font-extrabold text-stone-900">
+              <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center space-y-2 shadow-xs">
+                <Bike className="mx-auto h-10 w-10 text-[#0c831f]" />
+                <h2 className="text-base font-extrabold text-slate-900">
                   No Active Drops Right Now
                 </h2>
-                <p className="text-xs text-stone-500">
+                <p className="text-xs text-slate-500">
                   Assigned and newly placed delivery orders sync automatically via Realtime Fleet Broadcast.
                 </p>
               </div>
@@ -1015,13 +1090,24 @@ export default function DeliveryPortalSurface({
                     : null;
                   const feeInfo = resolveOrderDeliveryBreakdown(order, undefined, origin);
 
-                  const tel = String(order.customer_phone || '').replace(/[^\d+]/g, '');
-                  const waDigits = String(order.customer_phone || '').replace(/\D/g, '');
-                  const waUrl = waDigits
-                    ? `https://wa.me/${waDigits.length === 10 ? `91${waDigits}` : waDigits}?text=${encodeURIComponent(
-                        `Hi, this is your LIMRA Delivery Partner with Order #${orderNum}.`,
-                      )}`
-                    : null;
+                  const phoneMasked = Boolean(deliveryControls.mask_customer_phone);
+                  const tel = phoneMasked
+                    ? ''
+                    : String(order.customer_phone || '').replace(/[^\d+]/g, '');
+                  const waDigits = phoneMasked
+                    ? ''
+                    : String(order.customer_phone || '').replace(/\D/g, '');
+                  const waUrl =
+                    !phoneMasked && waDigits
+                      ? `https://wa.me/${waDigits.length === 10 ? `91${waDigits}` : waDigits}?text=${encodeURIComponent(
+                          `Hi, this is your LIMRA Delivery Partner with Order #${orderNum}.`,
+                        )}`
+                      : null;
+                  const codAllowed = deliveryControls.allow_cod_collection !== false;
+                  const upiAllowed = deliveryControls.allow_upi_collection !== false;
+                  const cashBlockedByLimit =
+                    maxCashLimit > 0 &&
+                    ledger.cashInHandOwed + round2(order.total_amount) > maxCashLimit;
 
                   const mapOpen = Boolean(expandedMaps[id]);
                   const billOpen = Boolean(expandedBills[id]);
@@ -1031,19 +1117,19 @@ export default function DeliveryPortalSurface({
                   return (
                     <article
                       key={id}
-                      className="rounded-2xl border border-[#e7e0d6] bg-white p-4 shadow-xs space-y-3"
+                      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div>
-                          <div className="text-sm font-black text-stone-900">
+                          <div className="text-sm font-black text-slate-900">
                             #{orderNum} · {order.customer_name || 'Customer'}
                           </div>
-                          <div className="text-[11px] text-stone-500">
+                          <div className="text-[11px] text-slate-500">
                             Placed {formatTime(order.created_at)}
                             {order.invoice_number ? ` · Inv ${order.invoice_number}` : ''}
                           </div>
                         </div>
-                        <span className="rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold uppercase text-amber-800">
+                        <span className="rounded-full bg-[#f0fdf4] border border-[#bbf7d0] px-2.5 py-0.5 text-[11px] font-bold uppercase text-[#0c831f]">
                           {String(order.delivery_status || 'assigned').replace(/_/g, ' ')}
                         </span>
                       </div>
@@ -1052,7 +1138,7 @@ export default function DeliveryPortalSurface({
                       <div
                         className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs font-bold border ${
                           isPaid
-                            ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                            ? 'bg-[#f0fdf4] border-[#bbf7d0] text-[#0c831f]'
                             : 'bg-red-50 border-red-200 text-red-800'
                         }`}
                       >
@@ -1086,22 +1172,22 @@ export default function DeliveryPortalSurface({
                               key={label}
                               className={`flex flex-col items-center text-center text-[10px] font-bold ${
                                 done
-                                  ? 'text-emerald-700'
+                                  ? 'text-[#0c831f]'
                                   : current
-                                    ? 'text-[#c8860a]'
-                                    : 'text-stone-400'
+                                    ? 'text-slate-900'
+                                    : 'text-slate-400'
                               }`}
                             >
                               <span
                                 className={`mb-1 flex h-5 w-5 items-center justify-center rounded-full text-[10px] ${
                                   done
-                                    ? 'bg-emerald-600 text-white'
+                                    ? 'bg-[#0c831f] text-white'
                                     : current
-                                      ? 'bg-[#c8860a] text-white'
-                                      : 'bg-stone-200 text-stone-600'
+                                      ? 'bg-slate-900 text-white'
+                                      : 'bg-slate-200 text-slate-600'
                                 }`}
                               >
-                                {done ? '✓' : idx + 1}
+                                {done ? <Check className="h-3 w-3" /> : idx + 1}
                               </span>
                               <span className="leading-tight">{label}</span>
                             </div>
@@ -1110,11 +1196,11 @@ export default function DeliveryPortalSurface({
                       </div>
 
                       {/* 4-Part Structured Address Box */}
-                      <div className="rounded-xl border border-[#e7e0d6] bg-[#faf8f5] p-3 space-y-1.5 text-xs">
-                        <div className="font-bold text-stone-900 flex items-start gap-1.5">
-                          <MapPin className="h-4 w-4 text-[#c8860a] shrink-0 mt-0.5" />
+                      <div className="rounded-xl border border-slate-200 bg-[#f8fafc] p-3 space-y-1.5 text-xs">
+                        <div className="font-bold text-slate-900 flex items-start gap-1.5">
+                          <MapPin className="h-4 w-4 text-[#0c831f] shrink-0 mt-0.5" />
                           <div>
-                            <div className="text-[10px] uppercase tracking-wider text-stone-500 font-bold">
+                            <div className="text-[10px] uppercase tracking-wider text-slate-500 font-bold">
                               1. Primary Street Address
                             </div>
                             <div>{primaryAddress || landmark || 'Address not provided'}</div>
@@ -1122,35 +1208,35 @@ export default function DeliveryPortalSurface({
                         </div>
 
                         {landmark && (
-                          <div className="text-stone-700 pl-5.5">
-                            <span className="font-bold text-stone-500">2. Landmark: </span>
+                          <div className="text-slate-700 pl-5.5">
+                            <span className="font-bold text-slate-500">2. Landmark: </span>
                             {landmark}
                           </div>
                         )}
 
                         {customerDoorstepNotes && (
-                          <div className="text-stone-700 pl-5.5">
-                            <span className="font-bold text-stone-500">3. Doorstep Notes: </span>
+                          <div className="text-slate-700 pl-5.5">
+                            <span className="font-bold text-slate-500">3. Doorstep Notes: </span>
                             {customerDoorstepNotes}
                           </div>
                         )}
 
                         <div className="pl-5.5 flex flex-wrap items-center gap-2">
-                          <span className="font-bold text-stone-500">4. GPS: </span>
+                          <span className="font-bold text-slate-500">4. GPS: </span>
                           {coords ? (
-                            <span className="font-mono text-[11px] rounded bg-white border border-stone-200 px-1.5 py-0.5 text-stone-800">
+                            <span className="font-mono text-[11px] rounded bg-white border border-slate-200 px-1.5 py-0.5 text-slate-800">
                               ({coords.lat.toFixed(5)}, {coords.lng.toFixed(5)})
                             </span>
                           ) : (
-                            <span className="text-stone-500">Not pinned</span>
+                            <span className="text-slate-500">Not pinned</span>
                           )}
                           {distEta && (
-                            <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
+                            <span className="rounded-full bg-[#f0fdf4] border border-[#bbf7d0] px-2 py-0.5 text-[11px] font-bold text-[#0c831f]">
                               ~{distEta.distanceKm} km · ~{distEta.etaMinutes} mins
                             </span>
                           )}
                           {feeInfo && (
-                            <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800">
+                            <span className="rounded-full bg-slate-100 border border-slate-200 px-2 py-0.5 text-[11px] font-bold text-slate-700">
                               Del Fee: {feeInfo.freeDeliveryApplied ? 'FREE' : formatInr(feeInfo.totalDeliveryFee)}
                             </span>
                           )}
@@ -1163,30 +1249,42 @@ export default function DeliveryPortalSurface({
                         )}
 
                         <div className="flex flex-wrap gap-1.5 pt-1.5">
-                          {tel && (
-                            <a
-                              href={`tel:${tel}`}
-                              className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-stone-800 no-underline"
+                          {phoneMasked ? (
+                            <span
+                              aria-disabled="true"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 px-2.5 py-1.5 text-[11px] font-bold text-slate-500"
                             >
-                              <Phone className="h-3.5 w-3.5" /> Call
-                            </a>
-                          )}
-                          {waUrl && (
-                            <a
-                              href={waUrl}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#25d366]/15 border border-[#25d366]/40 px-2.5 py-1.5 text-[11px] font-bold text-emerald-900 no-underline"
-                            >
-                              <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
-                            </a>
+                              <Lock className="h-3.5 w-3.5" /> Phone Masked (
+                              {maskCustomerPhone(order.customer_phone)})
+                            </span>
+                          ) : (
+                            <>
+                              {tel && (
+                                <a
+                                  href={`tel:${tel}`}
+                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-800 no-underline"
+                                >
+                                  <Phone className="h-3.5 w-3.5" /> Call
+                                </a>
+                              )}
+                              {waUrl && (
+                                <a
+                                  href={waUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#f0fdf4] border border-[#bbf7d0] px-2.5 py-1.5 text-[11px] font-bold text-[#0c831f] no-underline"
+                                >
+                                  <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+                                </a>
+                              )}
+                            </>
                           )}
                           {mapsUrl && (
                             <a
                               href={mapsUrl}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-[11px] font-bold text-white no-underline"
+                              className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 px-2.5 py-1.5 text-[11px] font-bold text-white no-underline"
                             >
                               <Navigation className="h-3.5 w-3.5" /> Navigate
                             </a>
@@ -1195,7 +1293,7 @@ export default function DeliveryPortalSurface({
                             <button
                               type="button"
                               onClick={() => setFocusedOrderId(id)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-stone-700 cursor-pointer"
+                              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 cursor-pointer"
                             >
                               Focus Map
                             </button>
@@ -1205,7 +1303,7 @@ export default function DeliveryPortalSurface({
                             onClick={() =>
                               setExpandedMaps((prev) => ({ ...prev, [id]: !prev[id] }))
                             }
-                            className="inline-flex items-center gap-1 rounded-lg border border-stone-300 bg-white px-2.5 py-1.5 text-[11px] font-bold text-stone-700 cursor-pointer"
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700 cursor-pointer"
                           >
                             {mapOpen ? 'Hide Preview' : 'Map Preview'}
                           </button>
@@ -1223,36 +1321,36 @@ export default function DeliveryPortalSurface({
                             }
                             loading="lazy"
                             referrerPolicy="no-referrer-when-downgrade"
-                            className="mt-2 h-40 w-full rounded-xl border border-stone-200"
+                            className="mt-2 h-40 w-full rounded-xl border border-slate-200"
                           />
                         )}
                       </div>
 
                       {/* Itemized Bill Accordion */}
-                      <div className="rounded-xl border border-[#e7e0d6] bg-white">
+                      <div className="rounded-xl border border-slate-200 bg-white">
                         <button
                           type="button"
                           onClick={() =>
                             setExpandedBills((prev) => ({ ...prev, [id]: !prev[id] }))
                           }
                           aria-expanded={billOpen}
-                          className="flex w-full items-center justify-between px-3 py-2 text-xs font-bold text-stone-800 cursor-pointer"
+                          className="flex w-full items-center justify-between px-3 py-2 text-xs font-bold text-slate-800 cursor-pointer"
                         >
                           <span className="inline-flex items-center gap-1.5">
-                            <Receipt className="h-3.5 w-3.5 text-[#c8860a]" />
+                            <Receipt className="h-3.5 w-3.5 text-[#0c831f]" />
                             Itemized Bill ({itemsCount || '—'} items) · {formatInr(order.total_amount)}
                           </span>
                           {billOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
                         </button>
                         {billOpen && (
-                          <div className="border-t border-[#e7e0d6] px-3 py-2 space-y-1 text-xs">
+                          <div className="border-t border-slate-200 px-3 py-2 space-y-1 text-xs">
                             {items.length > 0 ? (
                               items.map((it, idx) => {
                                 const qty = Number(it.quantity ?? it.qty) || 1;
                                 const price = Number(it.unit_price ?? it.price ?? 0);
                                 const line = Number(it.line_total ?? qty * price);
                                 return (
-                                  <div key={idx} className="flex justify-between text-stone-700">
+                                  <div key={idx} className="flex justify-between text-slate-700">
                                     <span>
                                       {qty} × {it.item_name || it.name || 'Item'}
                                     </span>
@@ -1261,9 +1359,9 @@ export default function DeliveryPortalSurface({
                                 );
                               })
                             ) : (
-                              <div className="text-stone-500">Items synced at counter</div>
+                              <div className="text-slate-500">Items synced at counter</div>
                             )}
-                            <div className="flex justify-between pt-1 border-t border-stone-100 font-bold text-stone-900">
+                            <div className="flex justify-between pt-1 border-t border-slate-100 font-bold text-slate-900">
                               <span>Grand Total</span>
                               <span>{formatInr(order.total_amount)}</span>
                             </div>
@@ -1281,7 +1379,7 @@ export default function DeliveryPortalSurface({
                             setRemarkDrafts((prev) => ({ ...prev, [id]: e.target.value }))
                           }
                           placeholder="Rider remark (saved to rider_notes, never alters customer notes)"
-                          className="w-full rounded-xl border border-[#d6ccc0] bg-white px-3 py-2 text-xs text-stone-900 focus:border-[#c8860a] focus:outline-none"
+                          className="w-full rounded-xl border border-slate-200 bg-[#f8fafc] focus:bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0c831f] focus:outline-none"
                         />
 
                         {needsAccept ? (
@@ -1289,9 +1387,10 @@ export default function DeliveryPortalSurface({
                             type="button"
                             disabled={isBusy}
                             onClick={() => void handleAcceptOrder(id)}
-                            className="w-full rounded-xl bg-emerald-600 py-2.5 text-xs font-extrabold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                            className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0c831f] py-2.5 text-xs font-extrabold text-white hover:bg-[#096a18] disabled:opacity-60 cursor-pointer"
                           >
-                            {isBusy ? 'Accepting…' : '✅ Accept Order'}
+                            <CheckCircle2 className="h-4 w-4" />
+                            <span>{isBusy ? 'Accepting…' : 'Accept Order'}</span>
                           </button>
                         ) : (
                           step && (
@@ -1299,19 +1398,33 @@ export default function DeliveryPortalSurface({
                               type="button"
                               disabled={isBusy}
                               onClick={() => void handleMilestoneStep(order, step.status)}
-                              className={`w-full rounded-xl py-2.5 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer ${
+                              className={`w-full inline-flex items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-extrabold text-white disabled:opacity-60 cursor-pointer ${
                                 step.status === 'delivered'
                                   ? isPaid
-                                    ? 'bg-emerald-600 hover:bg-emerald-700'
-                                    : 'bg-stone-500 hover:bg-stone-600'
-                                  : 'bg-stone-900 hover:bg-stone-800'
+                                    ? 'bg-[#0c831f] hover:bg-[#096a18]'
+                                    : 'bg-slate-500 hover:bg-slate-600'
+                                  : 'bg-slate-900 hover:bg-slate-800'
                               }`}
                             >
-                              {isBusy
-                                ? 'Updating…'
-                                : step.status === 'delivered' && !isPaid
-                                  ? '🔒 Collect Payment Before Delivered'
-                                  : step.label}
+                              {isBusy ? (
+                                'Updating…'
+                              ) : step.status === 'delivered' && !isPaid ? (
+                                <>
+                                  <Lock className="h-3.5 w-3.5" />
+                                  <span>Collect Payment Before Delivered</span>
+                                </>
+                              ) : (
+                                <>
+                                  {step.status === 'picked_up' ? (
+                                    <Package className="h-4 w-4" />
+                                  ) : step.status === 'out_for_delivery' ? (
+                                    <Bike className="h-4 w-4" />
+                                  ) : (
+                                    <CheckCircle2 className="h-4 w-4" />
+                                  )}
+                                  <span>{step.label}</span>
+                                </>
+                              )}
                             </button>
                           )
                         )}
@@ -1320,21 +1433,33 @@ export default function DeliveryPortalSurface({
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || !codAllowed || cashBlockedByLimit}
+                              title={
+                                !codAllowed
+                                  ? 'COD Cash collection disabled by Admin'
+                                  : cashBlockedByLimit
+                                    ? `Exceeds max cash in hand (${formatInr(maxCashLimit)})`
+                                    : undefined
+                              }
                               onClick={() => void handleCollectCash(order)}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-amber-600 py-2.5 px-3 text-xs font-bold text-white hover:bg-amber-700 disabled:opacity-60 cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0c831f] py-2.5 px-3 text-xs font-bold text-white hover:bg-[#096a18] disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <Banknote className="h-4 w-4" />
-                              Cash ({formatInr(order.total_amount)})
+                              {!codAllowed
+                                ? 'COD Disabled'
+                                : cashBlockedByLimit
+                                  ? 'Cash Limit Reached'
+                                  : `Cash (${formatInr(order.total_amount)})`}
                             </button>
                             <button
                               type="button"
-                              disabled={isBusy}
+                              disabled={isBusy || !upiAllowed}
+                              title={!upiAllowed ? 'UPI collection disabled by Admin' : undefined}
                               onClick={() => setUpiModalOrder(order)}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2.5 px-3 text-xs font-bold text-white hover:bg-sky-700 disabled:opacity-60 cursor-pointer"
+                              className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-sky-600 py-2.5 px-3 text-xs font-bold text-white hover:bg-sky-700 disabled:bg-slate-200 disabled:text-slate-500 disabled:cursor-not-allowed cursor-pointer"
                             >
                               <QrCode className="h-4 w-4" />
-                              Dynamic UPI QR
+                              {!upiAllowed ? 'UPI Disabled' : 'Dynamic UPI QR'}
                             </button>
                           </div>
                         )}
@@ -1348,45 +1473,45 @@ export default function DeliveryPortalSurface({
         ) : (
           <section className="space-y-4" aria-label="Rider cash handover and history">
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-              <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5">
-                <div className="text-[11px] font-bold uppercase text-stone-500">Completed Trips</div>
-                <div className="mt-1 text-lg font-black text-stone-900">{ledger.deliveredCount}</div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                <div className="text-[11px] font-bold uppercase text-slate-500">Completed Trips</div>
+                <div className="mt-1 text-lg font-black text-slate-900">{ledger.deliveredCount}</div>
               </div>
-              <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5">
-                <div className="text-[11px] font-bold uppercase text-stone-500">Cash Collected</div>
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                <div className="text-[11px] font-bold uppercase text-slate-500">Cash Collected</div>
                 <div className="mt-1 text-lg font-black text-amber-700">
                   {formatInr(ledger.cashCollected)}
                 </div>
               </div>
-              <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5">
-                <div className="text-[11px] font-bold uppercase text-stone-500">UPI Collected</div>
-                <div className="mt-1 text-lg font-black text-emerald-700">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                <div className="text-[11px] font-bold uppercase text-slate-500">UPI Collected</div>
+                <div className="mt-1 text-lg font-black text-[#0c831f]">
                   {formatInr(ledger.upiCollected)}
                 </div>
               </div>
-              <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5">
-                <div className="text-[11px] font-bold uppercase text-stone-500">Settled Cash</div>
-                <div className="mt-1 text-lg font-black text-stone-700">
+              <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+                <div className="text-[11px] font-bold uppercase text-slate-500">Settled Cash</div>
+                <div className="mt-1 text-lg font-black text-slate-700">
                   {formatInr(ledger.settledCash)}
                 </div>
               </div>
-              <div className="rounded-2xl border border-amber-300 bg-[#fef8ee] p-3.5">
+              <div className="rounded-2xl border border-amber-300 bg-amber-50 p-3.5 shadow-xs">
                 <div className="text-[11px] font-bold uppercase text-amber-900">
                   Cash Handover Owed
                 </div>
-                <div className="mt-1 text-lg font-black text-stone-900">
+                <div className="mt-1 text-lg font-black text-slate-900">
                   {formatInr(ledger.cashInHandOwed)}
                 </div>
               </div>
             </div>
 
-            <div className="rounded-2xl border border-[#e7e0d6] bg-white p-4 space-y-3 shadow-xs">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-3 shadow-xs">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <h2 className="text-sm font-extrabold text-stone-900">
+                  <h2 className="text-sm font-extrabold text-slate-900">
                     Delivered Trips &amp; Cash Handover Ledger
                   </h2>
-                  <p className="text-[11px] text-stone-500">
+                  <p className="text-[11px] text-slate-500">
                     Cash handover totals strictly track <code>delivery_payment_mode = &apos;cash&apos;</code> orders.
                   </p>
                 </div>
@@ -1399,8 +1524,8 @@ export default function DeliveryPortalSurface({
                       onClick={() => setHistoryFilter(f)}
                       className={`rounded-full px-3 py-1 text-xs font-bold border cursor-pointer ${
                         historyFilter === f
-                          ? 'bg-stone-900 text-white border-stone-900'
-                          : 'bg-[#faf8f5] text-stone-700 border-[#d6ccc0]'
+                          ? 'bg-[#0c831f] text-white border-[#0c831f]'
+                          : 'bg-[#f8fafc] text-slate-700 border-slate-200 hover:bg-slate-100'
                       }`}
                     >
                       {f === 'all' ? 'All Trips' : f === 'unsettled' ? 'Cash With Rider' : 'Cash Settled'}
@@ -1425,7 +1550,7 @@ export default function DeliveryPortalSurface({
                             );
                           }
                         }}
-                        className="rounded-xl bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                        className="rounded-xl bg-[#0c831f] hover:bg-[#096a18] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
                       >
                         {handoverBusy ? 'Settling…' : 'Settle Cash Handover'}
                       </button>
@@ -1434,14 +1559,14 @@ export default function DeliveryPortalSurface({
               </div>
 
               {filteredDelivered.length === 0 ? (
-                <p className="text-xs text-stone-500 py-6 text-center">
+                <p className="text-xs text-slate-500 py-6 text-center">
                   No delivered trips match this filter yet.
                 </p>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs">
                     <thead>
-                      <tr className="border-b border-stone-200 text-stone-500 uppercase text-[10px]">
+                      <tr className="border-b border-slate-200 text-slate-500 uppercase text-[10px]">
                         <th className="py-2 pr-3">Order</th>
                         <th className="py-2 pr-3">Customer</th>
                         <th className="py-2 pr-3">Delivered</th>
@@ -1450,7 +1575,7 @@ export default function DeliveryPortalSurface({
                         <th className="py-2 text-right">Handover</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-stone-100">
+                    <tbody className="divide-y divide-slate-100">
                       {filteredDelivered.slice(0, 60).map((o) => {
                         const mode = String(
                           o.delivery_payment_mode || o.payment_method || 'prepaid',
@@ -1460,12 +1585,12 @@ export default function DeliveryPortalSurface({
                         const isCash = mode === 'cash';
                         const settled = Boolean(o.delivery_settled_at);
                         return (
-                          <tr key={String(o.id)}>
-                            <td className="py-2.5 pr-3 font-bold">
+                          <tr key={String(o.id)} className="hover:bg-[#f8fafc]">
+                            <td className="py-2.5 pr-3 font-bold text-slate-900">
                               #{o.order_number || String(o.id).slice(0, 8)}
                             </td>
-                            <td className="py-2.5 pr-3">{o.customer_name || 'Customer'}</td>
-                            <td className="py-2.5 pr-3 text-stone-500">
+                            <td className="py-2.5 pr-3 text-slate-700">{o.customer_name || 'Customer'}</td>
+                            <td className="py-2.5 pr-3 text-slate-500">
                               {formatDateTime(o.delivery_delivered_at || o.updated_at || o.created_at)}
                             </td>
                             <td className="py-2.5 pr-3">
@@ -1473,13 +1598,13 @@ export default function DeliveryPortalSurface({
                                 className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
                                   isCash
                                     ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-emerald-100 text-emerald-800'
+                                    : 'bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]'
                                 }`}
                               >
                                 {mode}
                               </span>
                             </td>
-                            <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                            <td className="py-2.5 pr-3 text-right font-mono font-bold text-slate-900">
                               {formatInr(amt)}
                             </td>
                             <td className="py-2.5 text-right">
@@ -1487,14 +1612,14 @@ export default function DeliveryPortalSurface({
                                 <span
                                   className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                                     settled
-                                      ? 'bg-emerald-100 text-emerald-800'
+                                      ? 'bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]'
                                       : 'bg-amber-100 text-amber-800'
                                   }`}
                                 >
                                   {settled ? 'Settled' : 'With Rider'}
                                 </span>
                               ) : (
-                                <span className="text-stone-400">N/A (Non-Cash)</span>
+                                <span className="text-slate-400">N/A (Non-Cash)</span>
                               )}
                             </td>
                           </tr>

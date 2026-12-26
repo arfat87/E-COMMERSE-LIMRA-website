@@ -1,5 +1,5 @@
 /**
- * /api/cron-watchdog — Timing-safe CRON_SECRET or owner/admin/manager watchdog & digest
+ * /api/cron-watchdog — Timing-safe CRON_SECRET or owner/admin/manager watchdog, digest & job queue
  */
 
 import crypto from "node:crypto";
@@ -7,6 +7,7 @@ import type { Context } from "hono";
 import { createRoute, createRouter, StandardErrorResponses, z } from "../lib/openapi.js";
 import { authenticateRequest, hasRequiredRole } from "../lib/auth.js";
 import { runDailyLowStockDigest, runOrderWatchdog } from "../lib/alert-engine.js";
+import { processPendingBackgroundJobs } from "../lib/job-queue.js";
 import { jsonError } from "../lib/responses.js";
 import type { AppEnv } from "../lib/types.js";
 
@@ -93,10 +94,25 @@ async function handleCron(c: Context<AppEnv>) {
     );
   }
 
+  if (mode === "jobs") {
+    const jobs = await processPendingBackgroundJobs({ limit: 25 });
+    return c.json(
+      {
+        success: true,
+        mode: "jobs",
+        authorizedVia: authCheck.via,
+        timestamp: new Date().toISOString(),
+        data: jobs,
+      },
+      200
+    );
+  }
+
   if (mode === "all") {
-    const [watchdog, digest] = await Promise.all([
+    const [watchdog, digest, jobs] = await Promise.all([
       runOrderWatchdog(),
       runDailyLowStockDigest({ force }),
+      processPendingBackgroundJobs({ limit: 25 }),
     ]);
     return c.json(
       {
@@ -104,7 +120,7 @@ async function handleCron(c: Context<AppEnv>) {
         mode: "all",
         authorizedVia: authCheck.via,
         timestamp: new Date().toISOString(),
-        data: { watchdog, digest },
+        data: { watchdog, digest, jobs },
       },
       200
     );
@@ -113,7 +129,7 @@ async function handleCron(c: Context<AppEnv>) {
   return jsonError(c, {
     status: 400,
     code: "INVALID_CRON_MODE",
-    message: `Unsupported cron mode '${mode}'. Use mode=watchdog, mode=digest, or mode=all.`,
+    message: `Unsupported cron mode '${mode}'. Use mode=watchdog, mode=digest, mode=jobs, or mode=all.`,
   });
 }
 
@@ -123,7 +139,7 @@ const getCronRoute = createRoute({
   method: "get",
   path: "/",
   tags: ["Alerts"],
-  summary: "Run cron watchdog or daily digest",
+  summary: "Run cron watchdog, daily digest, or background jobs",
   responses: {
     ...StandardErrorResponses,
     200: { description: "Cron executed", content: { "application/json": { schema: z.record(z.string(), z.unknown()) } } },
@@ -134,7 +150,7 @@ const postCronRoute = createRoute({
   method: "post",
   path: "/",
   tags: ["Alerts"],
-  summary: "Run cron watchdog or daily digest (POST)",
+  summary: "Run cron watchdog, daily digest, or background jobs (POST)",
   responses: {
     ...StandardErrorResponses,
     200: { description: "Cron executed", content: { "application/json": { schema: z.record(z.string(), z.unknown()) } } },

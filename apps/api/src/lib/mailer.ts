@@ -3,6 +3,7 @@
  */
 
 import crypto from "node:crypto";
+import { getCircuitBreaker } from "./circuit-breaker.js";
 import { isMissingSchemaError, supabase, type DynamicSupabaseClient } from "./supabase.js";
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -313,51 +314,47 @@ export async function sendEmail(opts: {
     };
   }
 
+  const isTestEnv =
+    process.env["NODE_ENV"] === "test" || process.env["LIMRA_TEST_ENV"] === "true";
   const apiKey = String(process.env["RESEND_API_KEY"] || "").trim();
   const fromEmail =
     process.env["RESEND_FROM_EMAIL"] || "LIMRA Restaurant <onboarding@resend.dev>";
 
-  if (apiKey && typeof globalThis.fetch === "function") {
+  if (!isTestEnv && apiKey && typeof globalThis.fetch === "function") {
     try {
-      const response = await globalThis.fetch("https://api.resend.com/emails", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          from: fromEmail,
-          to: recipients,
-          subject: String(opts.subject || "LIMRA Restaurant Alert"),
-          html: String(opts.html || ""),
-          ...(opts.text ? { text: String(opts.text) } : {}),
-        }),
+      const breaker = getCircuitBreaker("resend-mailer", {
+        failureThreshold: 5,
+        resetTimeoutMs: 30_000,
       });
-      const body = (await response.json().catch(() => ({}))) as { id?: string; message?: string; error?: string };
-      if (response.ok) {
-        await logNotification(
-          {
-            event_type: eventType,
-            channel: "email",
-            recipient: recipients.join(", "),
-            subject: opts.subject,
-            reference_id: opts.referenceId ?? null,
-            status: "sent",
-            provider: "resend",
-            provider_response: body,
+
+      const body = await breaker.execute(async () => {
+        const response = await globalThis.fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
           },
-          dbClient
-        );
-        return {
-          success: true,
-          status: "sent",
-          mode: "resend",
-          provider: "resend",
-          recipients,
-          messageId: body?.id || null,
+          body: JSON.stringify({
+            from: fromEmail,
+            to: recipients,
+            subject: String(opts.subject || "LIMRA Restaurant Alert"),
+            html: String(opts.html || ""),
+            ...(opts.text ? { text: String(opts.text) } : {}),
+          }),
+          signal: AbortSignal.timeout(8000),
+        });
+        const parsed = (await response.json().catch(() => ({}))) as {
+          id?: string;
+          message?: string;
+          error?: string;
         };
-      }
-      const errMsg = body?.message || body?.error || `Resend HTTP ${response.status}`;
+        if (!response.ok) {
+          const errMsg = parsed?.message || parsed?.error || `Resend HTTP ${response.status}`;
+          throw new Error(errMsg);
+        }
+        return parsed;
+      });
+
       await logNotification(
         {
           event_type: eventType,
@@ -365,19 +362,19 @@ export async function sendEmail(opts: {
           recipient: recipients.join(", "),
           subject: opts.subject,
           reference_id: opts.referenceId ?? null,
-          status: "failed",
+          status: "sent",
           provider: "resend",
-          error_message: errMsg,
+          provider_response: body,
         },
         dbClient
       );
       return {
-        success: false,
-        status: "failed",
+        success: true,
+        status: "sent",
         mode: "resend",
         provider: "resend",
         recipients,
-        error: errMsg,
+        messageId: body?.id || null,
       };
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Email send error";
@@ -414,7 +411,10 @@ export async function sendEmail(opts: {
       reference_id: opts.referenceId ?? null,
       status: "simulated",
       provider: "console_fallback",
-      provider_response: { simulated: true, reason: "RESEND_API_KEY not configured" },
+      provider_response: {
+        simulated: true,
+        reason: isTestEnv ? "Test environment simulation" : "RESEND_API_KEY not configured",
+      },
     },
     dbClient
   );

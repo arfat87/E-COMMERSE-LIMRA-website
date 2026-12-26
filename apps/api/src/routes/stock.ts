@@ -14,6 +14,7 @@ import {
   startOfDay,
   StockMovementDto,
   todayKey,
+  type PaginationMeta,
   type StockInEntry,
   type StockItemInput,
   type StockOutEntry,
@@ -230,6 +231,26 @@ app.openapi(getStockRoute, async (c) => {
       }
     : valuation.summary;
 
+  const pageParam = c.req.query("page");
+  const limitParam = c.req.query("limit");
+  const hasPagination = Boolean(pageParam || limitParam);
+  let outputRows = maskedRows;
+  let pagination: PaginationMeta | undefined;
+  if (hasPagination) {
+    const page = Math.max(1, parseInt(pageParam || "1", 10) || 1);
+    const limit = Math.min(500, Math.max(1, parseInt(limitParam || "50", 10) || 50));
+    const offset = (page - 1) * limit;
+    const total = maskedRows.length;
+    outputRows = maskedRows.slice(offset, offset + limit);
+    pagination = {
+      page,
+      limit,
+      offset,
+      total,
+      hasMore: offset + outputRows.length < total,
+    };
+  }
+
   return jsonSuccess(c, {
     costMasked,
     period: {
@@ -237,13 +258,14 @@ app.openapi(getStockRoute, async (c) => {
       end: period.end.toISOString(),
       balanced: period.balanced,
     },
-    rows: maskedRows,
+    rows: outputRows,
     ins: maskedIns,
     outs: maskedOuts,
     totals: safeTotals,
     valuation: safeValuationSummary,
     lowStockCount: lowStock.length,
     lowStock: maskStockRowsForRole(lowStock, permissionsInput),
+    ...(pagination ? { pagination } : {}),
   });
 });
 

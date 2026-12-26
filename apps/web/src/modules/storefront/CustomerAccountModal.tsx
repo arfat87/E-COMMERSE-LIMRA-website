@@ -176,18 +176,18 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl bg-white rounded-3xl border border-[#e7e0d6] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        <div className="px-5 py-4 border-b border-[#e7e0d6] bg-[#faf8f5] flex items-center justify-between">
+      <div className="w-full max-w-2xl bg-white rounded-3xl border border-[#e2e8f0] shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+        <div className="px-5 py-4 border-b border-[#e2e8f0] bg-[#f8fafc] flex items-center justify-between">
           <div>
-            <h3 className="text-base font-extrabold text-stone-900">
+            <h3 className="text-base font-extrabold text-[#0f172a]">
               {profile?.name ? `Hello, ${profile.name}` : 'My LIMRA Account'}
             </h3>
-            <p className="text-[11px] text-stone-500">
+            <p className="text-[11px] text-[#64748b]">
               {profile?.phone ? `+91 ${profile.phone}` : profile?.email || 'Manage profile, addresses & orders'}
             </p>
           </div>
@@ -198,7 +198,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                 onSignOut();
                 onClose();
               }}
-              className="px-3 py-1.5 rounded-xl border border-red-200 bg-red-50 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+              className="px-3 py-1.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-xs font-bold flex items-center gap-1 cursor-pointer transition-colors"
             >
               <LogOut className="w-3.5 h-3.5" />
               <span>Sign Out</span>
@@ -207,14 +207,14 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
               type="button"
               onClick={onClose}
               aria-label="Close account modal"
-              className="w-8 h-8 rounded-full hover:bg-stone-200/70 flex items-center justify-center text-stone-500 cursor-pointer"
+              className="w-8 h-8 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer transition-colors"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="px-5 pt-3 border-b border-[#e7e0d6] flex gap-1.5 overflow-x-auto bg-white">
+        <div className="px-5 pt-3 border-b border-[#e2e8f0] flex gap-1.5 overflow-x-auto bg-white">
           {(
             [
               { id: 'profile', label: 'Profile', Icon: User },
@@ -231,10 +231,10 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                 setMsg(null);
                 setErr(null);
               }}
-              className={`px-3.5 py-2.5 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap cursor-pointer ${
+              className={`px-3.5 py-2.5 text-xs font-bold border-b-2 flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                 tab === id
-                  ? 'border-[#c8860a] text-[#a16207]'
-                  : 'border-transparent text-stone-500 hover:text-stone-800'
+                  ? 'border-[#0c831f] text-[#0c831f]'
+                  : 'border-transparent text-[#64748b] hover:text-[#0f172a]'
               }`}
             >
               <Icon className="w-3.5 h-3.5" />
@@ -245,7 +245,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
 
         <div className="p-5 overflow-y-auto flex-1 space-y-4">
           {msg && (
-            <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-800 font-semibold">
+            <div className="p-2.5 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-xs text-emerald-800 font-semibold">
               {msg}
             </div>
           )}
@@ -259,7 +259,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
             <form onSubmit={handleSaveProfile} className="space-y-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                  <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                     Full Name
                   </label>
                   <input
@@ -267,11 +267,11 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Your name"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                  <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                     Mobile Number
                   </label>
                   <input
@@ -280,11 +280,11 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     value={phone}
                     onChange={(e) => setPhone(e.target.value.replace(/\D/g, '').slice(0, 10))}
                     placeholder="10-digit mobile"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+                  <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                     Email Address
                   </label>
                   <input
@@ -292,7 +292,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="you@example.com"
-                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-sm"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-sm text-[#0f172a]"
                   />
                 </div>
               </div>
@@ -300,7 +300,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
               <button
                 type="submit"
                 disabled={saving}
-                className="px-5 py-2.5 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60"
+                className="px-5 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer disabled:opacity-60 transition-colors"
               >
                 {saving ? 'Saving…' : 'Save Profile'}
               </button>
@@ -310,7 +310,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
           {tab === 'addresses' && (
             <div className="space-y-4">
               {addresses.length === 0 ? (
-                <div className="p-4 rounded-2xl bg-[#faf8f5] border border-[#e7e0d6] text-xs text-stone-600 text-center">
+                <div className="p-4 rounded-2xl bg-[#f8fafc] border border-[#e2e8f0] text-xs text-[#64748b] text-center">
                   No saved addresses yet. Add your Home or Work address below for 1-tap checkout.
                 </div>
               ) : (
@@ -318,20 +318,20 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                   {addresses.map((addr) => (
                     <div
                       key={addr.id}
-                      className="p-3.5 rounded-2xl border border-[#e7e0d6] bg-[#faf8f5] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                      className="p-3.5 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
-                          <span className="text-xs font-extrabold text-stone-900">{addr.label}</span>
+                          <span className="text-xs font-extrabold text-[#0f172a]">{addr.label}</span>
                           {addr.is_default && (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 text-[10px] font-bold">
+                            <span className="px-2 py-0.5 rounded-full bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f] text-[10px] font-bold">
                               Default
                             </span>
                           )}
                         </div>
-                        <p className="text-xs text-stone-700 mt-0.5">{addr.address_line}</p>
+                        <p className="text-xs text-slate-700 mt-0.5">{addr.address_line}</p>
                         {addr.landmark && (
-                          <p className="text-[11px] text-stone-500">Landmark: {addr.landmark}</p>
+                          <p className="text-[11px] text-[#64748b]">Landmark: {addr.landmark}</p>
                         )}
                       </div>
                       <div className="flex items-center gap-1.5 shrink-0">
@@ -351,7 +351,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                             });
                             onClose();
                           }}
-                          className="px-3 py-1.5 rounded-xl bg-[#c8860a] text-white text-[11px] font-bold cursor-pointer"
+                          className="px-3 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-[11px] font-bold cursor-pointer transition-colors"
                         >
                           Deliver Here
                         </button>
@@ -360,7 +360,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                             type="button"
                             onClick={() => handleSetDefault(addr.id)}
                             title="Set default"
-                            className="p-1.5 rounded-xl border border-[#e7e0d6] bg-white text-stone-600 hover:text-amber-600 cursor-pointer"
+                            className="p-1.5 rounded-xl border border-[#e2e8f0] bg-white text-slate-600 hover:text-[#0c831f] cursor-pointer transition-colors"
                           >
                             <Star className="w-3.5 h-3.5" />
                           </button>
@@ -369,7 +369,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                           type="button"
                           onClick={() => handleDeleteAddress(addr.id)}
                           title="Delete address"
-                          className="p-1.5 rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                          className="p-1.5 rounded-xl border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer transition-colors"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
                         </button>
@@ -379,16 +379,16 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                 </div>
               )}
 
-              <form onSubmit={handleAddAddress} className="p-4 rounded-2xl border border-[#e7e0d6] space-y-3">
-                <p className="text-xs font-extrabold text-stone-900 flex items-center gap-1.5">
-                  <Plus className="w-3.5 h-3.5 text-[#c8860a]" />
+              <form onSubmit={handleAddAddress} className="p-4 rounded-2xl border border-[#e2e8f0] space-y-3">
+                <p className="text-xs font-extrabold text-[#0f172a] flex items-center gap-1.5">
+                  <Plus className="w-3.5 h-3.5 text-[#0c831f]" />
                   <span>Add New Address</span>
                 </p>
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <select
                     value={newLabel}
                     onChange={(e) => setNewLabel(e.target.value as 'Home' | 'Work' | 'Other')}
-                    className="px-3 py-2 rounded-xl border border-[#e7e0d6] text-xs font-bold"
+                    className="px-3 py-2 rounded-xl border border-[#e2e8f0] text-xs font-bold text-[#0f172a]"
                   >
                     <option value="Home">Home</option>
                     <option value="Work">Work</option>
@@ -399,7 +399,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     value={newArea}
                     onChange={(e) => setNewArea(e.target.value)}
                     placeholder="Area (e.g. Egra)"
-                    className="sm:col-span-2 px-3 py-2 rounded-xl border border-[#e7e0d6] text-xs"
+                    className="sm:col-span-2 px-3 py-2 rounded-xl border border-[#e2e8f0] text-xs text-[#0f172a]"
                   />
                 </div>
                 <input
@@ -408,7 +408,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                   value={newLine}
                   onChange={(e) => setNewLine(e.target.value)}
                   placeholder="House No, Street, Locality"
-                  className="w-full px-3 py-2 rounded-xl border border-[#e7e0d6] text-xs"
+                  className="w-full px-3 py-2 rounded-xl border border-[#e2e8f0] text-xs text-[#0f172a]"
                 />
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                   <input
@@ -416,20 +416,20 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     value={newLandmark}
                     onChange={(e) => setNewLandmark(e.target.value)}
                     placeholder="Landmark (optional)"
-                    className="px-3 py-2 rounded-xl border border-[#e7e0d6] text-xs"
+                    className="px-3 py-2 rounded-xl border border-[#e2e8f0] text-xs text-[#0f172a]"
                   />
                   <input
                     type="text"
                     value={newNotes}
                     onChange={(e) => setNewNotes(e.target.value)}
                     placeholder="Delivery instructions"
-                    className="px-3 py-2 rounded-xl border border-[#e7e0d6] text-xs"
+                    className="px-3 py-2 rounded-xl border border-[#e2e8f0] text-xs text-[#0f172a]"
                   />
                 </div>
                 <button
                   type="submit"
                   disabled={saving}
-                  className="px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-bold cursor-pointer disabled:opacity-60"
+                  className="px-4 py-2 rounded-xl bg-[#0f172a] hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-60 transition-colors"
                 >
                   Save Address
                 </button>
@@ -440,32 +440,32 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
           {tab === 'orders' && (
             <div className="space-y-2.5">
               {ordersLoading ? (
-                <p className="text-xs text-stone-500 text-center py-6">Loading your orders…</p>
+                <p className="text-xs text-[#64748b] text-center py-6">Loading your orders…</p>
               ) : orders.length === 0 ? (
-                <p className="text-xs text-stone-500 text-center py-6">
+                <p className="text-xs text-[#64748b] text-center py-6">
                   No orders found for this account yet.
                 </p>
               ) : (
                 orders.map((ord) => (
                   <div
                     key={ord.id}
-                    className="p-3.5 rounded-2xl border border-[#e7e0d6] bg-[#faf8f5] flex flex-wrap items-center justify-between gap-3"
+                    className="p-3.5 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] flex flex-wrap items-center justify-between gap-3"
                   >
                     <div className="space-y-0.5">
                       <div className="flex items-center gap-2">
-                        <span className="text-xs font-extrabold text-stone-900">
+                        <span className="text-xs font-extrabold text-[#0f172a]">
                           Order #{ord.order_number || ord.id.slice(0, 6)}
                         </span>
-                        <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-[10px] font-bold uppercase">
+                        <span className="px-2 py-0.5 rounded-full bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f] text-[10px] font-bold uppercase">
                           {ord.delivery_status || ord.status || 'pending'}
                         </span>
                         {ord.invoice_number && (
-                          <span className="text-[10px] font-mono text-stone-500">
+                          <span className="text-[10px] font-mono text-[#64748b]">
                             {ord.invoice_number}
                           </span>
                         )}
                       </div>
-                      <p className="text-[11px] text-stone-500">
+                      <p className="text-[11px] text-[#64748b]">
                         {ord.created_at ? new Date(ord.created_at).toLocaleString('en-IN') : ''} &middot;{' '}
                         {formatRupee(ord.total_amount ?? 0)}
                       </p>
@@ -476,7 +476,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                         onTrackOrder(ord);
                         onClose();
                       }}
-                      className="px-3.5 py-1.5 rounded-xl bg-[#c8860a] text-white text-xs font-bold cursor-pointer"
+                      className="px-3.5 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-bold cursor-pointer transition-colors"
                     >
                       Track Live
                     </button>
@@ -488,8 +488,8 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
 
           {tab === 'notifications' && (
             <div className="space-y-4">
-              <div className="p-4 rounded-2xl border border-[#e7e0d6] bg-[#faf8f5] space-y-3">
-                <p className="text-xs font-extrabold text-stone-900">Communication &amp; Privacy Preferences</p>
+              <div className="p-4 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] space-y-3">
+                <p className="text-xs font-extrabold text-[#0f172a]">Communication &amp; Privacy Preferences</p>
                 {(
                   [
                     { key: 'order_updates', label: 'Live Order & Delivery Status Updates' },
@@ -498,13 +498,13 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                     { key: 'promo_offers', label: 'Festival Deals & Combo Offers' },
                   ] as const
                 ).map(({ key, label }) => (
-                  <label key={key} className="flex items-center justify-between gap-3 text-xs text-stone-700">
+                  <label key={key} className="flex items-center justify-between gap-3 text-xs text-slate-700">
                     <span>{label}</span>
                     <input
                       type="checkbox"
                       checked={prefs[key]}
                       onChange={(e) => setPrefs((p) => ({ ...p, [key]: e.target.checked }))}
-                      className="w-4 h-4 accent-[#c8860a]"
+                      className="w-4 h-4 accent-[#0c831f]"
                     />
                   </label>
                 ))}
@@ -514,25 +514,25 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                   onClick={() =>
                     persistProfile({ privacy_prefs: prefs }, 'Notification preferences updated.')
                   }
-                  className="px-4 py-2 rounded-xl bg-[#c8860a] text-white text-xs font-bold cursor-pointer"
+                  className="px-4 py-2 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-bold cursor-pointer transition-colors"
                 >
                   Save Preferences
                 </button>
               </div>
 
               <div className="space-y-2">
-                <p className="text-xs font-extrabold text-stone-900">Recent Order Alerts</p>
+                <p className="text-xs font-extrabold text-[#0f172a]">Recent Order Alerts</p>
                 {orders.slice(0, 5).map((ord) => (
                   <div
                     key={`notif-${ord.id}`}
-                    className="p-3 rounded-xl border border-[#e7e0d6] bg-white text-xs flex items-center justify-between"
+                    className="p-3 rounded-xl border border-[#e2e8f0] bg-white text-xs flex items-center justify-between"
                   >
                     <div>
-                      <span className="font-bold text-stone-900">
+                      <span className="font-bold text-[#0f172a]">
                         Order #{ord.order_number || ord.id.slice(0, 6)}
                       </span>{' '}
-                      <span className="text-stone-600">
-                        is currently <strong>{ord.delivery_status || ord.status || 'pending'}</strong>
+                      <span className="text-[#64748b]">
+                        is currently <strong className="text-[#0f172a]">{ord.delivery_status || ord.status || 'pending'}</strong>
                       </span>
                     </div>
                     <button
@@ -541,7 +541,7 @@ export const CustomerAccountModal: React.FC<CustomerAccountModalProps> = ({
                         onTrackOrder(ord);
                         onClose();
                       }}
-                      className="text-[#a16207] font-bold underline cursor-pointer"
+                      className="text-[#0c831f] font-bold underline cursor-pointer"
                     >
                       View
                     </button>

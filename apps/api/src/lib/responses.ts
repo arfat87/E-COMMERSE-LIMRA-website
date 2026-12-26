@@ -72,6 +72,51 @@ export function applyCorsHeaders(c: Context<AppEnv>): void {
   );
 }
 
+export function applySecurityHeaders(c: Context<AppEnv>): void {
+  c.header("X-Content-Type-Options", "nosniff");
+  c.header("X-Frame-Options", "DENY");
+  c.header("Referrer-Policy", "strict-origin-when-cross-origin");
+}
+
+export interface SecureCookieOptions {
+  maxAgeSec?: number;
+  path?: string;
+  sameSite?: "Lax" | "Strict" | "None";
+  domain?: string;
+}
+
+export function setSecureCookie(
+  c: Context<AppEnv>,
+  name: string,
+  value: string,
+  opts: SecureCookieOptions = {}
+): void {
+  const host = String(c.req.header("host") || "").toLowerCase();
+  const proto = String(c.req.header("x-forwarded-proto") || "").toLowerCase();
+  const reqUrl = String(c.req.url || "").toLowerCase();
+  const isLocalLoopbackHttp =
+    (host.startsWith("127.0.0.1") || host.startsWith("localhost") || reqUrl.startsWith("http://127.0.0.1")) &&
+    proto !== "https";
+
+  const parts = [
+    `${encodeURIComponent(name)}=${encodeURIComponent(value)}`,
+    `Path=${opts.path || "/"}`,
+    `SameSite=${opts.sameSite || "Lax"}`,
+    "HttpOnly",
+  ];
+  if (!isLocalLoopbackHttp) {
+    parts.push("Secure");
+  }
+  if (typeof opts.maxAgeSec === "number" && Number.isFinite(opts.maxAgeSec)) {
+    parts.push(`Max-Age=${Math.max(0, Math.floor(opts.maxAgeSec))}`);
+  }
+  if (opts.domain) {
+    parts.push(`Domain=${opts.domain}`);
+  }
+
+  c.header("Set-Cookie", parts.join("; "), { append: true });
+}
+
 export function resolveRequestId(c: Context<AppEnv>): string {
   const existing = c.get("requestId") || c.req.header("x-request-id");
   const requestId = existing ? String(existing).trim().slice(0, 128) : crypto.randomUUID();

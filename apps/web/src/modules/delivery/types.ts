@@ -227,10 +227,10 @@ export function nextDeliveryStep(
   const ds = String(order.delivery_status || '').toLowerCase();
   if (st === 'delivered' || st === 'cancelled' || ds === 'delivered') return null;
   if (needsRiderAcceptance(order)) return null;
-  if (ds === 'accepted') return { status: 'picked_up', label: '📦 Mark Picked Up' };
-  if (ds === 'picked_up') return { status: 'out_for_delivery', label: '🛵 Out for Delivery' };
-  if (ds === 'out_for_delivery') return { status: 'delivered', label: '✅ Mark Delivered' };
-  return { status: 'picked_up', label: '📦 Mark Picked Up' };
+  if (ds === 'accepted') return { status: 'picked_up', label: 'Mark Picked Up' };
+  if (ds === 'picked_up') return { status: 'out_for_delivery', label: 'Out for Delivery' };
+  if (ds === 'out_for_delivery') return { status: 'delivered', label: 'Mark Delivered' };
+  return { status: 'picked_up', label: 'Mark Picked Up' };
 }
 
 export function milestoneStageIndex(order: DeliveryOrderRecord): number {

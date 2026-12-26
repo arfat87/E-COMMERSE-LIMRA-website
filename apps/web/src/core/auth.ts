@@ -39,7 +39,8 @@ export async function getAccessToken(): Promise<string | null> {
 
 export async function getCurrentUser(): Promise<User | null> {
   const session = await getSession();
-  if (session?.user) return session.user;
+  if (!session?.access_token) return null;
+  if (session.user) return session.user;
   try {
     const { data } = await supabase.auth.getUser();
     return data?.user ?? null;
@@ -70,11 +71,32 @@ export function getCachedStaffIdentity(): StaffAccessProfile | null {
   }
 }
 
+const UNAUTHENTICATED_ACCESS_PROFILE: StaffAccessProfile = {
+  authenticated: false,
+  userId: null,
+  email: null,
+  name: null,
+  role: 'customer',
+  staffId: null,
+  isActive: false,
+  sectionToggles: {},
+  sectionOverrides: {},
+  posPermissions: {},
+  backofficePermissions: {},
+  portalPath: null,
+};
+
 /**
  * Fetches the authenticated user's RBAC access profile from `/api/rbac`.
+ * Checks `getSession()` first to avoid unauthenticated 401 `/api/rbac` calls.
  * Falls back to cached offline staff identity only when offline/network fails (never on 401/403).
  */
 export async function fetchMyAccess(): Promise<StaffAccessProfile> {
+  const session = await getSession();
+  if (!session?.access_token) {
+    return { ...UNAUTHENTICATED_ACCESS_PROFILE };
+  }
+
   try {
     const raw = await apiGet<Record<string, unknown>>('/api/rbac');
     const currentUser = (raw?.currentUser as Record<string, unknown> | undefined) || raw;

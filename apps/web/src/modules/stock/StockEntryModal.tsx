@@ -126,7 +126,7 @@ export function StockEntryModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="stk-entry-modal-title"
@@ -134,10 +134,10 @@ export function StockEntryModal({
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[#e7e0d6] bg-white shadow-2xl overflow-hidden">
+      <div className="w-full max-w-lg rounded-2xl border border-slate-200 bg-white shadow-2xl overflow-hidden">
         <div
           className={`flex items-center justify-between px-5 py-4 text-white ${
-            mode === 'IN' ? 'bg-emerald-700' : 'bg-amber-700'
+            mode === 'IN' ? 'bg-[#0c831f]' : 'bg-slate-900'
           }`}
         >
           <div className="flex items-center gap-2">
@@ -161,12 +161,12 @@ export function StockEntryModal({
         </div>
 
         <form onSubmit={handleSubmit} className="p-5 space-y-4 max-h-[82vh] overflow-y-auto">
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-stone-100 p-1">
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1">
             <button
               type="button"
               onClick={() => setMode('IN')}
               className={`rounded-lg py-2 text-xs font-extrabold cursor-pointer transition-colors ${
-                mode === 'IN' ? 'bg-emerald-600 text-white shadow-xs' : 'text-stone-600'
+                mode === 'IN' ? 'bg-[#0c831f] text-white shadow-xs' : 'text-slate-600'
               }`}
             >
               + Stock IN (Purchase)
@@ -175,7 +175,7 @@ export function StockEntryModal({
               type="button"
               onClick={() => setMode('OUT')}
               className={`rounded-lg py-2 text-xs font-extrabold cursor-pointer transition-colors ${
-                mode === 'OUT' ? 'bg-amber-600 text-white shadow-xs' : 'text-stone-600'
+                mode === 'OUT' ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600'
               }`}
             >
               − Stock OUT (Usage)
@@ -189,14 +189,14 @@ export function StockEntryModal({
           )}
 
           <div>
-            <label htmlFor="stk-entry-sku" className="block text-xs font-bold text-stone-700 mb-1">
+            <label htmlFor="stk-entry-sku" className="block text-xs font-bold text-slate-700 mb-1">
               Godown SKU Item *
             </label>
             <select
               id="stk-entry-sku"
               value={sku}
               onChange={(e) => setSku(e.target.value)}
-              className="w-full rounded-xl border border-[#d6ccc0] bg-white px-3 py-2.5 text-sm font-semibold text-stone-900 focus:border-[#c8860a] focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm font-semibold text-slate-900 focus:border-[#0c831f] focus:outline-none"
             >
               {sortedItems.map((it) => (
                 <option key={it.sku} value={it.sku}>
@@ -208,7 +208,7 @@ export function StockEntryModal({
 
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="stk-entry-date" className="block text-xs font-bold text-stone-700 mb-1">
+              <label htmlFor="stk-entry-date" className="block text-xs font-bold text-slate-700 mb-1">
                 Entry Date *
               </label>
               <input
@@ -217,12 +217,12 @@ export function StockEntryModal({
                 required
                 value={date}
                 onChange={(e) => setDate(e.target.value)}
-                className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2 text-sm font-mono focus:border-[#c8860a] focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono text-slate-900 focus:border-[#0c831f] focus:outline-none"
               />
             </div>
 
             <div>
-              <label htmlFor="stk-entry-qty" className="block text-xs font-bold text-stone-700 mb-1">
+              <label htmlFor="stk-entry-qty" className="block text-xs font-bold text-slate-700 mb-1">
                 Quantity ({selectedItem?.unit || 'pcs'}) *
               </label>
               <input
@@ -234,7 +234,7 @@ export function StockEntryModal({
                 value={qtyStr}
                 onChange={(e) => setQtyStr(e.target.value)}
                 placeholder="e.g. 5"
-                className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2 text-sm font-mono focus:border-[#c8860a] focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono text-slate-900 focus:border-[#0c831f] focus:outline-none"
               />
             </div>
           </div>
@@ -242,8 +242,8 @@ export function StockEntryModal({
           {mode === 'IN' ? (
             <div className="space-y-3">
               {costMasked ? (
-                <div className="flex items-center gap-2 rounded-xl border border-stone-200 bg-stone-50 px-3 py-2.5 text-xs font-semibold text-stone-600">
-                  <Lock className="h-4 w-4 text-stone-500" />
+                <div className="flex items-center gap-2 rounded-xl border border-slate-200 bg-[#f8fafc] px-3 py-2.5 text-xs font-semibold text-slate-600">
+                  <Lock className="h-4 w-4 text-slate-500" />
                   <span>
                     Purchase Cost &amp; Valuation: <strong>{MASKED_LABEL}</strong> (finance access disabled)
                   </span>
@@ -252,7 +252,7 @@ export function StockEntryModal({
                 <div>
                   <label
                     htmlFor="stk-entry-cost"
-                    className="block text-xs font-bold text-stone-700 mb-1"
+                    className="block text-xs font-bold text-slate-700 mb-1"
                   >
                     Unit Purchase Cost (₹ / {selectedItem?.unit || 'unit'})
                   </label>
@@ -268,7 +268,7 @@ export function StockEntryModal({
                         ? `Default ₹${selectedItem.rate.toFixed(2)}`
                         : '0.00'
                     }
-                    className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2 text-sm font-mono focus:border-[#c8860a] focus:outline-none"
+                    className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm font-mono text-slate-900 focus:border-[#0c831f] focus:outline-none"
                   />
                 </div>
               )}
@@ -276,7 +276,7 @@ export function StockEntryModal({
               <div>
                 <label
                   htmlFor="stk-entry-supplier"
-                  className="block text-xs font-bold text-stone-700 mb-1"
+                  className="block text-xs font-bold text-slate-700 mb-1"
                 >
                   Supplier / Vendor
                 </label>
@@ -286,7 +286,7 @@ export function StockEntryModal({
                   value={supplier}
                   onChange={(e) => setSupplier(e.target.value)}
                   placeholder="e.g. Egra Wholesale Traders"
-                  className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2 text-sm focus:border-[#c8860a] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-[#0c831f] focus:outline-none"
                 />
               </div>
             </div>
@@ -295,7 +295,7 @@ export function StockEntryModal({
               <div>
                 <label
                   htmlFor="stk-entry-reason"
-                  className="block text-xs font-bold text-stone-700 mb-1"
+                  className="block text-xs font-bold text-slate-700 mb-1"
                 >
                   Usage / Issue Reason *
                 </label>
@@ -303,7 +303,7 @@ export function StockEntryModal({
                   id="stk-entry-reason"
                   value={usedBy}
                   onChange={(e) => setUsedBy(e.target.value)}
-                  className="w-full rounded-xl border border-[#d6ccc0] bg-white px-3 py-2 text-sm font-semibold focus:border-[#c8860a] focus:outline-none"
+                  className="w-full rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-semibold text-slate-900 focus:border-[#0c831f] focus:outline-none"
                 >
                   {OUT_REASONS.map((r) => (
                     <option key={r} value={r}>
@@ -318,11 +318,11 @@ export function StockEntryModal({
                   <div className="font-bold text-amber-900">
                     FIFO Depletion Preview ({fmtQty(qtyNum)} {selectedItem.unit}):
                   </div>
-                  <div className="text-stone-700">
+                  <div className="text-slate-700">
                     Remaining Balance:{' '}
                     <strong
                       className={
-                        outPreview.available - qtyNum < 0 ? 'text-red-700' : 'text-emerald-700'
+                        outPreview.available - qtyNum < 0 ? 'text-red-700' : 'text-[#0c831f]'
                       }
                     >
                       {fmtQty(outPreview.available - qtyNum)} {selectedItem.unit}
@@ -361,7 +361,7 @@ export function StockEntryModal({
           )}
 
           <div>
-            <label htmlFor="stk-entry-notes" className="block text-xs font-bold text-stone-700 mb-1">
+            <label htmlFor="stk-entry-notes" className="block text-xs font-bold text-slate-700 mb-1">
               Notes (Optional)
             </label>
             <input
@@ -371,16 +371,16 @@ export function StockEntryModal({
               value={notes}
               onChange={(e) => setNotes(e.target.value)}
               placeholder="e.g. Morning godown issue, bill #124"
-              className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2 text-sm focus:border-[#c8860a] focus:outline-none"
+              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm text-slate-900 focus:border-[#0c831f] focus:outline-none"
             />
           </div>
 
-          <div className="flex items-center justify-end gap-2 pt-2 border-t border-stone-100">
+          <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
             <button
               type="button"
               disabled={busy}
               onClick={onClose}
-              className="rounded-xl border border-stone-300 bg-white px-4 py-2 text-xs font-bold text-stone-700 cursor-pointer"
+              className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-bold text-slate-700 cursor-pointer"
             >
               Cancel
             </button>
@@ -388,7 +388,7 @@ export function StockEntryModal({
               type="submit"
               disabled={busy}
               className={`rounded-xl px-4 py-2 text-xs font-extrabold text-white cursor-pointer disabled:opacity-60 ${
-                mode === 'IN' ? 'bg-emerald-600 hover:bg-emerald-700' : 'bg-amber-600 hover:bg-amber-700'
+                mode === 'IN' ? 'bg-[#0c831f] hover:bg-[#096a18]' : 'bg-slate-900 hover:bg-slate-800'
               }`}
             >
               {busy ? 'Saving…' : 'Save Stock Entry'}

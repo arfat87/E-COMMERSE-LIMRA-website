@@ -7,7 +7,7 @@ import { createHmac, randomInt, timingSafeEqual } from "node:crypto";
 import { createClient } from "@supabase/supabase-js";
 import { createRoute, createRouter, StandardErrorResponses, z } from "../lib/openapi.js";
 import { authenticateRequest } from "../lib/auth.js";
-import { checkRateLimit } from "../lib/rate-limit.js";
+import { checkRateLimitDistributed } from "../lib/rate-limit.js";
 import { jsonError } from "../lib/responses.js";
 import {
   IS_TEST_MODE,
@@ -331,6 +331,7 @@ async function sendEmailOtp(email: string, otp: string) {
           subject: `${otp} is your LIMRA Restaurant login OTP`,
           html: `<p>Your LIMRA verification OTP is <strong>${otp}</strong> (valid for 5 minutes).</p>`,
         }),
+        signal: AbortSignal.timeout(8000),
       });
       if (res.ok) return { success: true, mode: "resend", fallbackMode: false };
     } catch {
@@ -355,6 +356,7 @@ async function sendPhoneOtp(phone: string, otp: string, channel: string) {
           variables_values: otp,
           numbers: cleanPhone,
         }),
+        signal: AbortSignal.timeout(8000),
       });
       if (response.ok) return { success: true, mode: "fast2sms", fallbackMode: false };
     } catch {
@@ -386,6 +388,7 @@ async function sendPhoneOtp(phone: string, otp: string, channel: string) {
               components: [{ type: "body", parameters: [{ type: "text", text: otp }] }],
             },
           }),
+          signal: AbortSignal.timeout(8000),
         }
       );
       const data = (await res.json()) as { messages?: unknown[] };
@@ -578,7 +581,7 @@ app.openapi(authRoute, async (c) => {
     };
 
     if (action === "send-email-otp" || action === "resend-email-otp") {
-      const sendRl = checkRateLimit(c, {
+      const sendRl = await checkRateLimitDistributed(c, {
         windowMs: 60000,
         maxRequests: 10,
         keyPrefix: "auth_send_email_otp",
@@ -643,7 +646,7 @@ app.openapi(authRoute, async (c) => {
       );
     }
 
-    const rl = checkRateLimit(c, {
+    const rl = await checkRateLimitDistributed(c, {
       windowMs: 60000,
       maxRequests: 15,
       keyPrefix: "auth_verify_otp",
@@ -834,7 +837,7 @@ app.openapi(authRoute, async (c) => {
 
   // 4. Phone + Password Auth
   if (action === "phone-password-register" || action === "phone-password-login") {
-    const rl = checkRateLimit(c, {
+    const rl = await checkRateLimitDistributed(c, {
       windowMs: 60000,
       maxRequests: 15,
       keyPrefix: "auth_phone_password",
@@ -1038,7 +1041,7 @@ app.openapi(authRoute, async (c) => {
 
   // 5. Phone OTP Send
   if (action === "send-otp" || action === "resend-otp") {
-    const sendRl = checkRateLimit(c, {
+    const sendRl = await checkRateLimitDistributed(c, {
       windowMs: 60000,
       maxRequests: 10,
       keyPrefix: "auth_send_phone_otp",
@@ -1107,7 +1110,7 @@ app.openapi(authRoute, async (c) => {
 
   // 6. Phone OTP Verify
   if (action === "verify-otp" || action === "complete-registration") {
-    const rl = checkRateLimit(c, {
+    const rl = await checkRateLimitDistributed(c, {
       windowMs: 60000,
       maxRequests: 15,
       keyPrefix: "auth_verify_otp",

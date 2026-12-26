@@ -6,6 +6,8 @@ import { z } from "zod";
 import {
   CANONICAL_DELIVERY_STATUSES,
   CANONICAL_ORDER_STATUSES,
+  FSSAI_REGEX,
+  GSTIN_REGEX,
   HOLD_SETTLE_PAYMENT_METHODS,
   STAFF_ROLES,
   UTR_12_DIGIT_REGEX,
@@ -368,3 +370,70 @@ export const TableActionDto = z.discriminatedUnion("action", [
   }),
 ]);
 export type TableActionInput = z.infer<typeof TableActionDto>;
+
+const optionalGstinSchema = z
+  .preprocess(
+    (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+    z.union([
+      z.literal(""),
+      z.string().regex(GSTIN_REGEX, "Invalid 15-character Indian GSTIN format."),
+    ])
+  )
+  .optional()
+  .nullable();
+
+const optionalFssaiSchema = z
+  .preprocess(
+    (v) => (typeof v === "string" ? v.trim() : v),
+    z.union([
+      z.literal(""),
+      z.string().regex(FSSAI_REGEX, "Invalid 14-digit FSSAI license number."),
+    ])
+  )
+  .optional()
+  .nullable();
+
+const paperWidthSchema = z.coerce
+  .number()
+  .refine((v) => v === 58 || v === 80, "Paper width must be 58 or 80 mm.");
+
+export const PrinterSettingsUpdateDto = z.object({
+  restaurant_name: z.string().trim().min(1).max(160).optional(),
+  restaurant_address: z.string().trim().max(400).optional().nullable(),
+  restaurant_phone: z.string().trim().max(40).optional().nullable(),
+  restaurant_gstin: optionalGstinSchema,
+  gstin: optionalGstinSchema,
+  restaurant_fssai: optionalFssaiSchema,
+  fssai: optionalFssaiSchema,
+  sac_code: z.string().trim().regex(/^[0-9]{4,8}$/, "SAC code must be 4–8 digits.").optional().nullable(),
+  bill_upi_id: z.string().trim().max(120).optional().nullable(),
+  cgst_rate: z.coerce.number().min(0).max(50).optional(),
+  sgst_rate: z.coerce.number().min(0).max(50).optional(),
+  auto_silent_print: z.boolean().optional(),
+  bill_printer_name: z.string().trim().max(160).optional().nullable(),
+  kot_printer_name: z.string().trim().max(160).optional().nullable(),
+  bill_paper_width: paperWidthSchema.optional(),
+  kot_paper_width: paperWidthSchema.optional(),
+  bill_auto_cut: z.enum(["partial", "full"]).optional(),
+  kot_auto_cut: z.enum(["partial", "full"]).optional(),
+  bill_bottom_feed: z.coerce.number().int().min(0).max(10).optional(),
+  kot_bottom_feed: z.coerce.number().int().min(0).max(10).optional(),
+  bill_copies: z.coerce.number().int().min(1).max(5).optional(),
+  kot_copies: z.coerce.number().int().min(1).max(5).optional(),
+  bill_show_logo: z.boolean().optional(),
+  bill_show_tax_summary: z.boolean().optional(),
+  bill_show_upi_qr: z.boolean().optional(),
+  bill_show_review_qr: z.boolean().optional(),
+  bill_header_text: z.string().max(300).optional().nullable(),
+  bill_footer_message: z.string().max(300).optional().nullable(),
+  bill_review_heading: z.string().max(160).optional().nullable(),
+  bill_review_subtext: z.string().max(240).optional().nullable(),
+  bill_review_url: z.string().trim().max(500).optional().nullable(),
+});
+export type PrinterSettingsUpdateInput = z.infer<typeof PrinterSettingsUpdateDto>;
+
+export const SetStaffPinDto = z.object({
+  staffId: z.string().trim().min(1, "staffId is required."),
+  pin: z.string().regex(/^\d{4,8}$/, "PIN must be 4–8 digits."),
+});
+export type SetStaffPinInput = z.infer<typeof SetStaffPinDto>;

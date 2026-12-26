@@ -7,8 +7,10 @@ import type { Context } from "hono";
 import Razorpay from "razorpay";
 import {
   computeDistanceDeliveryFee,
+  DEFAULT_DELIVERY_PARTNER_CONTROLS,
   DeliveryActionDto,
   UTR_12_DIGIT_REGEX,
+  type DeliveryPartnerControls,
 } from "@limra/shared";
 import { createRoute, createRouter, StandardErrorResponses, z } from "../lib/openapi.js";
 import {
@@ -17,11 +19,55 @@ import {
   normalizeBackendRole,
   requireAuth,
 } from "../lib/auth.js";
+import { getCircuitBreaker } from "../lib/circuit-breaker.js";
 import { getDeliveryPricingAndMedia } from "../lib/delivery-pricing.js";
-import { checkRateLimit } from "../lib/rate-limit.js";
+import { cacheGet, cacheSet } from "../lib/redis.js";
+import { checkRateLimitDistributed } from "../lib/rate-limit.js";
 import { jsonError, jsonSuccess } from "../lib/responses.js";
 import { isMissingSchemaError, supabase } from "../lib/supabase.js";
 import type { AppEnv, AuthContext } from "../lib/types.js";
+import { loadLiveSiteCmsConfig } from "./cms.js";
+
+function withTimeout<T>(promise: Promise<T>, ms = 8000, label = "External request"): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    promise.finally(() => {
+      if (timer) clearTimeout(timer);
+    }),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+    }),
+  ]);
+}
+
+function maskCustomerPhone(raw: unknown): string {
+  const digits = String(raw || "").replace(/\D/g, "");
+  if (digits.length >= 4) {
+    return `******${digits.slice(-4)}`;
+  }
+  return "******";
+}
+
+async function loadDeliveryControlsSafe(): Promise<DeliveryPartnerControls> {
+  try {
+    const { config } = await loadLiveSiteCmsConfig();
+    if (config?.delivery_controls) {
+      return config.delivery_controls;
+    }
+  } catch {
+    // Fallback to defaults
+  }
+  return { ...DEFAULT_DELIVERY_PARTNER_CONTROLS };
+}
+
+async function getCachedDeliveryPricingAndMedia() {
+  const cacheKey = "delivery:pricing_media";
+  const cached = await cacheGet<Awaited<ReturnType<typeof getDeliveryPricingAndMedia>>>(cacheKey);
+  if (cached) return cached;
+  const fresh = await getDeliveryPricingAndMedia(supabase);
+  await cacheSet(cacheKey, fresh, 30);
+  return fresh;
+}
 
 const ALLOWED_MILESTONES = new Set(["accepted", "picked_up", "out_for_delivery", "delivered"]);
 const FORBIDDEN_REJECT_STATUSES = new Set(["reject", "rejected", "decline", "declined"]);
@@ -477,7 +523,7 @@ const getDeliveryRoute = createRoute({
 });
 
 app.openapi(getDeliveryRoute, async (c) => {
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 120, keyPrefix: "delivery-api" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 120, keyPrefix: "delivery-api" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,
@@ -497,10 +543,12 @@ app.openapi(getDeliveryRoute, async (c) => {
     });
   }
 
-  const [{ data: allDeliveryOrders, error: ordErr }, { deliveryPricing }] = await Promise.all([
-    fetchDeliveryOrdersSafe(),
-    getDeliveryPricingAndMedia(supabase),
-  ]);
+  const [{ data: allDeliveryOrders, error: ordErr }, { deliveryPricing }, deliveryControls] =
+    await Promise.all([
+      fetchDeliveryOrdersSafe(),
+      getCachedDeliveryPricingAndMedia(),
+      loadDeliveryControlsSafe(),
+    ]);
   if (ordErr) throw ordErr;
 
   const enrichOrderWithPricing = (o: Record<string, unknown>) => {
@@ -579,10 +627,19 @@ app.openapi(getDeliveryRoute, async (c) => {
       fetchSafePaymentConfig(),
     ]);
 
+    const maskedOrders = deliveryControls.mask_customer_phone
+      ? visibleOrders.map((o: Record<string, unknown>) => ({
+          ...o,
+          customer_phone: maskCustomerPhone(o["customer_phone"]),
+          customer_phone_masked: true,
+        }))
+      : visibleOrders;
+
     return jsonSuccess(c, {
-      orders: visibleOrders,
+      orders: maskedOrders,
       riderLocation,
       deliveryPricing,
+      deliveryControls,
       paymentConfig,
       summary: {
         activeCount: visibleOrders.filter(
@@ -639,13 +696,14 @@ app.openapi(getDeliveryRoute, async (c) => {
     defaultDeliveryPartnerId,
     googleMapsEnabled,
     deliveryPricing,
+    deliveryControls,
     paymentConfig,
     riderLocations,
   });
 });
 
 async function handleDeliveryAction(c: Context<AppEnv>) {
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 120, keyPrefix: "delivery-api" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 120, keyPrefix: "delivery-api" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,
@@ -850,6 +908,44 @@ async function handleDeliveryAction(c: Context<AppEnv>) {
       });
     }
 
+    // GPS Milestone Enforcement
+    const deliveryControls = await loadDeliveryControlsSafe();
+    if (
+      role === "delivery" &&
+      deliveryControls.require_gps_on_milestone === true &&
+      ["picked_up", "out_for_delivery", "delivered"].includes(cleanStatus)
+    ) {
+      const inlineLat = rawBody["latitude"];
+      const inlineLng = rawBody["longitude"];
+      const hasInlineGps =
+        inlineLat !== undefined &&
+        inlineLat !== null &&
+        inlineLng !== undefined &&
+        inlineLng !== null &&
+        Number.isFinite(Number(inlineLat)) &&
+        Number.isFinite(Number(inlineLng));
+
+      if (!hasInlineGps) {
+        const riderKey = String(auth.staffId || auth.user?.id || "");
+        const recentLoc = await loadRiderLocationWithDbFallback(riderKey);
+        const locTimeMs = recentLoc?.updatedAt ? new Date(recentLoc.updatedAt).getTime() : NaN;
+        const isFresh =
+          Boolean(recentLoc) &&
+          Number.isFinite(recentLoc!.latitude) &&
+          Number.isFinite(recentLoc!.longitude) &&
+          (!Number.isFinite(locTimeMs) || Date.now() - locTimeMs <= 30 * 60 * 1000);
+
+        if (!isFresh) {
+          return jsonError(c, {
+            status: 400,
+            code: "GPS_REQUIRED",
+            message:
+              "Live GPS location is required before advancing delivery milestone. Please enable location sharing.",
+          });
+        }
+      }
+    }
+
     const cleanRiderRemark = dto.notes ? String(dto.notes).trim().slice(0, 500) : "";
     const nowIso = new Date().toISOString();
 
@@ -976,21 +1072,31 @@ async function handleDeliveryAction(c: Context<AppEnv>) {
 
     const razorpay = new Razorpay({ key_id: keyId, key_secret: keySecret });
     const phoneDigits = String(orderRow.customer_phone || "").replace(/\D/g, "").slice(-10);
-    const linkRes = await razorpay.paymentLink.create({
-      amount: amountPaise,
-      currency: "INR",
-      description: `LIMRA Order #${String(orderRow.order_number || String(orderRow.id).slice(0, 8))}`,
-      customer: {
-        name: String(orderRow.customer_name || "Customer").slice(0, 60),
-        ...(phoneDigits.length === 10 ? { contact: `+91${phoneDigits}` } : {}),
-      },
-      notify: { sms: false, email: false },
-      notes: {
-        order_id: String(orderRow.id),
-        order_number: String(orderRow.order_number || ""),
-        source: "delivery_doorstep",
-      },
+    const breaker = getCircuitBreaker("razorpay", {
+      failureThreshold: 5,
+      resetTimeoutMs: 30_000,
     });
+    const linkRes = await breaker.execute(() =>
+      withTimeout(
+        razorpay.paymentLink.create({
+          amount: amountPaise,
+          currency: "INR",
+          description: `LIMRA Order #${String(orderRow.order_number || String(orderRow.id).slice(0, 8))}`,
+          customer: {
+            name: String(orderRow.customer_name || "Customer").slice(0, 60),
+            ...(phoneDigits.length === 10 ? { contact: `+91${phoneDigits}` } : {}),
+          },
+          notify: { sms: false, email: false },
+          notes: {
+            order_id: String(orderRow.id),
+            order_number: String(orderRow.order_number || ""),
+            source: "delivery_doorstep",
+          },
+        }),
+        8000,
+        "Razorpay paymentLink.create"
+      )
+    );
 
     return jsonSuccess(
       c,
@@ -1010,6 +1116,22 @@ async function handleDeliveryAction(c: Context<AppEnv>) {
         status: 403,
         code: "SECTION_DISABLED",
         message: "Doorstep payment collection is turned OFF by Administrator.",
+      });
+    }
+
+    const deliveryControls = await loadDeliveryControlsSafe();
+    if (dto.paymentMode === "cash" && !deliveryControls.allow_cod_collection) {
+      return jsonError(c, {
+        status: 403,
+        code: "PAYMENT_MODE_DISABLED",
+        message: "Doorstep Cash (COD) collection is disabled by Administrator.",
+      });
+    }
+    if (dto.paymentMode === "upi" && !deliveryControls.allow_upi_collection) {
+      return jsonError(c, {
+        status: 403,
+        code: "PAYMENT_MODE_DISABLED",
+        message: "Doorstep UPI collection is disabled by Administrator.",
       });
     }
 
@@ -1050,6 +1172,35 @@ async function handleDeliveryAction(c: Context<AppEnv>) {
         code: "AMOUNT_MISMATCH",
         message: `Collected amount (₹${collected}) must match authoritative order total (₹${expectedAmount}).`,
       });
+    }
+
+    if (dto.paymentMode === "cash" && deliveryControls.max_cash_in_hand > 0) {
+      const riderKey = String(
+        orderRow.assigned_delivery_partner_id || auth.staffId || auth.user?.id || ""
+      );
+      if (riderKey) {
+        try {
+          const { data: cashRows } = await supabase
+            .from("orders")
+            .select("id, delivery_collected_amount, total_amount")
+            .eq("assigned_delivery_partner_id", riderKey)
+            .eq("delivery_payment_mode", "cash")
+            .is("delivery_settled_at", null);
+          const unsettledCash = ((cashRows || []) as Array<Record<string, unknown>>).reduce(
+            (sum, r) => sum + (Number(r["delivery_collected_amount"]) || Number(r["total_amount"]) || 0),
+            0
+          );
+          if (unsettledCash + expectedAmount > deliveryControls.max_cash_in_hand) {
+            return jsonError(c, {
+              status: 400,
+              code: "MAX_CASH_IN_HAND_EXCEEDED",
+              message: `Cash-in-hand limit (₹${deliveryControls.max_cash_in_hand}) exceeded. Unsettled cash is ₹${Math.round(unsettledCash * 100) / 100}. Settle handover first.`,
+            });
+          }
+        } catch {
+          // Non-fatal
+        }
+      }
     }
 
     const cleanTxnRef = String(dto.txnRef || "").trim().slice(0, 100);

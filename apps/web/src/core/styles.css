@@ -1,63 +1,80 @@
 @import "tailwindcss";
 
 @theme {
-  /* Unified LIMRA Royal Spiced Amber + Warm Obsidian + Warm Ivory Palette */
+  /* LIMRA Unified Emerald-Slate Design System (/table Parity Tokens) */
   --color-white: #ffffff;
-  --color-off-white: #faf8f5;
-  --color-surface: #f6f2ec;
-  --color-surface-2: #efeae2;
-  --color-border: #e7e0d6;
-  --color-border-dark: #d6ccc0;
+  --color-off-white: #f8fafc;
+  --color-surface: #f1f5f9;
+  --color-surface-2: #e2e8f0;
+  --color-border: #e2e8f0;
+  --color-border-dark: #cbd5e1;
 
-  --color-text-primary: #1c1917;
-  --color-text-secondary: #57534e;
-  --color-text-muted: #78716c;
+  --color-text-primary: #0f172a;
+  --color-text-secondary: #334155;
+  --color-text-muted: #64748b;
 
-  --color-accent: #c8860a;
-  --color-accent-light: #a16207;
-  --color-accent-bg: #fef8ee;
-  --color-accent-border: rgba(200, 134, 10, 0.28);
+  --color-accent: #0c831f;
+  --color-accent-light: #096a18;
+  --color-accent-bg: #f0fdf4;
+  --color-accent-border: #bbf7d0;
 
-  --color-amber: #c8860a;
-  --color-amber-light: #e8a020;
-  --color-amber-bg: #fef8ee;
+  --color-craving: #ea580c;
+  --color-craving-hover: #c2410c;
+  --color-craving-soft: #fff7ed;
+  --color-craving-border: #fed7aa;
 
-  --color-green-wa: #25d366;
+  --color-crimson: #dc2626;
+  --color-crimson-soft: #fef2f2;
+
+  --color-amber: #d97706;
+  --color-amber-light: #f59e0b;
+  --color-amber-bg: #fffbeb;
+
+  --color-green-wa: #0c831f;
   --color-red-badge: #dc2626;
 
-  --font-display: 'Fraunces', Georgia, serif;
-  --font-body: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Outfit', 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-body: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
 }
 
 :root {
-  --brand-primary: #c8860a;
-  --brand-primary-hover: #a16207;
-  --brand-primary-active: #854d0e;
-  --brand-primary-light: #e8a020;
-  --brand-primary-soft: #fef8ee;
-  --brand-primary-border: rgba(200, 134, 10, 0.28);
+  /* Layer 1 & 2: Unified Emerald-Slate Hospitality + Operations Tokens */
+  --brand-primary: #0c831f;
+  --brand-primary-hover: #096a18;
+  --brand-primary-active: #075714;
+  --brand-primary-light: #16a34a;
+  --brand-primary-soft: #f0fdf4;
+  --brand-primary-border: #bbf7d0;
 
-  --brand-dark: #1c1917;
-  --brand-dark-elevated: #292524;
-  --brand-dark-border: rgba(255, 255, 255, 0.1);
+  --brand-craving: #ea580c;
+  --brand-craving-hover: #c2410c;
+  --brand-craving-soft: #fff7ed;
+  --brand-craving-border: #fed7aa;
 
-  --bg-canvas: #faf8f5;
+  --brand-crimson: #dc2626;
+  --brand-crimson-soft: #fef2f2;
+
+  --brand-dark: #0f172a;
+  --brand-dark-elevated: #1e293b;
+  --brand-dark-border: rgba(255, 255, 255, 0.10);
+
+  --bg-canvas: #f8fafc;
   --bg-surface: #ffffff;
-  --bg-surface-alt: #f6f2ec;
-  --bg-surface-muted: #efeae2;
+  --bg-surface-alt: #f1f5f9;
+  --bg-surface-muted: #e2e8f0;
 
-  --border-subtle: #e7e0d6;
-  --border-strong: #d6ccc0;
-  --border-gold: #fde68a;
-  --border-focus: #c8860a;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --border-mint: #bbf7d0;
+  --border-focus: #0c831f;
 
-  --text-primary: #1c1917;
-  --text-secondary: #57534e;
-  --text-muted: #78716c;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
   --text-inverse: #ffffff;
-  --text-gold: #a16207;
+  --text-emerald: #0c831f;
 
-  --status-success: #15803d;
+  --status-success: #0c831f;
   --status-success-bg: #f0fdf4;
   --status-success-border: #bbf7d0;
 
@@ -73,9 +90,21 @@
   --status-info-bg: #eff6ff;
   --status-info-border: #bfdbfe;
 
-  --font-sans: 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-  --font-display: 'Fraunces', Georgia, serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  /* Spacing & Elevation Scale */
+  --space-xs: 0.25rem;
+  --space-sm: 0.5rem;
+  --space-md: 1rem;
+  --space-lg: 1.5rem;
+  --space-xl: 2rem;
+  --space-2xl: 3rem;
+
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.04);
+  --shadow-card-hover: 0 10px 24px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(12, 131, 31, 0.08);
+  --shadow-floating: 0 16px 40px rgba(15, 23, 42, 0.16);
+
+  --font-sans: 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Outfit', 'Plus Jakarta Sans', 'Inter', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  --font-mono: 'Fira Code', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   --touch-target: 44px;
   --touch-target-min: 40px;
@@ -96,10 +125,18 @@ body {
   font-family: var(--font-sans);
   overflow-x: hidden;
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Accessibility Priority #1: WCAG AA visible keyboard focus rings everywhere */
+:where(button, a, input, select, textarea, [tabindex]):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 
 .font-display {
   font-family: var(--font-display);
+  letter-spacing: -0.02em;
 }
 
 .tabular-nums,
@@ -113,20 +150,109 @@ body {
   min-width: var(--touch-target);
 }
 
+/* Structured Surfaces & Motion Primitives (Emerald-Slate) */
+.limra-glass-nav {
+  background: rgba(255, 255, 255, 0.90);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.92);
+}
+
+.limra-bento-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+  transition: transform 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 200ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 200ms ease;
+}
+
+.limra-bento-card:hover {
+  border-color: var(--brand-primary-border);
+  box-shadow: var(--shadow-card-hover);
+  transform: translateY(-2px);
+}
+
+.limra-spotlight-dark {
+  background:
+    radial-gradient(600px circle at 85% 15%, rgba(12, 131, 31, 0.24), transparent 55%),
+    radial-gradient(500px circle at 10% 90%, rgba(234, 88, 12, 0.14), transparent 55%),
+    #0f172a;
+}
+
+.limra-dot-grid {
+  background-image: radial-gradient(rgba(15, 23, 42, 0.08) 1px, transparent 1px);
+  background-size: 22px 22px;
+}
+
 .limra-pos-card {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
-  border-radius: 14px;
-  box-shadow: 0 1px 3px rgba(28, 25, 23, 0.06);
+  border-radius: 16px;
+  box-shadow: var(--shadow-card);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
 }
 
-/* Custom sleek scrollbar */
+.limra-pos-card:hover {
+  border-color: var(--border-strong);
+}
+
+@keyframes limra-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.limra-page-enter {
+  animation: limra-fade-up 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes limra-shimmer-sweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.limra-shimmer {
+  background: linear-gradient(90deg, #f1f5f9 25%, #e2e8f0 50%, #f1f5f9 75%);
+  background-size: 200% 100%;
+  animation: limra-shimmer-sweep 1.4s ease-in-out infinite;
+}
+
+/* Respect user reduced-motion preferences */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .limra-page-enter,
+  .limra-shimmer {
+    animation: none !important;
+  }
+  .limra-bento-card,
+  .limra-pos-card {
+    transition: none !important;
+  }
+  .limra-bento-card:hover {
+    transform: none !important;
+  }
+}
+
+/* Sleek scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
 }
 ::-webkit-scrollbar-track {
-  background: var(--bg-canvas);
+  background: transparent;
 }
 ::-webkit-scrollbar-thumb {
   background: var(--border-strong);
@@ -134,6 +260,15 @@ body {
 }
 ::-webkit-scrollbar-thumb:hover {
   background: var(--brand-primary);
+}
+
+/* Hide scrollbars cleanly for horizontal category rails */
+.limra-no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.limra-no-scrollbar::-webkit-scrollbar {
+  display: none;
 }
 
 @media print {

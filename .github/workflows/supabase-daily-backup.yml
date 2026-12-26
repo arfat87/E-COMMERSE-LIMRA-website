@@ -1,0 +1,44 @@
+name: Supabase Daily Database Backup
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  backup:
+    name: Daily pg_dump Backup
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify SUPABASE_DB_URL secret is configured
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          if [ -z "$SUPABASE_DB_URL" ]; then
+            echo "::error::SUPABASE_DB_URL secret is not configured."
+            exit 1
+          fi
+
+      - name: Install PostgreSQL 16 client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-client-16
+
+      - name: Run pg_dump and compress backup
+        env:
+          SUPABASE_DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+        run: |
+          mkdir -p backups
+          STAMP=$(date -u +"%Y%m%d-%H%M%SZ")
+          pg_dump "$SUPABASE_DB_URL" --no-owner --no-acl | gzip -9 > "backups/supabase-backup-${STAMP}.sql.gz"
+          ls -lh backups/
+
+      - name: Upload backup artifact (14-day retention)
+        uses: actions/upload-artifact@v4
+        with:
+          name: supabase-backup-${{ github.run_id }}
+          path: backups/*.sql.gz
+          retention-days: 14

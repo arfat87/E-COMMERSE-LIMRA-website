@@ -8,7 +8,6 @@ import {
   Globe,
   Minus,
   Plus,
-  QrCode,
   Receipt,
   Search,
   ShoppingBag,
@@ -29,14 +28,16 @@ import {
 import { apiGet, apiPost } from '../../core/api-client.js';
 import { generateIdempotencyKey } from '../../core/offline-db.js';
 import { subscribeOrderRealtime } from '../../core/supabase.js';
+import { useDebouncedValue } from '../../core/use-debounced-value.js';
 import {
   BASE_MENU_ITEMS,
   CATEGORY_EMOJIS,
   CATEGORY_LABELS,
-  CATEGORY_TAB_ORDER,
   getCartCrossSellRecommendations,
+  getCategoriesPresent,
   getCategoryPlaceholder,
   getTableRecommendations,
+  matchesMenuSearch,
   mergeMenuCatalog,
   type CatalogItem,
 } from './catalog.js';
@@ -158,6 +159,7 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [vegOnly, setVegOnly] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const debouncedSearchQuery = useDebouncedValue(searchQuery, 250);
 
   const [cart, setCart] = useState<TableCartLine[]>(() => {
     try {
@@ -286,25 +288,21 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
     return () => unsub();
   }, [activeOrder?.orderId, activeOrder?.customerPhone, currentTable]);
 
-  const categoriesPresent = useMemo(() => {
-    const present = new Set(menuItems.map((m) => m.category));
-    return CATEGORY_TAB_ORDER.filter((c) => present.has(c));
-  }, [menuItems]);
+  const categoriesPresent = useMemo(() => getCategoriesPresent(menuItems), [menuItems]);
 
   const filteredMenu = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     return menuItems.filter((item) => {
       if (selectedCategory === 'featured' && !item.featured) return false;
       if (selectedCategory !== 'all' && selectedCategory !== 'featured' && item.category !== selectedCategory) {
         return false;
       }
       if (vegOnly && item.diet !== 'veg' && item.diet !== 'vegan') return false;
-      if (q && !item.name.toLowerCase().includes(q) && !String(item.description || '').toLowerCase().includes(q)) {
+      if (debouncedSearchQuery.trim() && !matchesMenuSearch(item, debouncedSearchQuery)) {
         return false;
       }
       return true;
     });
-  }, [menuItems, selectedCategory, vegOnly, searchQuery]);
+  }, [menuItems, selectedCategory, vegOnly, debouncedSearchQuery]);
 
   const totalQty = useMemo(() => cart.reduce((s, c) => s + c.quantity, 0), [cart]);
 
@@ -629,20 +627,10 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
           <button
             type="button"
             onClick={() => setLang((l) => (l === 'en' ? 'bn' : 'en'))}
-            className="px-2.5 py-1.5 rounded-full bg-slate-100 border border-slate-200 text-slate-700 text-xs font-bold flex items-center gap-1 cursor-pointer"
+            className="px-2.5 py-1.5 rounded-full bg-slate-100 border border-slate-300 text-slate-800 text-xs font-bold flex items-center gap-1 cursor-pointer"
           >
             <Globe className="w-3.5 h-3.5" />
             <span>{lang === 'en' ? 'বাংলা' : 'EN'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => navigate('/table/qr-admin')}
-            title="Table QR Admin"
-            className="hidden md:inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-slate-900 text-white text-xs font-bold cursor-pointer"
-          >
-            <QrCode className="w-3.5 h-3.5" />
-            <span>QR Admin</span>
           </button>
         </div>
       </header>
@@ -668,7 +656,7 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
 
             <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 text-left space-y-3">
               <div className="flex items-center justify-between text-xs font-extrabold">
-                <span className="text-slate-600 flex items-center gap-1.5">
+                <span className="text-slate-700 flex items-center gap-1.5">
                   <ChefHat className="w-4 h-4 text-[#0c831f]" />
                   Live Kitchen Status
                 </span>
@@ -688,7 +676,7 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
                             : 'bg-slate-200'
                       }`}
                     />
-                    <span className="block text-[10px] font-bold text-center text-slate-600">
+                    <span className="block text-[10px] font-bold text-center text-slate-700">
                       {s.label}
                     </span>
                   </div>
@@ -766,7 +754,7 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
                     type="button"
                     onClick={() => setBrowseOnly(false)}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-extrabold cursor-pointer ${
-                      !browseOnly ? 'bg-[#0c831f] text-white shadow-2xs' : 'text-slate-600'
+                      !browseOnly ? 'bg-[#0c831f] text-white shadow-2xs' : 'text-slate-700'
                     }`}
                   >
                     🍽️ Order at Table {currentTable}
@@ -775,7 +763,7 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
                     type="button"
                     onClick={() => setBrowseOnly(true)}
                     className={`px-3.5 py-1.5 rounded-xl text-xs font-bold cursor-pointer ${
-                      browseOnly ? 'bg-[#0c831f] text-white shadow-2xs' : 'text-slate-600'
+                      browseOnly ? 'bg-[#0c831f] text-white shadow-2xs' : 'text-slate-700'
                     }`}
                   >
                     📖 Browse Menu Only
@@ -869,13 +857,16 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
                         <img
                           src={item.image}
                           alt={item.name}
+                          width={400}
+                          height={300}
                           loading="lazy"
+                          decoding="async"
                           onError={(e) => {
                             (e.currentTarget as HTMLImageElement).src = getCategoryPlaceholder(item.category);
                           }}
                           className="w-full h-full object-cover"
                         />
-                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-white/95 text-[10px] font-bold text-slate-700 border border-slate-200 max-w-[80%] truncate">
+                        <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded-md bg-white/95 text-[10px] font-bold text-slate-800 border border-slate-300 max-w-[80%] truncate">
                           {CATEGORY_LABELS[item.category] || item.category}
                         </span>
                       </div>
@@ -968,10 +959,12 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
 
                 <div className="flex-1 overflow-y-auto space-y-2.5 pr-1">
                   {cart.length === 0 ? (
-                    <div className="py-10 text-center text-slate-400 space-y-1.5">
+                    <div className="py-10 text-center text-slate-600 space-y-1.5">
                       <p className="text-3xl">🍽️</p>
-                      <p className="text-xs font-bold text-slate-600">Your table tray is empty</p>
-                      <p className="text-[11px]">Add dishes to send a round to the kitchen.</p>
+                      <p className="text-xs font-bold text-slate-700">Your table tray is empty</p>
+                      <p className="text-[11px] text-slate-600">
+                        Add dishes to send a round to the kitchen.
+                      </p>
                     </div>
                   ) : (
                     <>
@@ -1073,23 +1066,40 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
         </main>
       )}
 
-      {/* Mobile Floating Cart Pill */}
-      {!browseOnly && totalQty > 0 && !showSuccessView && (
+      {/* Mobile Sticky Bottom Table Tray Bar */}
+      {!browseOnly && !showSuccessView && (
         <div className="fixed bottom-4 inset-x-0 z-40 px-4 md:hidden">
           <button
             type="button"
             onClick={() => setMobileTrayOpen(true)}
-            className="w-full max-w-md mx-auto px-4 py-3 rounded-2xl bg-[#0c831f] text-white shadow-2xl flex items-center justify-between cursor-pointer"
+            className={`w-full max-w-md mx-auto px-4 py-3 rounded-2xl shadow-2xl flex items-center justify-between cursor-pointer ${
+              totalQty > 0
+                ? 'bg-[#0c831f] text-white'
+                : 'bg-slate-900 text-white border border-slate-700'
+            }`}
           >
-            <div className="text-left">
-              <p className="text-[10px] font-bold uppercase text-emerald-100">
-                {totalQty} {totalQty === 1 ? 'Item' : 'Items'} · Table {currentTable}
-              </p>
-              <p className="text-sm font-extrabold">{formatBillAmount(billing.grandTotal)}</p>
-            </div>
-            <span className="px-3.5 py-1.5 rounded-xl bg-white text-[#0c831f] text-xs font-extrabold">
-              View Tray →
-            </span>
+            {totalQty > 0 ? (
+              <>
+                <div className="text-left">
+                  <p className="text-[10px] font-bold uppercase text-emerald-100">
+                    {totalQty} {totalQty === 1 ? 'Item' : 'Items'} · Table {currentTable}
+                  </p>
+                  <p className="text-sm font-extrabold">{formatBillAmount(billing.grandTotal)}</p>
+                </div>
+                <span className="px-3.5 py-1.5 rounded-xl bg-white text-[#0c831f] text-xs font-extrabold">
+                  View Table Tray →
+                </span>
+              </>
+            ) : (
+              <>
+                <span className="text-xs font-bold text-slate-100">
+                  Table {currentTable} · Empty Tray (Tap Menu)
+                </span>
+                <span className="px-3 py-1 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">
+                  View Table Tray
+                </span>
+              </>
+            )}
           </button>
         </div>
       )}
@@ -1117,36 +1127,46 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
             </div>
 
             <div className="flex-1 overflow-y-auto space-y-2.5">
-              {cart.map((c) => (
-                <div
-                  key={`mob-${c.item.id}`}
-                  className="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between"
-                >
-                  <div>
-                    <p className="text-xs font-bold text-slate-800">{c.item.name}</p>
-                    <p className="text-[11px] font-extrabold text-[#0c831f]">
-                      ₹{c.item.price} × {c.quantity}
-                    </p>
-                  </div>
-                  <div className="inline-flex items-center rounded-lg border border-slate-200 text-xs font-bold">
-                    <button
-                      type="button"
-                      onClick={() => decrementCart(c.item.id)}
-                      className="px-2.5 py-1 cursor-pointer"
-                    >
-                      −
-                    </button>
-                    <span className="px-1.5">{c.quantity}</span>
-                    <button
-                      type="button"
-                      onClick={() => addToCart(c.item)}
-                      className="px-2.5 py-1 cursor-pointer"
-                    >
-                      +
-                    </button>
-                  </div>
+              {cart.length === 0 ? (
+                <div className="py-10 text-center space-y-1.5 text-slate-600">
+                  <p className="text-3xl">🍽️</p>
+                  <p className="text-xs font-bold text-slate-800">Table {currentTable} · Empty Tray</p>
+                  <p className="text-[11px] text-slate-600">
+                    Tap any dish on the menu to add items for your table.
+                  </p>
                 </div>
-              ))}
+              ) : (
+                cart.map((c) => (
+                  <div
+                    key={`mob-${c.item.id}`}
+                    className="p-2.5 rounded-xl border border-slate-200 flex items-center justify-between"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-slate-800">{c.item.name}</p>
+                      <p className="text-[11px] font-extrabold text-[#0c831f]">
+                        ₹{c.item.price} × {c.quantity}
+                      </p>
+                    </div>
+                    <div className="inline-flex items-center rounded-lg border border-slate-200 text-xs font-bold">
+                      <button
+                        type="button"
+                        onClick={() => decrementCart(c.item.id)}
+                        className="px-2.5 py-1 cursor-pointer"
+                      >
+                        −
+                      </button>
+                      <span className="px-1.5">{c.quantity}</span>
+                      <button
+                        type="button"
+                        onClick={() => addToCart(c.item)}
+                        className="px-2.5 py-1 cursor-pointer"
+                      >
+                        +
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
 
               {cartUpsellRecommendations.length > 0 && (
                 <div className="pt-2 border-t border-slate-100 space-y-2">
@@ -1177,16 +1197,26 @@ export const TableOrderingView: React.FC<TableOrderingViewProps> = ({ navigate }
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setMobileTrayOpen(false);
-                setCheckoutOpen(true);
-              }}
-              className="w-full py-3.5 rounded-xl bg-[#0c831f] text-white text-sm font-extrabold cursor-pointer"
-            >
-              Confirm Order ({formatBillAmount(billing.grandTotal)})
-            </button>
+            {cart.length > 0 ? (
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileTrayOpen(false);
+                  setCheckoutOpen(true);
+                }}
+                className="w-full py-3.5 rounded-xl bg-[#0c831f] text-white text-sm font-extrabold cursor-pointer"
+              >
+                Confirm Order ({formatBillAmount(billing.grandTotal)})
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setMobileTrayOpen(false)}
+                className="w-full py-3 rounded-xl bg-slate-900 text-white text-xs font-extrabold cursor-pointer"
+              >
+                Browse Menu &amp; Add Items
+              </button>
+            )}
           </div>
         </div>
       )}

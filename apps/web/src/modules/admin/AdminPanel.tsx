@@ -1,46 +1,90 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateOrderBilling,
+  DEFAULT_POS_WORKSTATION_CONFIG,
+  DEFAULT_PRINTER_STUDIO_CONFIG,
+  DEFAULT_SITE_CMS_CONFIG,
   formatBillAmount,
   formatNotesBillingMetadata,
   formatRupee,
   HOLD_SETTLE_PAYMENT_METHODS,
+  MISSING_ITEM_PLACEHOLDER_URL,
+  normalizeSiteCmsConfig,
   SAC_RESTAURANT_SERVICE,
   TABLE_COUNT,
   type HoldSettlePaymentMethod,
+  type PosWorkstationConfig,
 } from '@limra/shared';
 import {
+  Activity,
+  AlertTriangle,
+  ArrowDownCircle,
   ArrowLeftRight,
+  ArrowUpCircle,
   BarChart3,
-  Bell,
+  BookOpen,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ClipboardList,
+  FileSpreadsheet,
+  FileText,
+  Globe,
   Grid,
+  Image as ImageIcon,
+  Layers,
   LayoutDashboard,
+  LayoutGrid,
+  List,
   LogOut,
+  Menu,
   Package,
-  Power,
+  Palette,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Phone,
+  Plus,
   Printer,
+  Receipt,
   RefreshCw,
   Search,
   Settings,
   Shield,
-  ShoppingBag,
+  ShieldAlert,
+  Sparkles,
+  TrendingUp,
+  Truck,
+  Type,
+  UserCheck,
   Users,
   Utensils,
   UtensilsCrossed,
+  X,
 } from 'lucide-react';
 import { apiGet, apiPatch, apiPost, ApiError } from '../../core/api-client.js';
 import { signOut } from '../../core/auth.js';
 import type {
   ModuleRouteProps,
+  OrderItemRecord,
   OrderRecord,
   PrinterSettingsRecord,
   StaffAccessProfile,
 } from '../../core/module-types.js';
 import { generateIdempotencyKey } from '../../core/offline-db.js';
-import { printOrderBill } from '../../core/print-bridge.js';
+import {
+  buildReceiptHtml,
+  buildReceiptHtmlWithQr,
+  printOrderBill,
+  triggerReceiptPreviewPopup,
+} from '../../core/print-bridge.js';
 import { subscribeStaffRealtime, supabase } from '../../core/supabase.js';
+import { AdminBlogSection } from './AdminBlogSection.js';
+import { AdminDeliveryControlSection } from './AdminDeliveryControlSection.js';
 import { AdminMenuSection } from './AdminMenuSection.js';
+import {
+  AdminPrinterStudioSection,
+  readStoredPrinterStudio,
+} from './AdminPrinterStudioSection.js';
 import { AdminRbacSection } from './AdminRbacSection.js';
 import {
   AdminCustomersSection,
@@ -48,10 +92,18 @@ import {
   AdminReportsSection,
 } from './AdminReportsStockSection.js';
 import { AdminSettingsSection } from './AdminSettingsSection.js';
+import { KpiGridSkeleton, TableSkeleton } from './AdminSkeletons.js';
+import { AdminSystemHealthSection } from './AdminSystemHealthSection.js';
+import { AdminWebsiteStudioSection } from './AdminWebsiteStudioSection.js';
 import { HoldSettleModal } from './HoldSettleModal.js';
 import type {
   AdminMenuItem,
+  AdminMenuSubTabKey,
+  AdminReportsTabKey,
   AdminSectionKey,
+  AdminStockResponse,
+  AdminStockTabKey,
+  AdminWebsiteTabKey,
   AlertsStateResponse,
 } from './types.js';
 
@@ -59,25 +111,326 @@ export interface AdminPanelProps extends ModuleRouteProps {
   access: StaffAccessProfile;
 }
 
-const SECTIONS: ReadonlyArray<{
-  key: AdminSectionKey;
+const POS_CONFIG_STORAGE_KEY = 'limra_pos_config_v1';
+const ORDERS_HUB_PAGE_SIZE = 25;
+const TERMINAL_ORDER_STATUSES = new Set([
+  'delivered',
+  'completed',
+  'closed',
+  'settled',
+  'cancelled',
+  'rejected',
+]);
+
+function useLocalDebouncedValue<T>(value: T, delayMs = 250): T {
+  const [debounced, setDebounced] = useState<T>(value);
+  useEffect(() => {
+    const timer = setTimeout(() => setDebounced(value), delayMs);
+    return () => clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}
+
+function readStoredPosConfig(): PosWorkstationConfig {
+  if (typeof window === 'undefined') return { ...DEFAULT_POS_WORKSTATION_CONFIG };
+  try {
+    const raw = window.localStorage.getItem(POS_CONFIG_STORAGE_KEY);
+    if (!raw) return { ...DEFAULT_POS_WORKSTATION_CONFIG };
+    const parsed = JSON.parse(raw) as Partial<PosWorkstationConfig>;
+    return {
+      ...DEFAULT_POS_WORKSTATION_CONFIG,
+      ...(parsed && typeof parsed === 'object' ? parsed : {}),
+    };
+  } catch {
+    return { ...DEFAULT_POS_WORKSTATION_CONFIG };
+  }
+}
+
+function isOrderRunningOnTable(o: OrderRecord): boolean {
+  const tbl = Number(o.table_number || 0);
+  if (!Number.isInteger(tbl) || tbl < 1 || tbl > TABLE_COUNT) return false;
+  const st = String(o.status || '').toLowerCase();
+  const tk = String(o.ticket_status || '').toUpperCase();
+  const pay = String(o.payment_status || '').toLowerCase();
+  if (TERMINAL_ORDER_STATUSES.has(st)) return false;
+  if (tk === 'CLOSED' || tk === 'CANCELLED') return false;
+  if (pay === 'paid' && tk !== 'HOLD' && st !== 'hold' && st !== 'held') return false;
+  return true;
+}
+
+type AccordionGroupId =
+  | 'operations'
+  | 'reports'
+  | 'inventory'
+  | 'menu_studio'
+  | 'website_cms'
+  | 'fleet_customers'
+  | 'settings_admin';
+
+interface NavTarget {
+  section: AdminSectionKey;
+  reportsTab?: AdminReportsTabKey;
+  stockTab?: AdminStockTabKey;
+  menuTab?: AdminMenuSubTabKey;
+  websiteTab?: AdminWebsiteTabKey;
+  healthSubTab?: 'health' | 'store_settings';
+}
+
+interface SidebarChildDef {
+  id: string;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { key: 'overview', label: '1. Dashboard Overview', icon: LayoutDashboard },
-  { key: 'pos', label: '2. POS Billing', icon: UtensilsCrossed },
-  { key: 'online', label: '3. Online Orders', icon: Bell },
-  { key: 'orders', label: '4. Orders Hub', icon: ClipboardList },
-  { key: 'tables', label: '5. Tables Floor Plan', icon: Grid },
-  { key: 'menu', label: '6. Menu Hub', icon: Utensils },
-  { key: 'customers', label: '7. Customers', icon: Users },
-  { key: 'rbac', label: '8. Master Access & Fleet', icon: Shield },
-  { key: 'reports', label: '9. Sales & GST Report', icon: BarChart3 },
-  { key: 'stock', label: '10. Godown Stock', icon: Package },
-  { key: 'settings', label: '11. Settings & Media', icon: Settings },
+  target: NavTarget;
+  badgeKey?: 'pending' | 'hold' | 'lowStock';
+}
+
+interface SidebarAccordionGroupDef {
+  id: AccordionGroupId;
+  label: string;
+  icon: React.ComponentType<{ className?: string }>;
+  children: SidebarChildDef[];
+}
+
+const SIDEBAR_GROUPS: ReadonlyArray<SidebarAccordionGroupDef> = [
+  {
+    id: 'operations',
+    label: 'Operations & POS',
+    icon: UtensilsCrossed,
+    children: [
+      {
+        id: 'ops_pos',
+        label: 'POS Billing Counter',
+        icon: UtensilsCrossed,
+        target: { section: 'pos' },
+      },
+      {
+        id: 'ops_orders',
+        label: 'Live & Hold Orders',
+        icon: ClipboardList,
+        target: { section: 'orders' },
+        badgeKey: 'pending',
+      },
+      {
+        id: 'ops_tables',
+        label: 'Tables Floor Plan (19)',
+        icon: Grid,
+        target: { section: 'tables' },
+      },
+    ],
+  },
+  {
+    id: 'reports',
+    label: 'Reports & Analytics',
+    icon: BarChart3,
+    children: [
+      {
+        id: 'rep_items',
+        label: 'Item Report',
+        icon: Utensils,
+        target: { section: 'reports', reportsTab: 'items' },
+      },
+      {
+        id: 'rep_sales',
+        label: 'Sales Report',
+        icon: TrendingUp,
+        target: { section: 'reports', reportsTab: 'sales' },
+      },
+      {
+        id: 'rep_gst',
+        label: 'GST Report (996331)',
+        icon: FileSpreadsheet,
+        target: { section: 'reports', reportsTab: 'gst' },
+      },
+      {
+        id: 'rep_customers',
+        label: 'Customer Report',
+        icon: UserCheck,
+        target: { section: 'reports', reportsTab: 'customers' },
+      },
+      {
+        id: 'rep_audit',
+        label: 'Payment & Void Audit',
+        icon: ShieldAlert,
+        target: { section: 'reports', reportsTab: 'audit' },
+      },
+    ],
+  },
+  {
+    id: 'inventory',
+    label: 'Inventory & Stock',
+    icon: Package,
+    children: [
+      {
+        id: 'inv_ledger',
+        label: 'Balance & FIFO Ledger',
+        icon: Package,
+        target: { section: 'stock', stockTab: 'ledger' },
+      },
+      {
+        id: 'inv_in',
+        label: 'Stock IN (+ Purchase)',
+        icon: ArrowDownCircle,
+        target: { section: 'stock', stockTab: 'in' },
+      },
+      {
+        id: 'inv_out',
+        label: 'Stock OUT (− Issue)',
+        icon: ArrowUpCircle,
+        target: { section: 'stock', stockTab: 'out' },
+      },
+      {
+        id: 'inv_val',
+        label: 'Low-Stock & Valuation',
+        icon: AlertTriangle,
+        target: { section: 'stock', stockTab: 'valuation' },
+        badgeKey: 'lowStock',
+      },
+    ],
+  },
+  {
+    id: 'menu_studio',
+    label: 'Menu & Catalog',
+    icon: Utensils,
+    children: [
+      {
+        id: 'menu_dishes',
+        label: 'Dishes & Live Photos',
+        icon: ImageIcon,
+        target: { section: 'menu', menuTab: 'dishes' },
+      },
+      {
+        id: 'menu_catalog',
+        label: 'Categories & Offers',
+        icon: Layers,
+        target: { section: 'menu', menuTab: 'categories' },
+      },
+    ],
+  },
+  {
+    id: 'website_cms',
+    label: 'Website CMS',
+    icon: Globe,
+    children: [
+      {
+        id: 'cms_brand',
+        label: 'Brand & Theme',
+        icon: Palette,
+        target: { section: 'website', websiteTab: 'branding' },
+      },
+      {
+        id: 'cms_hero',
+        label: 'Hero & Announcement',
+        icon: Sparkles,
+        target: { section: 'website', websiteTab: 'hero' },
+      },
+      {
+        id: 'cms_blocks',
+        label: 'Section Copy & Layout',
+        icon: Type,
+        target: { section: 'website', websiteTab: 'blocks' },
+      },
+      {
+        id: 'cms_about_blog',
+        label: 'About / Blog / Gallery',
+        icon: BookOpen,
+        target: { section: 'blog' },
+      },
+      {
+        id: 'cms_footer',
+        label: 'Footer & Contact',
+        icon: Phone,
+        target: { section: 'website', websiteTab: 'footer' },
+      },
+    ],
+  },
+  {
+    id: 'fleet_customers',
+    label: 'Delivery & Guests',
+    icon: Truck,
+    children: [
+      {
+        id: 'fleet_partners',
+        label: 'Partners & Egra Zones',
+        icon: Truck,
+        target: { section: 'delivery_control' },
+      },
+      {
+        id: 'fleet_customers',
+        label: 'Customer Directory',
+        icon: Users,
+        target: { section: 'customers' },
+      },
+    ],
+  },
+  {
+    id: 'settings_admin',
+    label: 'Printer, RBAC & System',
+    icon: Settings,
+    children: [
+      {
+        id: 'set_printer',
+        label: 'Thermal Printer (58/80)',
+        icon: Printer,
+        target: { section: 'printer' },
+      },
+      {
+        id: 'set_rbac',
+        label: 'Staff & RBAC Toggles',
+        icon: Shield,
+        target: { section: 'rbac' },
+      },
+      {
+        id: 'set_health',
+        label: 'Store, Alerts & Health',
+        icon: Activity,
+        target: { section: 'system_health', healthSubTab: 'health' },
+      },
+    ],
+  },
 ];
 
+function resolveHashToSection(hash: string | undefined): AdminSectionKey | null {
+  const h = String(hash || '').toLowerCase().replace(/^#/, '');
+  if (!h) return null;
+  if (h === 'panel=stock' || h === 'panel-stock' || h === 'stock') return 'stock';
+  if (h === 'panel=pos' || h === 'pos') return 'pos';
+  if (h === 'panel=orders' || h === 'orders') return 'orders';
+  if (h === 'panel=online' || h === 'online') return 'online';
+  if (h === 'panel=tables' || h === 'tables') return 'tables';
+  if (h === 'panel=reports' || h === 'reports') return 'reports';
+  if (h === 'panel=menu' || h === 'menu') return 'menu';
+  if (h === 'panel=website' || h === 'website') return 'website';
+  if (h === 'panel=blog' || h === 'blog') return 'blog';
+  if (h === 'panel=customers' || h === 'customers') return 'customers';
+  if (h === 'panel=delivery' || h === 'panel=delivery_control' || h === 'delivery_control') {
+    return 'delivery_control';
+  }
+  if (h === 'panel=printer' || h === 'printer') return 'printer';
+  if (h === 'panel=rbac' || h === 'rbac') return 'rbac';
+  if (h === 'panel=settings' || h === 'settings') return 'settings';
+  if (h === 'panel=health' || h === 'panel=system_health' || h === 'system_health') {
+    return 'system_health';
+  }
+  return null;
+}
+
+function groupForSection(section: AdminSectionKey): AccordionGroupId | null {
+  if (section === 'pos' || section === 'orders' || section === 'online' || section === 'tables') {
+    return 'operations';
+  }
+  if (section === 'reports') return 'reports';
+  if (section === 'stock') return 'inventory';
+  if (section === 'menu') return 'menu_studio';
+  if (section === 'website' || section === 'blog') return 'website_cms';
+  if (section === 'delivery_control' || section === 'customers') return 'fleet_customers';
+  if (section === 'printer' || section === 'rbac' || section === 'system_health' || section === 'settings') {
+    return 'settings_admin';
+  }
+  return null;
+}
+
 const DEFAULT_PRINTER: PrinterSettingsRecord = {
+  ...DEFAULT_PRINTER_STUDIO_CONFIG,
   restaurant_name: 'LIMRA RESTAURANT',
   sac_code: SAC_RESTAURANT_SERVICE,
   cgst_rate: 2.5,
@@ -85,6 +438,7 @@ const DEFAULT_PRINTER: PrinterSettingsRecord = {
   bill_paper_width: 80,
   kot_paper_width: 80,
   bill_show_tax_summary: true,
+  auto_silent_print: true,
 };
 
 interface TableFloorRow {
@@ -99,39 +453,76 @@ export function AdminPanel({
   routeHash,
   navigate,
 }: AdminPanelProps): React.ReactElement {
-  const [section, setSection] = useState<AdminSectionKey>(() => {
-    const h = String(routeHash || '').toLowerCase();
-    if (h === '#panel=stock' || h === '#panel-stock') return 'stock';
-    return 'overview';
+  const [section, setSection] = useState<AdminSectionKey>(
+    () => resolveHashToSection(routeHash) || 'overview',
+  );
+  const [reportsTab, setReportsTab] = useState<AdminReportsTabKey>('items');
+  const [stockTab, setStockTab] = useState<AdminStockTabKey>('ledger');
+  const [menuTab, setMenuTab] = useState<AdminMenuSubTabKey>('dishes');
+  const [websiteTab, setWebsiteTab] = useState<AdminWebsiteTabKey>('branding');
+  const [healthSubTab, setHealthSubTab] = useState<'health' | 'store_settings'>('health');
+
+  const [openGroups, setOpenGroups] = useState<Record<AccordionGroupId, boolean>>(() => {
+    const initialSection = resolveHashToSection(routeHash) || 'overview';
+    const activeGrp = groupForSection(initialSection);
+    return {
+      operations: activeGrp === 'operations' || initialSection === 'overview',
+      reports: activeGrp === 'reports',
+      inventory: activeGrp === 'inventory',
+      menu_studio: activeGrp === 'menu_studio',
+      website_cms: activeGrp === 'website_cms',
+      fleet_customers: activeGrp === 'fleet_customers',
+      settings_admin: activeGrp === 'settings_admin',
+    };
   });
 
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
   useEffect(() => {
-    const h = String(routeHash || '').toLowerCase();
-    if (h === '#panel=stock' || h === '#panel-stock') {
-      setSection('stock');
+    const resolved = resolveHashToSection(routeHash);
+    if (resolved) {
+      setSection(resolved);
+      const grp = groupForSection(resolved);
+      if (grp) {
+        setOpenGroups((prev) => ({ ...prev, [grp]: true }));
+      }
+      if (resolved === 'settings') {
+        setHealthSubTab('store_settings');
+      }
     }
   }, [routeHash]);
+
   const [toast, setToast] = useState<{ msg: string; kind: 'success' | 'error' | 'info' } | null>(
     null,
   );
 
   // Core data
   const [orders, setOrders] = useState<OrderRecord[]>([]);
+  const [loadingOrders, setLoadingOrders] = useState(true);
   const [menu, setMenu] = useState<AdminMenuItem[]>([]);
   const [tables, setTables] = useState<TableFloorRow[]>([]);
-  const [printerSettings, setPrinterSettings] = useState<PrinterSettingsRecord>(DEFAULT_PRINTER);
+  const [lowStockCount, setLowStockCount] = useState<number>(0);
+  const [printerSettings, setPrinterSettings] = useState<PrinterSettingsRecord>(() => ({
+    ...DEFAULT_PRINTER,
+    ...readStoredPrinterStudio(),
+  }));
+  const [posConfig, setPosConfig] = useState<PosWorkstationConfig>(() => readStoredPosConfig());
   const [storeOpen, setStoreOpen] = useState<boolean>(true);
   const [posHeartbeatOnline, setPosHeartbeatOnline] = useState<boolean>(false);
 
-  // Orders Hub filter
-  const [ordersSubTab, setOrdersSubTab] = useState<'live' | 'hold' | 'closed'>('live');
+  // Orders Hub filter + pagination
+  const [ordersSubTab, setOrdersSubTab] = useState<'pending' | 'live' | 'hold' | 'closed'>('live');
   const [ordersSearch, setOrdersSearch] = useState('');
+  const debouncedOrdersSearch = useLocalDebouncedValue(ordersSearch, 250);
+  const [ordersPage, setOrdersPage] = useState(1);
   const [holdSettleOrder, setHoldSettleOrder] = useState<OrderRecord | null>(null);
 
   // Compact POS Billing Workstation
   const [posSearch, setPosSearch] = useState('');
+  const debouncedPosSearch = useLocalDebouncedValue(posSearch, 250);
   const [posType, setPosType] = useState<'dine_in' | 'takeaway' | 'delivery'>('dine_in');
-  const [posTable, setPosTable] = useState<number>(1);
+  const [posTable, setPosTable] = useState<number | ''>('');
   const [posCustName, setPosCustName] = useState('');
   const [posCustPhone, setPosCustPhone] = useState('');
   const [posPayMethod, setPosPayMethod] = useState<HoldSettlePaymentMethod>('cash');
@@ -147,6 +538,7 @@ export function AdminPanel({
   const [swapB, setSwapB] = useState(2);
 
   const lastPendingRef = useRef(0);
+  const mainContentRef = useRef<HTMLDivElement | null>(null);
 
   const showToast = useCallback(
     (msg: string, kind: 'success' | 'error' | 'info' = 'info') => {
@@ -161,9 +553,90 @@ export function AdminPanel({
     return () => clearTimeout(t);
   }, [toast]);
 
+  const navigateTarget = useCallback((target: NavTarget) => {
+    setSection(target.section);
+    if (target.reportsTab) setReportsTab(target.reportsTab);
+    if (target.stockTab) setStockTab(target.stockTab);
+    if (target.menuTab) setMenuTab(target.menuTab);
+    if (target.websiteTab) setWebsiteTab(target.websiteTab);
+    if (target.healthSubTab) setHealthSubTab(target.healthSubTab);
+    else if (target.section === 'settings') setHealthSubTab('store_settings');
+
+    const grp = groupForSection(target.section);
+    if (grp) {
+      setOpenGroups((prev) => ({ ...prev, [grp]: true }));
+    }
+    setMobileNavOpen(false);
+    if (typeof window !== 'undefined') {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, []);
+
+  const toggleGroup = (id: AccordionGroupId) => {
+    setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  // Running / Active Table Lock (mirrors Cashier POS running-table guard)
+  const runningTableNumbers = useMemo(() => {
+    const busy = new Set<number>();
+    for (const o of orders) {
+      if (isOrderRunningOnTable(o)) {
+        busy.add(Number(o.table_number));
+      }
+    }
+    for (const tbl of tables) {
+      if (
+        tbl.occupied &&
+        tbl.tableNumber >= 1 &&
+        tbl.tableNumber <= TABLE_COUNT &&
+        (tbl.orders.length === 0 || tbl.orders.some((o) => isOrderRunningOnTable(o)))
+      ) {
+        busy.add(tbl.tableNumber);
+      }
+    }
+    return busy;
+  }, [orders, tables]);
+
+  // Auto-clear selected table in Admin POS if it becomes running/occupied
+  useEffect(() => {
+    if (posTable !== '' && runningTableNumbers.has(posTable)) {
+      setPosTable('');
+    }
+  }, [posTable, runningTableNumbers]);
+
+  const dispatchPrintRespectingMode = useCallback(
+    async (
+      order: OrderRecord,
+      items: OrderItemRecord[],
+      opts: { type: 'BILL' | 'KOT'; isReprint?: boolean },
+    ) => {
+      if (printerSettings.auto_silent_print === false) {
+        const html =
+          opts.type === 'KOT'
+            ? buildReceiptHtml(order, items, printerSettings, { isReprint: opts.isReprint })
+            : await buildReceiptHtmlWithQr(order, items, printerSettings, {
+                isReprint: opts.isReprint,
+              });
+        const label = `${opts.type === 'KOT' ? 'KOT' : 'Tax Invoice'} #${order.order_number || order.id.slice(0, 6)}`;
+        triggerReceiptPreviewPopup(html, `Print Preview — ${label}`, async () => {
+          const res = await printOrderBill(order, items, printerSettings, opts);
+          if (!res.success) {
+            showToast(res.error || 'Print dispatch failed.', 'error');
+          } else {
+            showToast(`Printed ${label} via ${res.channel.toUpperCase()}.`, 'success');
+          }
+        });
+        return;
+      }
+
+      await printOrderBill(order, items, printerSettings, opts).catch(() => {});
+    },
+    [printerSettings, showToast],
+  );
+
   const loadOrders = useCallback(async () => {
     try {
-      const rows = await apiGet<OrderRecord[]>('/api/orders', { query: { limit: 200 } });
+      const rows = await apiGet<OrderRecord[]>('/api/orders', { query: { limit: 300 } });
       if (Array.isArray(rows)) {
         const pendingCount = rows.filter(
           (o) => String(o.status || '').toLowerCase() === 'pending',
@@ -176,6 +649,8 @@ export function AdminPanel({
       }
     } catch {
       // Non-fatal
+    } finally {
+      setLoadingOrders(false);
     }
   }, [showToast]);
 
@@ -190,6 +665,7 @@ export function AdminPanel({
             available: r.available !== false,
             category: r.category || 'General',
             diet: r.diet || 'veg',
+            image: r.image || MISSING_ITEM_PLACEHOLDER_URL,
           })),
         );
       }
@@ -202,6 +678,22 @@ export function AdminPanel({
     try {
       const res = await apiGet<{ tables: TableFloorRow[] }>('/api/tables');
       if (Array.isArray(res?.tables)) setTables(res.tables);
+    } catch {
+      // Non-fatal
+    }
+  }, []);
+
+  const loadStockMeta = useCallback(async () => {
+    try {
+      const res = await apiGet<AdminStockResponse>('/api/stock');
+      if (res) {
+        const low =
+          res.lowStockCount ??
+          (res.rows || []).filter(
+            (r) => String(r.status || '').toUpperCase() !== 'OK' || r.closeQty <= r.min,
+          ).length;
+        setLowStockCount(low);
+      }
     } catch {
       // Non-fatal
     }
@@ -221,26 +713,58 @@ export function AdminPanel({
     }
   }, []);
 
-  const loadPrinterSettings = useCallback(async () => {
+  const loadPrinterAndCmsConfigs = useCallback(async () => {
     try {
-      const { data } = await supabase.from('printer_settings').select('*').limit(1).maybeSingle();
-      if (data && typeof data === 'object') {
-        setPrinterSettings({ ...DEFAULT_PRINTER, ...(data as PrinterSettingsRecord) });
+      const [dbPrinterRes, cmsRes] = await Promise.all([
+        supabase.from('printer_settings').select('*').limit(1).maybeSingle(),
+        apiGet<{ config?: Record<string, unknown> }>('/api/cms').catch(() => null),
+      ]);
+
+      const storedPrinter = readStoredPrinterStudio();
+      let cmsPrinter: Partial<PrinterSettingsRecord> = {};
+      if (cmsRes?.config) {
+        const normCms = normalizeSiteCmsConfig(cmsRes.config, DEFAULT_SITE_CMS_CONFIG);
+        if (normCms.pos_config) {
+          setPosConfig(normCms.pos_config);
+          try {
+            window.localStorage.setItem(
+              POS_CONFIG_STORAGE_KEY,
+              JSON.stringify(normCms.pos_config),
+            );
+          } catch {
+            // Ignore
+          }
+        }
+        if (normCms.printer_studio) {
+          cmsPrinter = normCms.printer_studio;
+        }
       }
+
+      const dbData =
+        dbPrinterRes?.data && typeof dbPrinterRes.data === 'object'
+          ? (dbPrinterRes.data as PrinterSettingsRecord)
+          : {};
+
+      setPrinterSettings({
+        ...DEFAULT_PRINTER,
+        ...cmsPrinter,
+        ...storedPrinter,
+        ...dbData,
+      });
     } catch {
       // Non-fatal
     }
   }, []);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadOrders(), loadTables(), loadAlertsMeta()]);
-  }, [loadOrders, loadTables, loadAlertsMeta]);
+    await Promise.all([loadOrders(), loadTables(), loadAlertsMeta(), loadStockMeta()]);
+  }, [loadOrders, loadTables, loadAlertsMeta, loadStockMeta]);
 
   useEffect(() => {
     void loadMenu();
-    void loadPrinterSettings();
+    void loadPrinterAndCmsConfigs();
     void refreshAll();
-  }, [loadMenu, loadPrinterSettings, refreshAll]);
+  }, [loadMenu, loadPrinterAndCmsConfigs, refreshAll]);
 
   useEffect(() => {
     const unsub = subscribeStaffRealtime({
@@ -253,6 +777,24 @@ export function AdminPanel({
     });
     return unsub;
   }, [loadOrders, loadTables, refreshAll]);
+
+  const updatePosConfig = useCallback(
+    async (patch: Partial<PosWorkstationConfig>) => {
+      const next: PosWorkstationConfig = { ...posConfig, ...patch };
+      setPosConfig(next);
+      try {
+        window.localStorage.setItem(POS_CONFIG_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore
+      }
+      try {
+        await apiPatch('/api/cms', { config: { pos_config: next } });
+      } catch {
+        // LocalStorage fallback already saved
+      }
+    },
+    [posConfig],
+  );
 
   const handleToggleStoreOnline = async () => {
     const next = !storeOpen;
@@ -268,30 +810,81 @@ export function AdminPanel({
     }
   };
 
-  // KPI Metrics (Today IST)
-  const todayMetrics = useMemo(() => {
+  // Executive Dashboard KPIs + Top Movers + Channel Split (Today IST)
+  const dashboardMetrics = useMemo(() => {
     const todayPrefix = new Date(Date.now() + 5.5 * 3600 * 1000).toISOString().slice(0, 10);
     let revenue = 0;
+    let gstCollected = 0;
     let count = 0;
     let pending = 0;
     let hold = 0;
+
+    const dishMap = new Map<string, { name: string; qty: number; revenue: number }>();
+    const channels: Record<string, { label: string; count: number; revenue: number }> = {
+      pos: { label: 'POS Counter', count: 0, revenue: 0 },
+      table: { label: 'Table QR Dine-In', count: 0, revenue: 0 },
+      delivery: { label: 'Home Delivery', count: 0, revenue: 0 },
+      web: { label: 'Pickup / Web', count: 0, revenue: 0 },
+    };
 
     for (const o of orders) {
       const st = String(o.status || '').toLowerCase();
       const tk = String(o.ticket_status || '').toUpperCase();
       if (st === 'pending') pending += 1;
       if (st === 'hold' || tk === 'HOLD') hold += 1;
-      if (o.created_at) {
-        const istDay = new Date(new Date(o.created_at).getTime() + 5.5 * 3600 * 1000)
-          .toISOString()
-          .slice(0, 10);
-        if (istDay === todayPrefix && st !== 'cancelled') {
-          count += 1;
-          revenue += Number(o.total_amount || 0);
+
+      const isCancelled = st === 'cancelled' || tk === 'CANCELLED';
+      if (!isCancelled) {
+        const amt = Number(o.total_amount || 0);
+        const notes = String(o.notes || '').toLowerCase();
+        const oType = String(o.order_type || '').toLowerCase();
+        if (notes.includes('[source: pos]') || notes.includes('[source: cashier]')) {
+          channels.pos!.count += 1;
+          channels.pos!.revenue += amt;
+        } else if (oType === 'table' || oType === 'dine_in' || o.table_number) {
+          channels.table!.count += 1;
+          channels.table!.revenue += amt;
+        } else if (oType === 'delivery') {
+          channels.delivery!.count += 1;
+          channels.delivery!.revenue += amt;
+        } else {
+          channels.web!.count += 1;
+          channels.web!.revenue += amt;
+        }
+
+        for (const it of o.items || []) {
+          const name = String(it.item_name || it.name || 'Item').trim();
+          const qty = Number(it.quantity ?? it.qty ?? 1);
+          const rev = Number(it.line_total ?? qty * Number(it.unit_price ?? it.price ?? 0));
+          const cur = dishMap.get(name) || { name, qty: 0, revenue: 0 };
+          cur.qty += qty;
+          cur.revenue += rev;
+          dishMap.set(name, cur);
+        }
+
+        if (o.created_at) {
+          const istDay = new Date(new Date(o.created_at).getTime() + 5.5 * 3600 * 1000)
+            .toISOString()
+            .slice(0, 10);
+          if (istDay === todayPrefix) {
+            count += 1;
+            revenue += amt;
+            gstCollected += Number(o.cgst_amount || 0) + Number(o.sgst_amount || 0);
+          }
         }
       }
     }
-    return { revenue, count, pending, hold };
+
+    const topMovers = Array.from(dishMap.values())
+      .sort((a, b) => b.qty - a.qty || b.revenue - a.revenue)
+      .slice(0, 6);
+    const totalChannelRev = Object.values(channels).reduce((s, c) => s + c.revenue, 0);
+    const channelList = Object.values(channels).map((c) => ({
+      ...c,
+      pct: totalChannelRev > 0 ? Math.round((c.revenue / totalChannelRev) * 100) : 0,
+    }));
+
+    return { revenue, gstCollected, count, pending, hold, topMovers, channelList };
   }, [orders]);
 
   // Compact POS billing
@@ -310,78 +903,147 @@ export function AdminPanel({
     [posCart, printerSettings.cgst_rate, printerSettings.sgst_rate],
   );
 
-  const submitAdminPos = async (mode: 'hold' | 'kot' | 'settle') => {
-    if (posCart.length === 0 || submittingPos) return;
-    setSubmittingPos(true);
-    const idemp = generateIdempotencyKey(`adm_${mode}`);
-    const isHold = mode !== 'settle';
+  const submitAdminPos = useCallback(
+    async (mode: 'hold' | 'kot' | 'settle') => {
+      if (posCart.length === 0 || submittingPos) return;
 
-    try {
-      const created = await apiPost<OrderRecord>(
-        '/api/orders',
-        {
-          customer_name:
-            posCustName.trim() || (posType === 'dine_in' ? `Table ${posTable}` : 'Walk-in Guest'),
-          customer_phone: posCustPhone.replace(/\D/g, '').slice(-10) || '9999999999',
-          order_type: posType === 'dine_in' ? 'table' : posType,
-          table_number: posType === 'dine_in' ? posTable : null,
-          status: isHold ? 'hold' : 'delivered',
-          ticket_status: isHold ? 'HOLD' : 'CLOSED',
-          payment_status: isHold ? 'unpaid' : 'paid',
-          payment_method: isHold ? 'pay_later' : posPayMethod,
-          notes: `[SOURCE: pos] ${isHold ? '[HOLD_ORDER]' : ''} ${formatNotesBillingMetadata({
-            paymentMethod: isHold ? null : posPayMethod,
-            paymentStatus: isHold ? 'unpaid' : 'paid',
-          })}`.trim(),
-          items: posCart.map((c) => ({
-            menu_item_id: c.id,
-            name: c.name,
-            quantity: c.qty,
-            unit_price: c.price,
-            gst_applicable: c.gst_applicable,
-          })),
-          idempotency_key: idemp,
-        },
-        { idempotencyKey: idemp },
-      );
+      if (posType === 'dine_in') {
+        if (posTable === '') {
+          showToast('Please select an available table before placing a dine-in order.', 'error');
+          return;
+        }
+        if (runningTableNumbers.has(posTable)) {
+          showToast(
+            `Table T${posTable} is currently running — settle or edit it from Held Bills / Tables first.`,
+            'error',
+          );
+          setPosTable('');
+          return;
+        }
+      }
 
-      if (mode === 'kot' || mode === 'settle') {
-        await printOrderBill(
+      setSubmittingPos(true);
+      const idemp = generateIdempotencyKey(`adm_${mode}`);
+      const isHold = mode !== 'settle';
+      const selectedTableNum = posType === 'dine_in' && posTable !== '' ? posTable : null;
+
+      try {
+        const created = await apiPost<OrderRecord>(
+          '/api/orders',
           {
+            customer_name:
+              posCustName.trim() ||
+              (selectedTableNum ? `Table ${selectedTableNum}` : 'Walk-in Guest'),
+            customer_phone: posCustPhone.replace(/\D/g, '').slice(-10) || '9999999999',
+            order_type: posType === 'dine_in' ? 'table' : posType,
+            table_number: selectedTableNum,
+            status: isHold ? 'hold' : 'delivered',
+            ticket_status: isHold ? 'HOLD' : 'CLOSED',
+            payment_status: isHold ? 'unpaid' : 'paid',
+            payment_method: isHold ? 'pay_later' : posPayMethod,
+            notes: `[SOURCE: pos] ${isHold ? '[HOLD_ORDER]' : ''} ${formatNotesBillingMetadata({
+              paymentMethod: isHold ? null : posPayMethod,
+              paymentStatus: isHold ? 'unpaid' : 'paid',
+            })}`.trim(),
+            items: posCart.map((c) => ({
+              menu_item_id: c.id,
+              name: c.name,
+              quantity: c.qty,
+              unit_price: c.price,
+              gst_applicable: c.gst_applicable,
+            })),
+            idempotency_key: idemp,
+          },
+          { idempotencyKey: idemp },
+        );
+
+        if (mode === 'kot' || mode === 'settle') {
+          const printOrder: OrderRecord = {
             ...created,
             payment_method: isHold ? 'pay_later' : posPayMethod,
             payment_status: isHold ? 'unpaid' : 'paid',
-          },
-          created.items ??
+          };
+          const printItems: OrderItemRecord[] =
+            created.items ??
             posCart.map((c) => ({
               item_name: c.name,
               quantity: c.qty,
               unit_price: c.price,
               line_total: c.qty * c.price,
-            })),
-          printerSettings,
-          { type: mode === 'kot' ? 'KOT' : 'BILL' },
-        ).catch(() => {});
-      }
+            }));
+          await dispatchPrintRespectingMode(printOrder, printItems, {
+            type: mode === 'kot' ? 'KOT' : 'BILL',
+          });
+        }
 
-      showToast(
-        mode === 'hold'
-          ? `Order #${created.order_number || ''} held.`
-          : mode === 'kot'
-            ? `KOT sent (#${created.order_number || ''}).`
-            : `Settled #${created.order_number || ''} via ${posPayMethod.toUpperCase()}.`,
-        'success',
-      );
-      setPosCart([]);
-      setPosCustName('');
-      setPosCustPhone('');
-      await refreshAll();
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'POS submission failed.', 'error');
-    } finally {
-      setSubmittingPos(false);
-    }
-  };
+        showToast(
+          mode === 'hold'
+            ? `Order #${created.order_number || ''} held.`
+            : mode === 'kot'
+              ? `KOT sent (#${created.order_number || ''}).`
+              : `Settled #${created.order_number || ''} via ${posPayMethod.toUpperCase()}.`,
+          'success',
+        );
+        setPosCart([]);
+        setPosCustName('');
+        setPosCustPhone('');
+        if (isHold && posType === 'dine_in') {
+          setPosTable('');
+        }
+        await refreshAll();
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'POS submission failed.', 'error');
+      } finally {
+        setSubmittingPos(false);
+      }
+    },
+    [
+      posCart,
+      submittingPos,
+      posCustName,
+      posType,
+      posTable,
+      runningTableNumbers,
+      posCustPhone,
+      posPayMethod,
+      dispatchPrintRespectingMode,
+      showToast,
+      refreshAll,
+    ],
+  );
+
+  const heldOrders = useMemo(
+    () =>
+      orders.filter(
+        (o) =>
+          String(o.status || '').toLowerCase() === 'hold' ||
+          String(o.ticket_status || '').toUpperCase() === 'HOLD',
+      ),
+    [orders],
+  );
+
+  // Keyboard shortcuts on POS Billing Workstation: F1 (Hold), F2 (Settle / Hold-Settle), F4 (Send KOT)
+  useEffect(() => {
+    if (section !== 'pos' || holdSettleOrder) return undefined;
+    const onKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === 'F1') {
+        evt.preventDefault();
+        if (posCart.length > 0) void submitAdminPos('hold');
+      } else if (evt.key === 'F2') {
+        evt.preventDefault();
+        if (posCart.length > 0) {
+          void submitAdminPos('settle');
+        } else if (heldOrders.length > 0) {
+          setHoldSettleOrder(heldOrders[0]!);
+        }
+      } else if (evt.key === 'F4') {
+        evt.preventDefault();
+        if (posCart.length > 0) void submitAdminPos('kot');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [section, holdSettleOrder, posCart.length, heldOrders, submitAdminPos]);
 
   const handleOrderAction = async (
     order: OrderRecord,
@@ -422,112 +1084,355 @@ export function AdminPanel({
     [orders],
   );
 
+  const filteredPosMenu = useMemo(() => {
+    const q = debouncedPosSearch.trim().toLowerCase();
+    return menu
+      .filter((m) => (!q ? true : m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q)))
+      .slice(0, 60);
+  }, [menu, debouncedPosSearch]);
+
   const filteredHubOrders = useMemo(() => {
-    const q = ordersSearch.trim().toLowerCase();
+    const q = debouncedOrdersSearch.trim().toLowerCase();
     return orders.filter((o) => {
       const st = String(o.status || '').toLowerCase();
       const tk = String(o.ticket_status || '').toUpperCase();
       const isHold = st === 'hold' || tk === 'HOLD';
       const isClosed =
         tk === 'CLOSED' || st === 'delivered' || st === 'cancelled' || o.payment_status === 'paid';
+      if (ordersSubTab === 'pending' && st !== 'pending') return false;
       if (ordersSubTab === 'hold' && !isHold) return false;
       if (ordersSubTab === 'closed' && !isClosed) return false;
       if (ordersSubTab === 'live' && (isHold || isClosed)) return false;
       if (!q) return true;
       return (
         String(o.order_number || '').includes(q) ||
+        String(o.invoice_number || '').toLowerCase().includes(q) ||
         String(o.customer_name || '').toLowerCase().includes(q) ||
         String(o.customer_phone || '').includes(q)
       );
     });
-  }, [orders, ordersSubTab, ordersSearch]);
+  }, [orders, ordersSubTab, debouncedOrdersSearch]);
 
-  return (
-    <div className="min-h-screen bg-[#FAF8F5] text-stone-900 flex flex-col lg:flex-row">
-      {/* Sidebar (11 Pruned Sections) */}
-      <aside className="lg:w-64 shrink-0 bg-[#1C1917] text-white flex flex-col border-b lg:border-b-0 lg:border-r border-white/10">
-        <div className="p-4 border-b border-white/10 flex items-center justify-between">
-          <div>
-            <h1 className="text-sm font-extrabold tracking-tight text-amber-400">
-              LIMRA Admin Hub
-            </h1>
-            <p className="text-[11px] text-stone-400 uppercase font-bold">{access.role}</p>
+  useEffect(() => {
+    setOrdersPage(1);
+  }, [ordersSubTab, debouncedOrdersSearch]);
+
+  const totalHubPages = Math.max(1, Math.ceil(filteredHubOrders.length / ORDERS_HUB_PAGE_SIZE));
+  const paginatedHubOrders = useMemo(() => {
+    const safePage = Math.min(ordersPage, totalHubPages);
+    const start = (safePage - 1) * ORDERS_HUB_PAGE_SIZE;
+    return filteredHubOrders.slice(start, start + ORDERS_HUB_PAGE_SIZE);
+  }, [filteredHubOrders, ordersPage, totalHubPages]);
+
+  const isChildActive = (child: SidebarChildDef): boolean => {
+    const t = child.target;
+    if (t.section === 'reports') {
+      return section === 'reports' && reportsTab === t.reportsTab;
+    }
+    if (t.section === 'stock') {
+      return section === 'stock' && stockTab === t.stockTab;
+    }
+    if (t.section === 'menu') {
+      if (section !== 'menu') return false;
+      if (t.menuTab === 'dishes') return menuTab === 'dishes';
+      return menuTab !== 'dishes';
+    }
+    if (t.section === 'website') {
+      if (section !== 'website') return false;
+      if (t.websiteTab === 'blocks') return websiteTab === 'blocks' || websiteTab === 'sections';
+      return websiteTab === t.websiteTab;
+    }
+    if (t.section === 'blog') {
+      return (
+        section === 'blog' ||
+        (section === 'website' && (websiteTab === 'story' || websiteTab === 'gallery'))
+      );
+    }
+    if (t.section === 'orders') {
+      return section === 'orders' || section === 'online';
+    }
+    if (t.section === 'system_health') {
+      return section === 'system_health' || section === 'settings';
+    }
+    return section === t.section;
+  };
+
+  const activePageTitle = useMemo(() => {
+    if (section === 'overview') return 'Executive Dashboard';
+    for (const grp of SIDEBAR_GROUPS) {
+      const hit = grp.children.find((c) => isChildActive(c));
+      if (hit) return hit.label;
+    }
+    return 'Executive Dashboard';
+  }, [section, reportsTab, stockTab, menuTab, websiteTab]);
+
+  const getBadgeCount = (key?: 'pending' | 'hold' | 'lowStock'): number => {
+    if (key === 'pending') return dashboardMetrics.pending;
+    if (key === 'hold') return dashboardMetrics.hold;
+    if (key === 'lowStock') return lowStockCount;
+    return 0;
+  };
+
+  const renderSidebarContent = (compactRail: boolean) => (
+    <>
+      {/* Calm Minimal Brand Header */}
+      <div className="h-14 px-4 border-b border-slate-200/70 flex items-center justify-between gap-2 shrink-0">
+        {!compactRail && (
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-[#0c831f] text-white font-display font-bold text-xs flex items-center justify-center shrink-0">
+              L
+            </div>
+            <div className="min-w-0 leading-tight">
+              <h1 className="font-display text-sm font-semibold tracking-tight text-slate-900 truncate">
+                LIMRA
+              </h1>
+              <p className="text-[11px] text-slate-400 capitalize truncate">{access.role}</p>
+            </div>
           </div>
+        )}
+        <button
+          type="button"
+          onClick={() => setSidebarCollapsed((c) => !c)}
+          aria-label={compactRail ? 'Expand sidebar' : 'Collapse sidebar'}
+          className="hidden lg:inline-flex p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer mx-auto lg:mx-0 transition-colors"
+        >
+          {compactRail ? (
+            <PanelLeftOpen className="w-4 h-4" />
+          ) : (
+            <PanelLeftClose className="w-4 h-4" />
+          )}
+        </button>
+      </div>
+
+      {/* Serene Minimal Accordion Nav */}
+      <nav className="px-3 py-4 flex-1 overflow-y-auto space-y-1" aria-label="Admin Navigation">
+        {/* Top-Level Executive Dashboard */}
+        <button
+          type="button"
+          title="Executive Dashboard"
+          onClick={() => navigateTarget({ section: 'overview' })}
+          className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-lg text-[13px] transition-colors text-left cursor-pointer ${
+            compactRail ? 'justify-center px-2' : ''
+          } ${
+            section === 'overview'
+              ? 'bg-emerald-50/80 text-[#0c831f] font-semibold border-l-2 border-[#0c831f]'
+              : 'font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+          }`}
+        >
+          <LayoutDashboard className="w-4 h-4 shrink-0" />
+          {!compactRail && <span className="truncate">Executive Dashboard</span>}
+        </button>
+
+        <div className="pt-2 space-y-1">
+          {SIDEBAR_GROUPS.map((group) => {
+            const GroupIcon = group.icon;
+            const isOpen = Boolean(openGroups[group.id]);
+            const hasActiveChild = group.children.some((c) => isChildActive(c));
+
+            if (compactRail) {
+              return (
+                <button
+                  key={group.id}
+                  type="button"
+                  title={group.label}
+                  onClick={() => {
+                    setSidebarCollapsed(false);
+                    setOpenGroups((prev) => ({ ...prev, [group.id]: true }));
+                    navigateTarget(group.children[0]!.target);
+                  }}
+                  className={`w-full flex items-center justify-center p-2.5 rounded-lg transition-colors cursor-pointer ${
+                    hasActiveChild
+                      ? 'bg-emerald-50/80 text-[#0c831f]'
+                      : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'
+                  }`}
+                >
+                  <GroupIcon className="w-4 h-4 shrink-0" />
+                </button>
+              );
+            }
+
+            return (
+              <div key={group.id} className="pt-1">
+                <button
+                  type="button"
+                  onClick={() => toggleGroup(group.id)}
+                  aria-expanded={isOpen}
+                  className="w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg text-[11px] font-semibold uppercase tracking-wider text-slate-400 hover:text-slate-700 transition-colors text-left cursor-pointer"
+                >
+                  <span className="truncate">{group.label}</span>
+                  <ChevronDown
+                    className={`w-3.5 h-3.5 shrink-0 text-slate-400 transition-transform duration-150 ${
+                      isOpen ? 'rotate-180 text-slate-600' : ''
+                    }`}
+                  />
+                </button>
+
+                {isOpen && (
+                  <div className="mt-0.5 space-y-0.5">
+                    {group.children.map((child) => {
+                      const ChildIcon = child.icon;
+                      const active = isChildActive(child);
+                      const badgeCount = getBadgeCount(child.badgeKey);
+                      return (
+                        <button
+                          key={child.id}
+                          type="button"
+                          onClick={() => navigateTarget(child.target)}
+                          className={`w-full flex items-center justify-between gap-2 px-3 py-2 rounded-lg text-[13px] transition-colors text-left cursor-pointer ${
+                            active
+                              ? 'bg-emerald-50/80 text-[#0c831f] font-semibold border-l-2 border-[#0c831f]'
+                              : 'font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <ChildIcon
+                              className={`w-4 h-4 shrink-0 ${
+                                active ? 'text-[#0c831f]' : 'text-slate-400'
+                              }`}
+                            />
+                            <span className="truncate">{child.label}</span>
+                          </span>
+                          {badgeCount > 0 && (
+                            <span
+                              className={`text-[11px] font-semibold tabular-nums ${
+                                child.badgeKey === 'lowStock' || child.badgeKey === 'pending'
+                                  ? 'text-red-600'
+                                  : 'text-[#0c831f]'
+                              }`}
+                            >
+                              {badgeCount}
+                            </span>
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </nav>
+
+      {/* Quiet Minimal Footer */}
+      <div className="px-3 py-3 border-t border-slate-200/70 space-y-1">
+        {!compactRail && (
           <button
             type="button"
             onClick={() => navigate('/cashier')}
-            className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-bold cursor-pointer"
+            className="w-full py-2 px-3 rounded-lg text-[13px] font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 inline-flex items-center gap-2.5 cursor-pointer transition-colors"
           >
-            /cashier
+            <Receipt className="w-4 h-4 text-slate-400 shrink-0" />
+            <span>Cashier POS</span>
           </button>
-        </div>
-
-        <nav className="p-2 flex lg:flex-col gap-1 overflow-x-auto flex-1">
-          {SECTIONS.map((s) => {
-            const Icon = s.icon;
-            const active = section === s.key;
-            return (
-              <button
-                key={s.key}
-                type="button"
-                onClick={() => setSection(s.key)}
-                className={`shrink-0 flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-xs font-bold transition-colors text-left cursor-pointer ${
-                  active
-                    ? 'bg-[#C8860A] text-white'
-                    : 'text-stone-300 hover:bg-white/10 hover:text-white'
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{s.label}</span>
-              </button>
-            );
-          })}
-        </nav>
-
-        <div className="p-3 border-t border-white/10 space-y-2">
-          <button
-            type="button"
-            onClick={() => void handleToggleStoreOnline()}
-            className={`w-full py-2 px-3 rounded-xl text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer ${
-              storeOpen
-                ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40'
-                : 'bg-red-600/20 text-red-300 border border-red-500/40'
+        )}
+        <button
+          type="button"
+          onClick={() => void handleToggleStoreOnline()}
+          title={`Store: ${storeOpen ? 'Open' : 'Paused'}`}
+          className={`w-full py-2 px-3 rounded-lg text-[13px] font-medium hover:bg-slate-50 inline-flex items-center gap-2.5 cursor-pointer transition-colors ${
+            compactRail ? 'justify-center px-2' : ''
+          } ${storeOpen ? 'text-slate-700' : 'text-red-600'}`}
+        >
+          <span
+            className={`w-2 h-2 rounded-full shrink-0 ${
+              storeOpen ? 'bg-[#0c831f]' : 'bg-red-500'
             }`}
-          >
-            <Power className="w-3.5 h-3.5" />
-            Store: {storeOpen ? 'OPEN Online' : 'PAUSED'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void signOut().then(() => navigate('/admin-login'))}
-            className="w-full py-2 px-3 rounded-xl bg-white/10 hover:bg-red-600/80 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
-          >
-            <LogOut className="w-3.5 h-3.5" />
-            Sign Out
-          </button>
-        </div>
+          />
+          {!compactRail && <span>{storeOpen ? 'Store Open' : 'Store Paused'}</span>}
+        </button>
+        <button
+          type="button"
+          onClick={() => void signOut().then(() => navigate('/admin-login'))}
+          title="Sign Out"
+          className={`w-full py-2 px-3 rounded-lg text-[13px] font-medium text-slate-500 hover:bg-slate-50 hover:text-red-600 inline-flex items-center gap-2.5 cursor-pointer transition-colors ${
+            compactRail ? 'justify-center px-2' : ''
+          }`}
+        >
+          <LogOut className="w-4 h-4 shrink-0" />
+          {!compactRail && <span>Sign Out</span>}
+        </button>
+      </div>
+    </>
+  );
+
+  return (
+    <div className="min-h-screen bg-[#f8fafc] text-slate-900 flex flex-col lg:flex-row scroll-smooth">
+      {/* Calm Desktop Sidebar (w-60) */}
+      <aside
+        className={`hidden lg:flex shrink-0 bg-white text-slate-900 flex-col border-r border-slate-200/70 sticky top-0 h-screen transition-all duration-200 ${
+          sidebarCollapsed ? 'w-[64px]' : 'w-60'
+        }`}
+      >
+        {renderSidebarContent(sidebarCollapsed)}
       </aside>
 
-      {/* Main Content */}
-      <div className="flex-1 flex flex-col min-w-0">
-        <header className="bg-white border-b border-[#E7E0D6] px-5 py-3 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 className="text-base font-extrabold text-stone-900">
-              {SECTIONS.find((s) => s.key === section)?.label}
+      {/* Mobile Slide-Over Drawer */}
+      {mobileNavOpen && (
+        <div className="fixed inset-0 z-50 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-slate-950/40 backdrop-blur-xs"
+            onClick={() => setMobileNavOpen(false)}
+          />
+          <aside className="relative z-10 w-64 max-w-[85vw] bg-white text-slate-900 flex flex-col h-full shadow-xl border-r border-slate-200/70">
+            <div className="flex justify-end px-3 py-2 border-b border-slate-200/70">
+              <button
+                type="button"
+                onClick={() => setMobileNavOpen(false)}
+                aria-label="Close navigation menu"
+                className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {renderSidebarContent(false)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div ref={mainContentRef} className="flex-1 flex flex-col min-w-0">
+        {/* Minimalist Single-Line Top Bar (h-14) */}
+        <header className="h-14 bg-white border-b border-slate-200/70 px-5 sm:px-7 flex items-center justify-between gap-3 sticky top-0 z-30 shrink-0">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen(true)}
+              aria-label="Open admin navigation"
+              className="lg:hidden p-1.5 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <h2 className="text-base font-semibold text-slate-900 truncate tracking-tight">
+              {activePageTitle}
             </h2>
-            <p className="text-xs text-stone-500">
-              {access.email} · POS Terminal: {posHeartbeatOnline ? 'Online' : 'Standby'} · SAC{' '}
-              {SAC_RESTAURANT_SERVICE}
-            </p>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-3 shrink-0">
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs font-medium text-slate-500">
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  posHeartbeatOnline ? 'bg-[#0c831f]' : 'bg-amber-400'
+                }`}
+              />
+              {posHeartbeatOnline ? 'POS Online' : 'POS Standby'}
+            </span>
             <button
               type="button"
               onClick={() => void refreshAll()}
-              className="px-3 py-1.5 rounded-xl border border-stone-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              aria-label="Refresh data"
+              title="Refresh data"
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 hover:bg-slate-100 cursor-pointer transition-colors"
             >
-              <RefreshCw className="w-3.5 h-3.5" />
-              Refresh
+              <RefreshCw className={`w-4 h-4 ${loadingOrders ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTarget({ section: 'pos' })}
+              className="px-3 py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              New Bill
             </button>
           </div>
         </header>
@@ -535,197 +1440,565 @@ export function AdminPanel({
         {toast && (
           <div
             role="status"
-            className={`fixed bottom-4 right-4 z-50 px-4 py-3 rounded-xl shadow-lg text-xs font-bold ${
+            className={`fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-xl shadow-lg text-xs font-medium ${
               toast.kind === 'error'
                 ? 'bg-red-600 text-white'
                 : toast.kind === 'success'
-                  ? 'bg-emerald-700 text-white'
-                  : 'bg-stone-900 text-white'
+                  ? 'bg-[#0c831f] text-white'
+                  : 'bg-slate-900 text-white'
             }`}
           >
             {toast.msg}
           </div>
         )}
 
-        <main className="flex-1 p-5 space-y-5 max-w-[1440px] w-full mx-auto">
-          {/* 1. Dashboard Overview */}
+        <main className="flex-1 p-5 sm:p-7 space-y-6 max-w-[1400px] w-full mx-auto limra-page-enter">
+          {/* 1. EXECUTIVE DASHBOARD */}
           {section === 'overview' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4">
-                  <p className="text-[11px] font-bold uppercase text-stone-500">Today Revenue</p>
-                  <p className="text-2xl font-black text-stone-900 mt-1 tabular-nums">
-                    {formatRupee(todayMetrics.revenue)}
-                  </p>
+            <div className="space-y-6">
+              {loadingOrders && orders.length === 0 ? (
+                <KpiGridSkeleton count={6} columnsClassName="grid-cols-2 md:grid-cols-3 xl:grid-cols-6" />
+              ) : (
+                <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-4">
+                  <button
+                    type="button"
+                    onClick={() => navigateTarget({ section: 'reports', reportsTab: 'sales' })}
+                    className="bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-slate-500">Today Revenue</p>
+                    <p className="text-2xl font-semibold tracking-tight text-slate-900 tabular-nums mt-2">
+                      {formatRupee(dashboardMetrics.revenue)}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">Incl. 5% GST</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTarget({ section: 'orders' })}
+                    className="bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-slate-500">Today Orders</p>
+                    <p className="text-2xl font-semibold tracking-tight text-slate-900 tabular-nums mt-2">
+                      {dashboardMetrics.count}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">{orders.length} loaded</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTarget({ section: 'reports', reportsTab: 'gst' })}
+                    className="bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-slate-500">GST Collected</p>
+                    <p className="text-2xl font-semibold tracking-tight text-slate-900 tabular-nums mt-2">
+                      {formatRupee(dashboardMetrics.gstCollected)}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">SAC {SAC_RESTAURANT_SERVICE}</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrdersSubTab('pending');
+                      navigateTarget({ section: 'orders' });
+                    }}
+                    className="bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-slate-500">Pending Online</p>
+                    <p
+                      className={`text-2xl font-semibold tracking-tight tabular-nums mt-2 ${
+                        dashboardMetrics.pending > 0 ? 'text-red-600' : 'text-slate-900'
+                      }`}
+                    >
+                      {dashboardMetrics.pending}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">Awaiting accept</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrdersSubTab('hold');
+                      navigateTarget({ section: 'orders' });
+                    }}
+                    className="bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-slate-500">Held Bills</p>
+                    <p className="text-2xl font-semibold tracking-tight text-slate-900 tabular-nums mt-2">
+                      {dashboardMetrics.hold}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">Open tables</p>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => navigateTarget({ section: 'stock', stockTab: 'valuation' })}
+                    className="bg-white border border-slate-200/80 hover:border-slate-300 rounded-xl p-5 text-left transition-colors cursor-pointer"
+                  >
+                    <p className="text-xs font-medium text-slate-500">Low Stock</p>
+                    <p
+                      className={`text-2xl font-semibold tracking-tight tabular-nums mt-2 ${
+                        lowStockCount > 0 ? 'text-red-600' : 'text-slate-900'
+                      }`}
+                    >
+                      {lowStockCount}
+                    </p>
+                    <p className="text-[11px] text-slate-400 mt-1">Reorder alerts</p>
+                  </button>
                 </div>
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4">
-                  <p className="text-[11px] font-bold uppercase text-stone-500">Today Orders</p>
-                  <p className="text-2xl font-black text-stone-900 mt-1 tabular-nums">
-                    {todayMetrics.count}
-                  </p>
+              )}
+
+              {/* Top Movers & Channel Split */}
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                <div className="lg:col-span-7 bg-white border border-slate-200/80 rounded-xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">Top Movers</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">
+                        Best-selling dishes across active orders
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'reports', reportsTab: 'items' })}
+                      className="text-xs font-semibold text-[#0c831f] hover:underline cursor-pointer"
+                    >
+                      View all →
+                    </button>
+                  </div>
+                  <div className="divide-y divide-slate-100">
+                    {dashboardMetrics.topMovers.map((item, idx) => (
+                      <div
+                        key={item.name}
+                        className="py-3 flex items-center justify-between gap-4 text-xs"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="text-[11px] font-medium text-slate-400 w-4 tabular-nums">
+                            {idx + 1}
+                          </span>
+                          <span className="font-medium text-slate-800 truncate">{item.name}</span>
+                        </div>
+                        <div className="flex items-center gap-5 shrink-0 tabular-nums">
+                          <span className="text-slate-500">{item.qty} sold</span>
+                          <span className="font-semibold text-slate-900 w-20 text-right">
+                            {formatRupee(item.revenue)}
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                    {dashboardMetrics.topMovers.length === 0 && (
+                      <p className="py-8 text-center text-xs text-slate-400">
+                        No dish sales recorded yet.
+                      </p>
+                    )}
+                  </div>
                 </div>
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4">
-                  <p className="text-[11px] font-bold uppercase text-stone-500">Pending Online</p>
-                  <p className="text-2xl font-black text-amber-700 mt-1 tabular-nums">
-                    {todayMetrics.pending}
-                  </p>
-                </div>
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4">
-                  <p className="text-[11px] font-bold uppercase text-stone-500">Held Bills</p>
-                  <p className="text-2xl font-black text-stone-900 mt-1 tabular-nums">
-                    {todayMetrics.hold}
-                  </p>
+
+                <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">Channel Split</h3>
+                      <p className="text-xs text-slate-400 mt-0.5">Revenue by order source</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'reports', reportsTab: 'sales' })}
+                      className="text-xs font-semibold text-[#0c831f] hover:underline cursor-pointer"
+                    >
+                      Sales report →
+                    </button>
+                  </div>
+                  <div className="space-y-4 pt-1">
+                    {dashboardMetrics.channelList.map((ch) => (
+                      <div key={ch.label} className="space-y-1.5">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-medium text-slate-700">{ch.label}</span>
+                          <span className="tabular-nums text-slate-500">
+                            {ch.count} ·{' '}
+                            <span className="font-semibold text-slate-900">
+                              {formatRupee(ch.revenue)}
+                            </span>{' '}
+                            ({ch.pct}%)
+                          </span>
+                        </div>
+                        <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-[#0c831f] transition-all duration-300"
+                            style={{ width: `${Math.max(ch.pct, ch.count > 0 ? 3 : 0)}%` }}
+                          />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
                 </div>
               </div>
 
-              <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4 flex flex-wrap gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSection('pos')}
-                  className="px-4 py-2 rounded-xl bg-[#C8860A] text-white text-xs font-extrabold cursor-pointer"
-                >
-                  Open POS Counter
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection('orders')}
-                  className="px-4 py-2 rounded-xl border border-stone-300 text-xs font-bold cursor-pointer"
-                >
-                  Review Orders Hub
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection('rbac')}
-                  className="px-4 py-2 rounded-xl border border-stone-300 text-xs font-bold cursor-pointer"
-                >
-                  Manage 18 Cashier Toggles
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSection('stock')}
-                  className="px-4 py-2 rounded-xl border border-stone-300 text-xs font-bold cursor-pointer"
-                >
-                  Godown Stock Ledger
-                </button>
+              {/* Quiet Quick Navigation Row */}
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+                <div className="bg-white border border-slate-200/80 rounded-xl p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      Counter
+                    </p>
+                    <h3 className="text-sm font-semibold text-slate-900 mt-1">
+                      POS Billing &amp; Tables
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Fast checkout, running-table lock, KOT routing &amp; 19-table floor plan.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'pos' })}
+                      className="px-3 py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white font-semibold cursor-pointer transition-colors"
+                    >
+                      Open POS
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'tables' })}
+                      className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Tables (19)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200/80 rounded-xl p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      Storefront
+                    </p>
+                    <h3 className="text-sm font-semibold text-slate-900 mt-1">
+                      Menu &amp; Website CMS
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Manage live dish photos, inline prices, combos &amp; all 27 section blocks.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'menu', menuTab: 'dishes' })}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                    >
+                      Menu Studio
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'website', websiteTab: 'blocks' })}
+                      className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Website CMS
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200/80 rounded-xl p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      Godown
+                    </p>
+                    <h3 className="text-sm font-semibold text-slate-900 mt-1">
+                      Inventory &amp; FIFO Stock
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Record purchases, kitchen issues, par alerts &amp; live FIFO valuation.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'stock', stockTab: 'in' })}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                    >
+                      Stock IN
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'stock', stockTab: 'ledger' })}
+                      className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      FIFO Ledger
+                    </button>
+                  </div>
+                </div>
+
+                <div className="bg-white border border-slate-200/80 rounded-xl p-5 flex flex-col justify-between gap-4">
+                  <div>
+                    <p className="text-[11px] font-medium uppercase tracking-wider text-slate-400">
+                      Operations
+                    </p>
+                    <h3 className="text-sm font-semibold text-slate-900 mt-1">
+                      Fleet, Printer &amp; RBAC
+                    </h3>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Rider GPS, Egra distance rules, 58/80mm thermal receipts &amp; permissions.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'delivery_control' })}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
+                    >
+                      Delivery Fleet
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigateTarget({ section: 'printer' })}
+                      className="font-medium text-slate-600 hover:text-slate-900 cursor-pointer"
+                    >
+                      Printer Studio
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
 
-          {/* 2. POS Billing Workstation */}
+          {/* 2. POS BILLING COUNTER (with Running-Table Lock) */}
           {section === 'pos' && (
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
-              <div className="lg:col-span-7 space-y-3">
-                <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3 relative">
-                  <Search className="w-4 h-4 text-stone-400 absolute left-6 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    value={posSearch}
-                    onChange={(e) => setPosSearch(e.target.value)}
-                    placeholder="Search menu item…"
-                    className="w-full pl-9 pr-3 py-2 rounded-xl border border-stone-300 text-xs"
-                  />
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-7 space-y-4">
+                <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="relative flex-1 min-w-[200px]">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={posSearch}
+                      onChange={(e) => setPosSearch(e.target.value)}
+                      placeholder="Search menu item or category…"
+                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#0c831f]"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updatePosConfig({
+                          show_item_pictures: !posConfig.show_item_pictures,
+                        })
+                      }
+                      className={`px-3 py-1.5 rounded-lg border font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                        posConfig.show_item_pictures
+                          ? 'bg-emerald-50/80 border-emerald-200 text-[#0c831f]'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <ImageIcon className="w-3.5 h-3.5" />
+                      Pictures: {posConfig.show_item_pictures ? 'ON' : 'OFF'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void updatePosConfig({
+                          grid_density:
+                            posConfig.grid_density === 'compact' ? 'comfortable' : 'compact',
+                        })
+                      }
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      {posConfig.grid_density === 'compact' ? (
+                        <>
+                          <List className="w-3.5 h-3.5" /> Compact
+                        </>
+                      ) : (
+                        <>
+                          <LayoutGrid className="w-3.5 h-3.5" /> Card Grid
+                        </>
+                      )}
+                    </button>
+                  </div>
                 </div>
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                  {menu
-                    .filter((m) =>
-                      !posSearch.trim()
-                        ? true
-                        : m.name.toLowerCase().includes(posSearch.trim().toLowerCase()),
-                    )
-                    .slice(0, 48)
-                    .map((item) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        disabled={!item.available}
-                        onClick={() =>
-                          setPosCart((prev) => {
-                            const ex = prev.find((c) => c.id === item.id);
-                            if (ex) {
-                              return prev.map((c) =>
-                                c.id === item.id ? { ...c, qty: c.qty + 1 } : c,
-                              );
-                            }
-                            return [
-                              ...prev,
-                              {
-                                id: item.id,
-                                name: item.name,
-                                price: Number(item.price),
-                                qty: 1,
-                                gst_applicable: item.gst_applicable !== false,
-                              },
-                            ];
-                          })
-                        }
-                        className="text-left p-3 rounded-2xl bg-white border border-[#E7E0D6] hover:border-[#C8860A] disabled:opacity-50 cursor-pointer"
-                      >
-                        <p className="text-xs font-extrabold text-stone-900 line-clamp-2">
-                          {item.name}
+
+                <div
+                  className={
+                    posConfig.grid_density === 'compact'
+                      ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5'
+                      : 'grid grid-cols-2 sm:grid-cols-3 gap-3'
+                  }
+                >
+                  {filteredPosMenu.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={!item.available}
+                      onClick={() =>
+                        setPosCart((prev) => {
+                          const ex = prev.find((c) => c.id === item.id);
+                          if (ex) {
+                            return prev.map((c) =>
+                              c.id === item.id ? { ...c, qty: c.qty + 1 } : c,
+                            );
+                          }
+                          return [
+                            ...prev,
+                            {
+                              id: item.id,
+                              name: item.name,
+                              price: Number(item.price),
+                              qty: 1,
+                              gst_applicable: item.gst_applicable !== false,
+                            },
+                          ];
+                        })
+                      }
+                      className={`text-left rounded-xl bg-white border border-slate-200/80 hover:border-[#0c831f] disabled:opacity-45 cursor-pointer transition-colors overflow-hidden ${
+                        posConfig.grid_density === 'compact' ? 'p-2.5' : 'p-3'
+                      }`}
+                    >
+                      {posConfig.show_item_pictures && (
+                        <div
+                          className={`w-full rounded-lg bg-slate-100 overflow-hidden mb-2 ${
+                            posConfig.grid_density === 'compact' ? 'aspect-[16/9]' : 'aspect-[4/3]'
+                          }`}
+                        >
+                          <img
+                            src={item.image || MISSING_ITEM_PLACEHOLDER_URL}
+                            alt={item.name}
+                            loading="lazy"
+                            onError={(e) => {
+                              (e.currentTarget as HTMLImageElement).src =
+                                MISSING_ITEM_PLACEHOLDER_URL;
+                            }}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                      )}
+                      <p className="text-xs font-semibold text-slate-900 line-clamp-2">
+                        {item.name}
+                      </p>
+                      <div className="flex items-center justify-between mt-1">
+                        <p className="text-sm font-semibold text-[#0c831f] tabular-nums">
+                          ₹{item.price}
                         </p>
-                        <p className="text-sm font-black text-[#A16207] mt-1">₹{item.price}</p>
-                      </button>
-                    ))}
+                        {!item.available && (
+                          <span className="text-[10px] font-medium text-red-600">OOS</span>
+                        )}
+                      </div>
+                    </button>
+                  ))}
                 </div>
               </div>
 
-              <div className="lg:col-span-5 bg-white border border-[#E7E0D6] rounded-2xl p-4 space-y-3">
-                <h3 className="text-sm font-extrabold text-stone-900 flex items-center gap-2">
-                  <ShoppingBag className="w-4 h-4 text-[#C8860A]" />
-                  Admin POS Cart ({posCart.length})
-                </h3>
+              <div className="lg:col-span-5 bg-white border border-slate-200/80 rounded-xl p-5 space-y-4 sticky top-20">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-sm font-semibold text-slate-900">
+                    Current Bill ({posCart.length})
+                  </h3>
+                  <span className="text-[11px] font-mono text-slate-400">
+                    F1 Hold · F2 Settle · F4 KOT
+                  </span>
+                </div>
+
                 <div className="grid grid-cols-3 gap-1.5 text-xs">
                   {(['dine_in', 'takeaway', 'delivery'] as const).map((t) => (
                     <button
                       key={t}
                       type="button"
                       onClick={() => setPosType(t)}
-                      className={`py-1.5 rounded-xl font-bold border capitalize cursor-pointer ${
+                      className={`py-2 rounded-lg font-medium border capitalize cursor-pointer transition-colors ${
                         posType === t
-                          ? 'bg-[#FEF8EE] border-[#C8860A] text-[#A16207]'
-                          : 'bg-stone-50 border-stone-200'
+                          ? 'bg-emerald-50/80 border-[#0c831f] text-[#0c831f] font-semibold'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
                       }`}
                     >
                       {t.replace('_', ' ')}
                     </button>
                   ))}
                 </div>
+
+                {/* Running-Table Lock Selector (Tables 1..19) */}
                 {posType === 'dine_in' && (
-                  <select
-                    value={posTable}
-                    onChange={(e) => setPosTable(Number(e.target.value))}
-                    className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-bold bg-white"
-                  >
-                    {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => (
-                      <option key={n} value={n}>
-                        Table {n}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-slate-600">
+                        Select Available Table
+                        {posTable !== '' && (
+                          <span className="ml-1.5 font-semibold text-[#0c831f]">
+                            · Table T{posTable}
+                          </span>
+                        )}
+                      </span>
+                      <span className="text-slate-400">
+                        {runningTableNumbers.size} Running ·{' '}
+                        {TABLE_COUNT - runningTableNumbers.size} Free
+                      </span>
+                    </div>
+                    <div
+                      className="grid grid-cols-5 gap-1.5"
+                      role="group"
+                      aria-label="Dine-in table selector"
+                    >
+                      {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => {
+                        const isRunning = runningTableNumbers.has(n);
+                        const isSelected = posTable === n && !isRunning;
+                        return (
+                          <button
+                            key={n}
+                            type="button"
+                            disabled={isRunning}
+                            aria-disabled={isRunning}
+                            title={
+                              isRunning
+                                ? `Table T${n} is currently running — settle from Held Bills or Tables first`
+                                : `Select Table T${n}`
+                            }
+                            onClick={() => {
+                              if (!isRunning) setPosTable(n);
+                            }}
+                            className={`py-1.5 px-1 rounded-lg border text-center transition-colors ${
+                              isRunning
+                                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-70'
+                                : isSelected
+                                  ? 'bg-emerald-50 border-[#0c831f] text-[#0c831f] font-semibold cursor-pointer'
+                                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-400 cursor-pointer'
+                            }`}
+                          >
+                            <div className="text-[11px] font-semibold leading-tight">T{n}</div>
+                            {isRunning && (
+                              <div className="text-[9px] font-medium text-slate-400 leading-tight">
+                                Running
+                              </div>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {runningTableNumbers.size > 0 && (
+                      <p className="text-[11px] text-slate-400">
+                        Running tables are locked until settled or cancelled in Held Bills / Tables.
+                      </p>
+                    )}
+                  </div>
                 )}
+
                 <div className="grid grid-cols-2 gap-2">
                   <input
                     type="text"
                     value={posCustName}
                     onChange={(e) => setPosCustName(e.target.value)}
                     placeholder="Guest Name"
-                    className="px-3 py-1.5 rounded-xl border border-stone-300 text-xs"
+                    className="px-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#0c831f]"
                   />
                   <input
                     type="tel"
                     value={posCustPhone}
                     onChange={(e) => setPosCustPhone(e.target.value)}
                     placeholder="Phone"
-                    className="px-3 py-1.5 rounded-xl border border-stone-300 text-xs"
+                    className="px-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#0c831f]"
                   />
                 </div>
-                <div className="max-h-52 overflow-y-auto divide-y divide-stone-100 border border-stone-200 rounded-xl">
+
+                <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 border border-slate-200/80 rounded-lg">
                   {posCart.map((c) => (
-                    <div key={c.id} className="p-2 flex items-center justify-between text-xs">
-                      <span className="font-semibold">
-                        {c.name} (₹{c.price})
+                    <div key={c.id} className="px-3 py-2 flex items-center justify-between text-xs">
+                      <span className="font-medium text-slate-800 truncate pr-2">
+                        {c.name} <span className="text-slate-400">₹{c.price}</span>
                       </span>
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
                           onClick={() =>
@@ -735,11 +2008,13 @@ export function AdminPanel({
                                 .filter((x) => x.qty > 0),
                             )
                           }
-                          className="w-6 h-6 rounded bg-stone-100 font-bold cursor-pointer"
+                          className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 font-semibold cursor-pointer"
                         >
                           −
                         </button>
-                        <span className="font-bold">{c.qty}</span>
+                        <span className="font-semibold text-slate-900 w-5 text-center tabular-nums">
+                          {c.qty}
+                        </span>
                         <button
                           type="button"
                           onClick={() =>
@@ -747,7 +2022,7 @@ export function AdminPanel({
                               prev.map((x) => (x.id === c.id ? { ...x, qty: x.qty + 1 } : x)),
                             )
                           }
-                          className="w-6 h-6 rounded bg-stone-100 font-bold cursor-pointer"
+                          className="w-6 h-6 rounded-md bg-slate-100 hover:bg-slate-200 font-semibold cursor-pointer"
                         >
                           +
                         </button>
@@ -755,13 +2030,16 @@ export function AdminPanel({
                     </div>
                   ))}
                   {posCart.length === 0 && (
-                    <p className="p-5 text-center text-xs text-stone-400">Cart is empty.</p>
+                    <p className="p-6 text-center text-xs text-slate-400">
+                      Select dishes from the menu to start billing.
+                    </p>
                   )}
                 </div>
+
                 <select
                   value={posPayMethod}
                   onChange={(e) => setPosPayMethod(e.target.value as HoldSettlePaymentMethod)}
-                  className="w-full px-3 py-2 rounded-xl border border-stone-300 text-xs font-bold bg-white"
+                  className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-medium bg-white focus:outline-none focus:border-[#0c831f]"
                 >
                   {HOLD_SETTLE_PAYMENT_METHODS.map((pm) => (
                     <option key={pm} value={pm}>
@@ -769,142 +2047,159 @@ export function AdminPanel({
                     </option>
                   ))}
                 </select>
-                <div className="rounded-xl bg-[#FAF8F5] p-3 text-xs space-y-1">
-                  <div className="flex justify-between">
+
+                <div className="rounded-lg bg-slate-50/80 border border-slate-200/70 p-3.5 text-xs space-y-1.5">
+                  <div className="flex justify-between text-slate-500">
                     <span>Subtotal</span>
-                    <span>{formatRupee(posBilling.subtotal)}</span>
+                    <span className="tabular-nums">{formatRupee(posBilling.subtotal)}</span>
                   </div>
-                  <div className="flex justify-between">
+                  <div className="flex justify-between text-slate-500">
                     <span>GST (5%)</span>
-                    <span>{formatRupee(posBilling.totalGst)}</span>
+                    <span className="tabular-nums">{formatRupee(posBilling.totalGst)}</span>
                   </div>
-                  <div className="flex justify-between font-black text-sm pt-1 border-t border-stone-200">
+                  <div className="flex justify-between font-semibold text-sm text-slate-900 pt-2 border-t border-slate-200/80">
                     <span>Total</span>
-                    <span>{formatBillAmount(posBilling.grandTotal)}</span>
+                    <span className="tabular-nums">{formatBillAmount(posBilling.grandTotal)}</span>
                   </div>
                 </div>
+
                 <div className="grid grid-cols-3 gap-2">
                   <button
                     type="button"
                     disabled={posCart.length === 0 || submittingPos}
                     onClick={() => void submitAdminPos('hold')}
-                    className="py-2 rounded-xl border border-amber-300 bg-amber-50 text-xs font-extrabold cursor-pointer"
+                    className="py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-40"
                   >
-                    Hold
+                    Hold (F1)
                   </button>
                   <button
                     type="button"
                     disabled={posCart.length === 0 || submittingPos}
                     onClick={() => void submitAdminPos('kot')}
-                    className="py-2 rounded-xl border border-stone-300 text-xs font-extrabold cursor-pointer"
+                    className="py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-semibold cursor-pointer disabled:opacity-40"
                   >
-                    KOT
+                    KOT (F4)
                   </button>
                   <button
                     type="button"
                     disabled={posCart.length === 0 || submittingPos}
                     onClick={() => void submitAdminPos('settle')}
-                    className="py-2 rounded-xl bg-[#C8860A] text-white text-xs font-extrabold cursor-pointer"
+                    className="py-2 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer disabled:opacity-40 transition-colors"
                   >
-                    Settle
+                    Settle (F2)
                   </button>
                 </div>
               </div>
             </div>
           )}
 
-          {/* 3. Online Orders Intake */}
-          {section === 'online' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              {onlinePending.map((o) => (
-                <div
-                  key={o.id}
-                  className="bg-white border border-[#E7E0D6] rounded-2xl p-4 space-y-2.5"
-                >
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <span className="font-black text-sm">#{o.order_number || o.id.slice(0, 6)}</span>
-                      <span className="ml-2 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-amber-100 text-amber-900">
-                        {o.status}
-                      </span>
-                      <p className="text-xs text-stone-600 mt-0.5">
-                        {o.customer_name} · {o.customer_phone}
-                      </p>
-                    </div>
-                    <span className="font-black text-base tabular-nums">
-                      {formatBillAmount(o.total_amount || 0)}
-                    </span>
+          {/* 3. LIVE & HOLD ORDERS HUB (also handles legacy #panel=online route) */}
+          {(section === 'orders' || section === 'online') && (
+            <div className="space-y-5">
+              {onlinePending.length > 0 && (
+                <div className="bg-white border border-slate-200/80 rounded-xl p-5 space-y-4">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-sm font-semibold text-slate-900">
+                      Active Online &amp; Kitchen Queue ({onlinePending.length})
+                    </h3>
+                    <span className="text-xs font-medium text-[#0c831f]">Live sync</span>
                   </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {o.status === 'pending' && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleOrderAction(o, { status: 'confirmed' }, 'Accepted order')
-                        }
-                        className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold cursor-pointer"
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+                    {onlinePending.slice(0, 8).map((o) => (
+                      <div
+                        key={o.id}
+                        className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4 space-y-3"
                       >
-                        Accept
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleOrderAction(o, { status: 'preparing' }, 'Preparing')
-                      }
-                      className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Preparing
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleOrderAction(o, { status: 'ready' }, 'Ready')}
-                      className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold cursor-pointer"
-                    >
-                      Ready
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setHoldSettleOrder(o)}
-                      className="px-3 py-1.5 rounded-xl bg-[#C8860A] text-white text-xs font-bold cursor-pointer"
-                    >
-                      Settle
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleVoidOrder(o)}
-                      className="px-3 py-1.5 rounded-xl border border-red-200 text-red-700 text-xs font-bold cursor-pointer"
-                    >
-                      Void
-                    </button>
+                        <div className="flex justify-between items-start gap-2">
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-semibold text-sm text-slate-900">
+                                #{o.order_number || o.id.slice(0, 6)}
+                              </span>
+                              <span className="text-[11px] font-medium uppercase text-amber-700">
+                                {o.status}
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-500 mt-0.5">
+                              {o.customer_name} · {o.customer_phone}
+                            </p>
+                          </div>
+                          <span className="font-semibold text-sm tabular-nums text-slate-900">
+                            {formatBillAmount(o.total_amount || 0)}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap gap-1.5">
+                          {o.status === 'pending' && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleOrderAction(o, { status: 'confirmed' }, 'Accepted order')
+                              }
+                              className="px-3 py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer"
+                            >
+                              Accept
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleOrderAction(o, { status: 'preparing' }, 'Preparing')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                          >
+                            Preparing
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleOrderAction(o, { status: 'ready' }, 'Ready')
+                            }
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                          >
+                            Ready
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setHoldSettleOrder(o)}
+                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
+                          >
+                            Settle
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleVoidOrder(o)}
+                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-red-600 text-xs font-medium cursor-pointer"
+                          >
+                            Void
+                          </button>
+                        </div>
+                      </div>
+                    ))}
                   </div>
-                </div>
-              ))}
-              {onlinePending.length === 0 && (
-                <div className="col-span-full bg-white border border-[#E7E0D6] rounded-2xl p-8 text-center text-xs text-stone-500">
-                  No pending online orders.
                 </div>
               )}
-            </div>
-          )}
 
-          {/* 4. Orders Hub (Live / Hold / Closed) */}
-          {section === 'orders' && (
-            <div className="space-y-3">
-              <div className="bg-white border border-[#E7E0D6] rounded-2xl p-3 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex gap-1.5">
-                  {(['live', 'hold', 'closed'] as const).map((t) => (
+              <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap gap-1">
+                  {(
+                    [
+                      { k: 'live', label: 'Live Active' },
+                      { k: 'pending', label: `Pending (${dashboardMetrics.pending})` },
+                      { k: 'hold', label: `Held Bills (${dashboardMetrics.hold})` },
+                      { k: 'closed', label: 'Closed / Paid' },
+                    ] as const
+                  ).map((t) => (
                     <button
-                      key={t}
+                      key={t.k}
                       type="button"
-                      onClick={() => setOrdersSubTab(t)}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-extrabold uppercase cursor-pointer ${
-                        ordersSubTab === t
-                          ? 'bg-[#C8860A] text-white'
-                          : 'bg-[#FAF8F5] text-stone-700'
+                      onClick={() => setOrdersSubTab(t.k)}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                        ordersSubTab === t.k
+                          ? 'bg-emerald-50/80 text-[#0c831f] font-semibold'
+                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
                       }`}
                     >
-                      {t}
+                      {t.label}
                     </button>
                   ))}
                 </div>
@@ -912,112 +2207,147 @@ export function AdminPanel({
                   type="text"
                   value={ordersSearch}
                   onChange={(e) => setOrdersSearch(e.target.value)}
-                  placeholder="Search order #, guest, phone…"
-                  className="px-3 py-1.5 rounded-xl border border-stone-300 text-xs"
+                  placeholder="Search order #, invoice, guest, phone…"
+                  className="px-3 py-1.5 rounded-lg border border-slate-200 text-xs w-full sm:w-64 focus:outline-none focus:border-[#0c831f]"
                 />
               </div>
 
-              <div className="bg-white border border-[#E7E0D6] rounded-2xl overflow-hidden">
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-[#FAF8F5] border-b border-stone-200 text-stone-600 uppercase">
-                      <tr>
-                        <th className="px-4 py-2.5 font-bold">Order / Invoice</th>
-                        <th className="px-4 py-2.5 font-bold">Guest</th>
-                        <th className="px-4 py-2.5 font-bold">Status</th>
-                        <th className="px-4 py-2.5 font-bold">Payment</th>
-                        <th className="px-4 py-2.5 font-bold text-right">Amount</th>
-                        <th className="px-4 py-2.5 font-bold text-right">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-stone-100">
-                      {filteredHubOrders.slice(0, 80).map((o) => (
-                        <tr key={o.id}>
-                          <td className="px-4 py-2.5">
-                            <div className="font-black text-stone-900">
-                              #{o.order_number || o.id.slice(0, 6)}
-                            </div>
-                            {o.invoice_number && (
-                              <div className="text-[11px] font-mono text-stone-500">
-                                {o.invoice_number}
-                              </div>
-                            )}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            <div>{o.customer_name || 'Walk-in'}</div>
-                            <div className="text-[11px] text-stone-500">{o.customer_phone}</div>
-                          </td>
-                          <td className="px-4 py-2.5 uppercase font-bold">
-                            {o.ticket_status || o.status}
-                          </td>
-                          <td className="px-4 py-2.5">
-                            {o.payment_status} ({o.payment_method || '—'})
-                          </td>
-                          <td className="px-4 py-2.5 text-right font-black tabular-nums">
-                            {formatBillAmount(o.total_amount || 0)}
-                          </td>
-                          <td className="px-4 py-2.5 text-right space-x-1.5">
-                            {o.payment_status !== 'paid' && (
-                              <button
-                                type="button"
-                                onClick={() => setHoldSettleOrder(o)}
-                                className="px-2.5 py-1 rounded-lg bg-[#C8860A] text-white font-bold cursor-pointer"
-                              >
-                                Settle
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void printOrderBill(o, o.items || [], printerSettings, {
-                                  type: 'BILL',
-                                  isReprint: o.payment_status === 'paid',
-                                })
-                              }
-                              className="px-2.5 py-1 rounded-lg border border-stone-300 font-bold inline-flex items-center gap-1 cursor-pointer"
-                            >
-                              <Printer className="w-3 h-3" />
-                              Print
-                            </button>
-                            {o.payment_status !== 'refunded' && (
-                              <button
-                                type="button"
-                                onClick={() => void handleVoidOrder(o)}
-                                className="px-2.5 py-1 rounded-lg border border-red-200 text-red-700 font-bold cursor-pointer"
-                              >
-                                Void
-                              </button>
-                            )}
-                          </td>
+              {loadingOrders && orders.length === 0 ? (
+                <TableSkeleton rows={6} columns={6} />
+              ) : (
+                <div className="bg-white border border-slate-200/80 rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50/70 border-b border-slate-200/70 text-slate-500">
+                        <tr>
+                          <th className="px-4 py-3 font-medium">Order / Invoice</th>
+                          <th className="px-4 py-3 font-medium">Guest</th>
+                          <th className="px-4 py-3 font-medium">Status</th>
+                          <th className="px-4 py-3 font-medium">Payment</th>
+                          <th className="px-4 py-3 font-medium text-right">Amount</th>
+                          <th className="px-4 py-3 font-medium text-right">Actions</th>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {paginatedHubOrders.map((o) => (
+                          <tr key={o.id} className="hover:bg-slate-50/60">
+                            <td className="px-4 py-3">
+                              <div className="font-semibold text-slate-900">
+                                #{o.order_number || o.id.slice(0, 6)}
+                              </div>
+                              {o.invoice_number && (
+                                <div className="text-[11px] font-mono text-slate-400">
+                                  {o.invoice_number}
+                                </div>
+                              )}
+                            </td>
+                            <td className="px-4 py-3">
+                              <div className="font-medium text-slate-800">
+                                {o.customer_name || 'Walk-in'}
+                              </div>
+                              <div className="text-[11px] text-slate-400">{o.customer_phone}</div>
+                            </td>
+                            <td className="px-4 py-3 uppercase font-medium text-slate-600">
+                              {o.ticket_status || o.status}
+                            </td>
+                            <td className="px-4 py-3 text-slate-600">
+                              {o.payment_status} ({o.payment_method || '—'})
+                            </td>
+                            <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                              {formatBillAmount(o.total_amount || 0)}
+                            </td>
+                            <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
+                              {o.payment_status !== 'paid' && (
+                                <button
+                                  type="button"
+                                  onClick={() => setHoldSettleOrder(o)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white font-semibold cursor-pointer"
+                                >
+                                  Settle
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void dispatchPrintRespectingMode(o, o.items || [], {
+                                    type: 'BILL',
+                                    isReprint: o.payment_status === 'paid',
+                                  })
+                                }
+                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1 cursor-pointer"
+                              >
+                                <Printer className="w-3 h-3" />
+                                Print
+                              </button>
+                              {o.payment_status !== 'refunded' && (
+                                <button
+                                  type="button"
+                                  onClick={() => void handleVoidOrder(o)}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-red-600 font-medium cursor-pointer"
+                                >
+                                  Void
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        ))}
+                        {paginatedHubOrders.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
+                              No orders match this view.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                  <div className="px-4 py-3 border-t border-slate-200/70 bg-slate-50/50 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-slate-500">
+                      Showing {paginatedHubOrders.length} of {filteredHubOrders.length} order(s) · Page{' '}
+                      {Math.min(ordersPage, totalHubPages)} of {totalHubPages}
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={ordersPage <= 1}
+                        onClick={() => setOrdersPage((p) => Math.max(1, p - 1))}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        <ChevronLeft className="w-3.5 h-3.5" /> Prev
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ordersPage >= totalHubPages}
+                        onClick={() => setOrdersPage((p) => Math.min(totalHubPages, p + 1))}
+                        className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-40 font-medium inline-flex items-center gap-1 cursor-pointer"
+                      >
+                        Next <ChevronRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
           )}
 
-          {/* 5. Tables Floor Plan */}
+          {/* 4. TABLES FLOOR PLAN (19) */}
           {section === 'tables' && (
-            <div className="space-y-4">
-              <div className="bg-white border border-[#E7E0D6] rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => navigate('/table/qr-admin')}
-                    className="px-3 py-1.5 rounded-xl bg-stone-900 text-white text-xs font-bold cursor-pointer"
-                  >
-                    Open QR Admin (/table/qr-admin)
-                  </button>
-                </div>
+            <div className="space-y-5">
+              <div className="bg-white border border-slate-200/80 rounded-xl p-4 flex flex-wrap items-center justify-between gap-3">
+                <button
+                  type="button"
+                  onClick={() => navigate('/table/qr-admin')}
+                  className="px-3.5 py-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  Open QR Admin (/table/qr-admin)
+                </button>
                 <div className="flex flex-wrap items-center gap-3 text-xs">
                   <div className="flex items-center gap-1.5">
-                    <span>Transfer:</span>
+                    <span className="text-slate-500 font-medium">Transfer:</span>
                     <select
                       value={transferFrom}
                       onChange={(e) => setTransferFrom(Number(e.target.value))}
-                      className="border border-stone-300 rounded px-2 py-1 bg-white"
+                      className="border border-slate-200 rounded-lg px-2 py-1 bg-white font-medium"
                     >
                       {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => (
                         <option key={n} value={n}>
@@ -1025,11 +2355,11 @@ export function AdminPanel({
                         </option>
                       ))}
                     </select>
-                    <span>→</span>
+                    <span className="text-slate-400">→</span>
                     <select
                       value={transferTo}
                       onChange={(e) => setTransferTo(Number(e.target.value))}
-                      className="border border-stone-300 rounded px-2 py-1 bg-white"
+                      className="border border-slate-200 rounded-lg px-2 py-1 bg-white font-medium"
                     >
                       {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => (
                         <option key={n} value={n}>
@@ -1053,17 +2383,17 @@ export function AdminPanel({
                             showToast(err instanceof Error ? err.message : 'Transfer failed.', 'error'),
                           )
                       }
-                      className="px-2.5 py-1 rounded-lg bg-stone-900 text-white font-bold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 font-semibold cursor-pointer"
                     >
                       Move
                     </button>
                   </div>
                   <div className="flex items-center gap-1.5">
-                    <ArrowLeftRight className="w-3.5 h-3.5" />
+                    <ArrowLeftRight className="w-3.5 h-3.5 text-slate-400" />
                     <select
                       value={swapA}
                       onChange={(e) => setSwapA(Number(e.target.value))}
-                      className="border border-stone-300 rounded px-2 py-1 bg-white"
+                      className="border border-slate-200 rounded-lg px-2 py-1 bg-white font-medium"
                     >
                       {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => (
                         <option key={n} value={n}>
@@ -1074,7 +2404,7 @@ export function AdminPanel({
                     <select
                       value={swapB}
                       onChange={(e) => setSwapB(Number(e.target.value))}
-                      className="border border-stone-300 rounded px-2 py-1 bg-white"
+                      className="border border-slate-200 rounded-lg px-2 py-1 bg-white font-medium"
                     >
                       {Array.from({ length: TABLE_COUNT }, (_, i) => i + 1).map((n) => (
                         <option key={n} value={n}>
@@ -1098,14 +2428,14 @@ export function AdminPanel({
                             showToast(err instanceof Error ? err.message : 'Swap failed.', 'error'),
                           )
                       }
-                      className="px-2.5 py-1 rounded-lg bg-[#C8860A] text-white font-bold cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white font-semibold cursor-pointer"
                     >
                       Swap
                     </button>
                   </div>
                 </div>
               </div>
-              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3.5">
                 {(tables.length > 0
                   ? tables
                   : Array.from({ length: TABLE_COUNT }, (_, i) => ({
@@ -1117,24 +2447,32 @@ export function AdminPanel({
                 ).map((tbl) => (
                   <div
                     key={tbl.tableNumber}
-                    className={`rounded-2xl border p-4 ${
-                      tbl.occupied ? 'bg-[#FEF8EE] border-[#C8860A]' : 'bg-white border-[#E7E0D6]'
+                    className={`rounded-xl border p-4 ${
+                      tbl.occupied
+                        ? 'bg-emerald-50/50 border-emerald-200'
+                        : 'bg-white border-slate-200/80'
                     }`}
                   >
                     <div className="flex justify-between items-center">
-                      <span className="font-black text-sm">Table {tbl.tableNumber}</span>
-                      <span className="text-[10px] font-bold uppercase">
-                        {tbl.occupied ? 'Occupied' : 'Free'}
+                      <span className="font-semibold text-sm text-slate-900">
+                        Table {tbl.tableNumber}
+                      </span>
+                      <span
+                        className={`text-[11px] font-medium ${
+                          tbl.occupied ? 'text-[#0c831f]' : 'text-slate-400'
+                        }`}
+                      >
+                        {tbl.occupied ? 'Running' : 'Free'}
                       </span>
                     </div>
-                    <p className="text-lg font-black mt-2 tabular-nums">
+                    <p className="text-lg font-semibold text-slate-900 mt-2 tabular-nums">
                       {formatBillAmount(tbl.runningTotal)}
                     </p>
                     {tbl.occupied && tbl.orders[0] && (
                       <button
                         type="button"
                         onClick={() => setHoldSettleOrder(tbl.orders[0]!)}
-                        className="mt-2 w-full py-1.5 rounded-xl bg-[#C8860A] text-white text-xs font-extrabold cursor-pointer"
+                        className="mt-3 w-full py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer transition-colors"
                       >
                         Settle Table
                       </button>
@@ -1145,36 +2483,143 @@ export function AdminPanel({
             </div>
           )}
 
-          {/* 6. Menu Hub */}
-          {section === 'menu' && (
-            <AdminMenuSection menu={menu} onReloadMenu={loadMenu} onToast={showToast} />
-          )}
-
-          {/* 7. Customers Directory */}
-          {section === 'customers' && (
-            <AdminCustomersSection orders={orders} onToast={showToast} />
-          )}
-
-          {/* 8. Master Access & Fleet */}
-          {section === 'rbac' && (
-            <AdminRbacSection actorRole={access.role} onToast={showToast} />
-          )}
-
-          {/* 9. Daily Sales & GST Report */}
-          {section === 'reports' && (
-            <AdminReportsSection printerSettings={printerSettings} onToast={showToast} />
-          )}
-
-          {/* 10. Godown Stock (#panel=stock inline) */}
-          {section === 'stock' && <AdminInlineStockSection onToast={showToast} />}
-
-          {/* 11. Settings, Alerts & Media */}
-          {section === 'settings' && (
-            <AdminSettingsSection
+          {/* 5. THERMAL PRINTER STUDIO */}
+          {section === 'printer' && (
+            <AdminPrinterStudioSection
               printerSettings={printerSettings}
               onUpdatedPrinterSettings={setPrinterSettings}
               onToast={showToast}
             />
+          )}
+
+          {/* 6. WEBSITE CMS STUDIO */}
+          {section === 'website' && (
+            <AdminWebsiteStudioSection
+              activeTab={websiteTab}
+              onTabChange={setWebsiteTab}
+              onOpenBlog={() => navigateTarget({ section: 'blog' })}
+              onToast={showToast}
+            />
+          )}
+
+          {/* 7. ABOUT / BLOG / GALLERY HUB */}
+          {section === 'blog' && (
+            <div className="space-y-5">
+              <div className="bg-white border border-slate-200/80 rounded-xl p-2 flex flex-wrap gap-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => navigateTarget({ section: 'blog' })}
+                  className="px-3.5 py-2 rounded-lg bg-emerald-50/80 text-[#0c831f] font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <FileText className="w-3.5 h-3.5" />
+                  Blog &amp; Chef Letters
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTarget({ section: 'website', websiteTab: 'story' })}
+                  className="px-3.5 py-2 rounded-lg text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  About Story &amp; Kitchen Photo
+                </button>
+                <button
+                  type="button"
+                  onClick={() => navigateTarget({ section: 'website', websiteTab: 'gallery' })}
+                  className="px-3.5 py-2 rounded-lg text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  Photo Gallery
+                </button>
+              </div>
+              <AdminBlogSection onToast={showToast} />
+            </div>
+          )}
+
+          {/* 8. MENU & CATALOG STUDIO */}
+          {section === 'menu' && (
+            <AdminMenuSection
+              menu={menu}
+              activeTab={menuTab}
+              onTabChange={setMenuTab}
+              onReloadMenu={loadMenu}
+              onToast={showToast}
+            />
+          )}
+
+          {/* 9. CUSTOMER DIRECTORY */}
+          {section === 'customers' && (
+            <AdminCustomersSection orders={orders} onToast={showToast} />
+          )}
+
+          {/* 10. DELIVERY FLEET & EGRA ZONES */}
+          {section === 'delivery_control' && (
+            <AdminDeliveryControlSection onToast={showToast} />
+          )}
+
+          {/* 11. STAFF & RBAC */}
+          {section === 'rbac' && (
+            <AdminRbacSection actorRole={access.role} onToast={showToast} />
+          )}
+
+          {/* 12. REPORTS & ANALYTICS */}
+          {section === 'reports' && (
+            <AdminReportsSection
+              printerSettings={printerSettings}
+              activeTab={reportsTab}
+              onTabChange={setReportsTab}
+              onToast={showToast}
+            />
+          )}
+
+          {/* 13. INVENTORY & GODOWN STOCK */}
+          {section === 'stock' && (
+            <AdminInlineStockSection
+              activeTab={stockTab}
+              onTabChange={setStockTab}
+              onToast={showToast}
+            />
+          )}
+
+          {/* 14. STORE, ALERTS & P95 SYSTEM HEALTH */}
+          {(section === 'system_health' || section === 'settings') && (
+            <div className="space-y-5">
+              <div className="bg-white border border-slate-200/80 rounded-xl p-2 flex flex-wrap gap-1 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setHealthSubTab('health')}
+                  className={`px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    healthSubTab === 'health'
+                      ? 'bg-emerald-50/80 text-[#0c831f] font-semibold'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  P95 System Health &amp; Telemetry
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setHealthSubTab('store_settings')}
+                  className={`px-3.5 py-2 rounded-lg inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                    healthSubTab === 'store_settings'
+                      ? 'bg-emerald-50/80 text-[#0c831f] font-semibold'
+                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-medium'
+                  }`}
+                >
+                  <Settings className="w-3.5 h-3.5" />
+                  Store Operations, Payments, Regulatory &amp; Alerts
+                </button>
+              </div>
+
+              {healthSubTab === 'health' ? (
+                <AdminSystemHealthSection onToast={showToast} />
+              ) : (
+                <AdminSettingsSection
+                  printerSettings={printerSettings}
+                  onUpdatedPrinterSettings={setPrinterSettings}
+                  onToast={showToast}
+                />
+              )}
+            </div>
           )}
         </main>
       </div>

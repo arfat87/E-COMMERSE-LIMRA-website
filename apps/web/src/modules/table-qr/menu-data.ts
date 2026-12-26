@@ -26,6 +26,7 @@ export const CATEGORY_LABELS: Record<string, string> = {
   "tandoor-kabab": "Tandoor & Kabab",
   "bread": "Breads & Naan",
   "biryani": "Biryani",
+  "mandi": "Mandi",
   "veg-curry": "Veg Curries",
   "nonveg-curry": "Non-Veg Curries",
   "veg-rice": "Veg Rice",
@@ -42,7 +43,8 @@ export const CATEGORY_LABELS: Record<string, string> = {
   "lassi": "Lassi",
   "milkshakes": "Milkshakes",
   "mocktails": "Mocktails",
-  "beverages": "Beverages"
+  "beverages": "Beverages",
+  "coldring": "Cold Drinks"
 };
 
 export const CATEGORY_EMOJIS: Record<string, string> = {
@@ -53,6 +55,7 @@ export const CATEGORY_EMOJIS: Record<string, string> = {
   "tandoor-kabab": "🔥",
   "bread": "🫓",
   "biryani": "🍚",
+  "mandi": "🍖",
   "veg-curry": "🥘",
   "nonveg-curry": "🍛",
   "veg-rice": "🍳",
@@ -68,7 +71,8 @@ export const CATEGORY_EMOJIS: Record<string, string> = {
   "lassi": "🥛",
   "milkshakes": "🥤",
   "mocktails": "🍹",
-  "beverages": "💧"
+  "beverages": "💧",
+  "coldring": "🥤"
 };
 
 export const CATEGORY_IMAGES: Record<string, string> = {
@@ -78,6 +82,7 @@ export const CATEGORY_IMAGES: Record<string, string> = {
   "tandoor-kabab": "/images/food_kababs.png",
   "bread": "/images/food_naan.png",
   "biryani": "/images/food_biryani.png",
+  "mandi": "/images/food_biryani.png",
   "veg-curry": "/images/food_dal.png",
   "nonveg-curry": "/images/food_gravy_chicken.png",
   "veg-rice": "/images/food_fried_rice.png",
@@ -86,14 +91,15 @@ export const CATEGORY_IMAGES: Record<string, string> = {
   "chinese-nonveg": "/images/food_chinese.png",
   "noodles": "/images/food_noodles.png",
   "thali": "/images/food_biryani.png",
-  "desserts": "/images/placeholder_dessert.jpg",
+  "desserts": "/images/missing-item-placeholder.webp",
   "salads": "/images/food_starters.png",
   "momos-chaat": "/images/food_chinese.png",
-  "juices": "/images/placeholder_beverage.jpg",
-  "lassi": "/images/placeholder_beverage.jpg",
-  "milkshakes": "/images/placeholder_beverage.jpg",
-  "mocktails": "/images/placeholder_beverage.jpg",
-  "beverages": "/images/placeholder_beverage.jpg",
+  "juices": "/images/missing-item-placeholder.webp",
+  "lassi": "/images/missing-item-placeholder.webp",
+  "milkshakes": "/images/missing-item-placeholder.webp",
+  "mocktails": "/images/missing-item-placeholder.webp",
+  "beverages": "/images/missing-item-placeholder.webp",
+  "coldring": "/images/missing-item-placeholder.webp",
   "combo": "/images/food_biryani.png"
 };
 
@@ -105,6 +111,7 @@ export const CATEGORY_TAB_ORDER: string[] = [
   "tandoor-kabab",
   "bread",
   "biryani",
+  "mandi",
   "veg-curry",
   "nonveg-curry",
   "veg-rice",
@@ -120,7 +127,8 @@ export const CATEGORY_TAB_ORDER: string[] = [
   "lassi",
   "milkshakes",
   "mocktails",
-  "beverages"
+  "beverages",
+  "coldring"
 ];
 
 export const BASE_MENU_ITEMS: readonly CatalogItem[] = [
@@ -1466,7 +1474,7 @@ export const BASE_MENU_ITEMS: readonly CatalogItem[] = [
     "price": 55,
     "category": "momos-chaat",
     "emoji": "🥟",
-    "image": "/images/placeholder_food.jpg"
+    "image": "/images/missing-item-placeholder.webp"
   },
   {
     "id": 169,

@@ -72,22 +72,22 @@ export function DeliveryLiveMap({
 
   return (
     <section
-      className="rounded-2xl border border-[#e7e0d6] bg-white p-4 shadow-xs space-y-3"
+      className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3"
       aria-label="Live delivery GPS navigation"
     >
       <div className="flex flex-wrap items-center justify-between gap-2.5">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 text-sm font-extrabold text-stone-900">
-            <Compass className="h-4 w-4 text-[#c8860a]" />
+          <span className="inline-flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+            <Compass className="h-4 w-4 text-[#0c831f]" />
             Live Route &amp; Rider GPS
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
               gpsTracking && riderGps
-                ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
+                ? 'bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]'
                 : gpsError
                   ? 'bg-red-50 text-red-700 border border-red-200'
-                  : 'bg-stone-100 text-stone-600 border border-stone-200'
+                  : 'bg-slate-100 text-slate-600 border border-slate-200'
             }`}
           >
             <Radio className="h-3 w-3" />
@@ -99,7 +99,7 @@ export function DeliveryLiveMap({
                   ? `Cached (${riderGps.lat.toFixed(4)}, ${riderGps.lng.toFixed(4)})`
                   : 'GPS Standby'}
           </span>
-          <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+          <span className="rounded-full bg-[#f0fdf4] border border-[#bbf7d0] px-2 py-0.5 text-[10px] font-bold text-[#0c831f]">
             {realtimeStatus === 'SUBSCRIBED' ? 'Realtime Fleet Sync' : 'HTTP Sync'}
           </span>
         </div>
@@ -111,7 +111,7 @@ export function DeliveryLiveMap({
             className={`inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold transition-colors cursor-pointer ${
               gpsTracking
                 ? 'bg-red-600 text-white hover:bg-red-700'
-                : 'bg-[#c8860a] text-white hover:bg-[#a16207]'
+                : 'bg-[#0c831f] text-white hover:bg-[#096a18]'
             }`}
           >
             {gpsTracking ? (
@@ -150,8 +150,8 @@ export function DeliveryLiveMap({
                 onClick={() => onSelectOrder(String(o.id))}
                 className={`rounded-full px-3 py-1 text-xs font-bold border transition-colors cursor-pointer ${
                   isSelected
-                    ? 'bg-stone-900 text-white border-stone-900'
-                    : 'bg-[#faf8f5] text-stone-700 border-[#d6ccc0] hover:bg-stone-100'
+                    ? 'bg-[#0c831f] text-white border-[#0c831f]'
+                    : 'bg-[#f8fafc] text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 #{num} · {o.customer_name || 'Drop'}
@@ -161,7 +161,7 @@ export function DeliveryLiveMap({
         </div>
       )}
 
-      <div className="overflow-hidden rounded-xl border border-[#e7e0d6] bg-stone-100">
+      <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-100">
         <iframe
           title="Delivery live coordinate preview"
           src={embedMapUrl}
@@ -171,7 +171,7 @@ export function DeliveryLiveMap({
         />
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-stone-600">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
         {focusedOrder ? (
           <div className="flex flex-wrap items-center gap-2">
             <span>
@@ -179,17 +179,17 @@ export function DeliveryLiveMap({
               ({focusedOrder.customer_name || 'Customer'})
             </span>
             {custCoords && (
-              <span className="font-mono text-[11px] bg-stone-100 px-2 py-0.5 rounded">
+              <span className="font-mono text-[11px] bg-slate-100 px-2 py-0.5 rounded">
                 GPS: {custCoords.lat.toFixed(5)}, {custCoords.lng.toFixed(5)}
               </span>
             )}
             {distEta && (
-              <span className="font-bold text-emerald-700">
+              <span className="font-bold text-[#0c831f]">
                 ~{distEta.distanceKm} km · ~{distEta.etaMinutes} mins
               </span>
             )}
             {feeInfo && (
-              <span className="rounded-full bg-amber-50 border border-amber-200 px-2 py-0.5 font-bold text-amber-800">
+              <span className="rounded-full bg-[#f0fdf4] border border-[#bbf7d0] px-2 py-0.5 font-bold text-[#0c831f]">
                 Fee: {feeInfo.freeDeliveryApplied ? 'FREE' : formatInr(feeInfo.totalDeliveryFee)}
                 {feeInfo.lateNightFee > 0 ? ` (+${formatInr(feeInfo.lateNightFee)} Late Night)` : ''}
               </span>

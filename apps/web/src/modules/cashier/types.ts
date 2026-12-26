@@ -8,6 +8,7 @@ export type CashierTabKey =
   | 'tables'
   | 'delivery'
   | 'sales'
+  | 'item_report'
   | 'stock';
 
 export interface MenuCatalogItem {

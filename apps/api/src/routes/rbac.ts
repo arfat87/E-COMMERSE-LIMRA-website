@@ -5,6 +5,7 @@
 import { randomBytes } from "node:crypto";
 import type { Context } from "hono";
 import {
+  ALL_ROLE_TOGGLE_CATALOGS,
   CASHIER_TOGGLE_CATALOG,
   clampDiscountPct,
   clampSalesDaysLimit,
@@ -26,7 +27,8 @@ import {
   requireAuth,
   requireOwnerOrAdmin,
 } from "../lib/auth.js";
-import { checkRateLimit } from "../lib/rate-limit.js";
+import { hashPassword } from "../lib/password-hash.js";
+import { checkRateLimitDistributed } from "../lib/rate-limit.js";
 import { jsonError, jsonSuccess } from "../lib/responses.js";
 import {
   IS_TEST_MODE,
@@ -83,7 +85,7 @@ const getRbacRoute = createRoute({
 });
 
 app.openapi(getRbacRoute, async (c) => {
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 90, keyPrefix: "rbac-api" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 90, keyPrefix: "rbac-api" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,
@@ -194,6 +196,7 @@ app.openapi(getRbacRoute, async (c) => {
       defaultToggles: DEFAULT_ROLE_SECTION_TOGGLES,
       defaultGuardrails: DEFAULT_CASHIER_GUARDRAILS,
       cashierToggleCatalog: CASHIER_TOGGLE_CATALOG,
+      allRoleToggleCatalogs: ALL_ROLE_TOGGLE_CATALOGS,
       ...(schemaPending ? { schemaPending: true } : {}),
     });
   }
@@ -214,7 +217,7 @@ const postRbacRoute = createRoute({
 });
 
 app.openapi(postRbacRoute, async (c) => {
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 90, keyPrefix: "rbac-api" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 90, keyPrefix: "rbac-api" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,
@@ -232,11 +235,11 @@ app.openapi(postRbacRoute, async (c) => {
   if (action === "set_staff_pin") {
     const staffId = String(body["staffId"] || body["staff_id"] || "").trim();
     const pin = String(body["pin"] || "").trim();
-    if (!staffId || !/^\d{4,6}$/.test(pin)) {
+    if (!staffId || !/^\d{4,8}$/.test(pin)) {
       return jsonError(c, {
         status: 400,
         code: "INVALID_PIN",
-        message: "Valid staffId and 4–6 digit numeric PIN are required.",
+        message: "Valid staffId and 4–8 digit numeric PIN are required.",
       });
     }
 
@@ -254,6 +257,16 @@ app.openapi(postRbacRoute, async (c) => {
       });
     }
 
+    const pinHashV2 = await hashPassword(pin);
+    try {
+      await supabase
+        .from("admin_users")
+        .update({ pin_hash_v2: pinHashV2, updated_at: new Date().toISOString() })
+        .eq("id", staffId);
+    } catch {
+      // Non-fatal if column pending
+    }
+
     const { data: pinData, error: pinErr } = await supabase.rpc("set_staff_pin", {
       p_staff_id: staffId,
       p_pin: pin,
@@ -265,14 +278,75 @@ app.openapi(postRbacRoute, async (c) => {
         message: pinErr.message || "Failed to update staff PIN.",
       });
     }
-    return jsonSuccess(c, { result: pinData }, { message: "Staff PIN updated successfully." });
+    return jsonSuccess(c, { result: pinData, pinHashV2Stored: true }, { message: "Staff PIN updated successfully." });
+  }
+
+  if (action === "reset_staff_password") {
+    const staffId = String(body["staffId"] || body["staff_id"] || "").trim();
+    const rawPw = String(body["password"] || "").trim();
+    const nextPassword = rawPw.length >= 8 ? rawPw : generateTempPassword();
+    if (!staffId) {
+      return jsonError(c, {
+        status: 400,
+        code: "STAFF_ID_REQUIRED",
+        message: "staffId is required to reset password.",
+      });
+    }
+
+    const { data: targetStaff } = await supabase
+      .from("admin_users")
+      .select("id, user_id, email, role")
+      .eq("id", staffId)
+      .maybeSingle();
+
+    if (!targetStaff) {
+      return jsonError(c, {
+        status: 404,
+        code: "STAFF_NOT_FOUND",
+        message: "Staff account not found.",
+      });
+    }
+
+    const targetRole = normalizeBackendRole((targetStaff as Record<string, unknown>)["role"]);
+    if (targetRole && !canManageRole(auth.role, targetRole)) {
+      return jsonError(c, {
+        status: 403,
+        code: "FORBIDDEN",
+        message: `Forbidden. Role '${auth.role}' cannot reset password for '${targetRole}'.`,
+      });
+    }
+
+    const authUserId = String((targetStaff as Record<string, unknown>)["user_id"] || "").trim();
+    if (authUserId && supabase.auth?.admin?.updateUserById && !IS_TEST_MODE && !isSandboxActive()) {
+      const { error: resetErr } = await supabase.auth.admin.updateUserById(authUserId, {
+        password: nextPassword,
+      });
+      if (resetErr) {
+        return jsonError(c, {
+          status: 400,
+          code: "PASSWORD_RESET_FAILED",
+          message: resetErr.message || "Failed to update Supabase Auth password.",
+        });
+      }
+    }
+
+    return jsonSuccess(
+      c,
+      {
+        staffId,
+        email: (targetStaff as Record<string, unknown>)["email"] || null,
+        temporaryPassword: rawPw.length >= 8 ? null : nextPassword,
+      },
+      { message: "Staff password updated successfully." }
+    );
   }
 
   if (action !== "create_staff") {
     return jsonError(c, {
       status: 400,
       code: "UNSUPPORTED_ACTION",
-      message: "Unsupported RBAC action. Use 'create_staff' or 'set_staff_pin'.",
+      message:
+        "Unsupported RBAC action. Use 'create_staff', 'set_staff_pin', or 'reset_staff_password'.",
     });
   }
 

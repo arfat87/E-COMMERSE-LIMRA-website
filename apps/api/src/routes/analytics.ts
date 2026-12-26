@@ -1,11 +1,15 @@
 /**
- * /api/analytics — IST-accurate daily/range analytics with Cashier daily_data_only & sales_days_limit enforcement
+ * /api/analytics — IST-accurate daily/range analytics, Cashier guardrails & System Health Telemetry
  */
 
 import { createRoute, createRouter, StandardErrorSchema, z } from "../lib/openapi.js";
 import { hasRequiredRole, hasSectionAccess, requireAuth } from "../lib/auth.js";
+import { getAllCircuitBreakerStates } from "../lib/circuit-breaker.js";
+import { getRecentLogs } from "../lib/logger.js";
+import { cacheGet, cacheSet, getRedisStats } from "../lib/redis.js";
 import { jsonError } from "../lib/responses.js";
 import { supabase } from "../lib/supabase.js";
+import { getTelemetrySnapshot } from "../lib/telemetry.js";
 
 const IST_OFFSET_MS = 5.5 * 60 * 60 * 1000;
 
@@ -33,9 +37,9 @@ const analyticsRoute = createRoute({
   method: "get",
   path: "/",
   tags: ["Analytics"],
-  summary: "IST-accurate sales & inventory analytics",
+  summary: "IST-accurate sales & inventory analytics or System Health telemetry (?scope=health)",
   responses: {
-    200: { description: "Analytics data", content: { "application/json": { schema: z.record(z.string(), z.unknown()) } } },
+    200: { description: "Analytics or health data", content: { "application/json": { schema: z.record(z.string(), z.unknown()) } } },
     401: { description: "Unauthorized", content: { "application/json": { schema: StandardErrorSchema } } },
     403: { description: "Forbidden", content: { "application/json": { schema: StandardErrorSchema } } },
   },
@@ -46,6 +50,34 @@ app.openapi(analyticsRoute, async (c) => {
   if (!auth) return response;
 
   const requestedScope = String(c.req.query("scope") || "full").toLowerCase().trim();
+
+  // Check scope === "health" FIRST before cashier / sales checks
+  if (requestedScope === "health") {
+    if (!hasRequiredRole(auth.role, ["owner", "admin", "manager"])) {
+      return jsonError(c, {
+        status: 403,
+        code: "FORBIDDEN",
+        message: `Forbidden. Role '${auth.role}' is not authorized to access system health telemetry.`,
+      });
+    }
+
+    c.header("Cache-Control", "no-store");
+    return c.json(
+      {
+        success: true,
+        data: {
+          telemetry: getTelemetrySnapshot(),
+          redis: getRedisStats(),
+          circuitBreakers: getAllCircuitBreakerStates(),
+          recentLogs: getRecentLogs(50),
+          uptimeSec: Math.round(process.uptime()),
+          timestamp: new Date().toISOString(),
+        },
+      },
+      200
+    );
+  }
+
   const hasFullSales =
     hasRequiredRole(auth.role, ["owner", "manager", "admin"]) ||
     (auth.role === "cashier" && hasSectionAccess(auth, "cashier.full_sales"));
@@ -62,12 +94,21 @@ app.openapi(analyticsRoute, async (c) => {
     });
   }
 
+  const reqFrom = c.req.query("from") || "";
+  const reqTo = c.req.query("to") || "";
+  const daysLimit = auth.cashierGuardrails?.sales_days_limit ?? 0;
+  const showFinancialTotals =
+    auth.role !== "cashier" || hasSectionAccess(auth, "cashier.show_total_sales");
+
+  const cacheKey = `analytics:${requestedScope}:${reqFrom}:${reqTo}:${auth.role || ""}:${daysLimit}:${showFinancialTotals ? "1" : "0"}`;
+  const cached = await cacheGet<Record<string, unknown>>(cacheKey);
+  if (cached) {
+    return c.json({ success: true, data: cached, cached: true }, 200);
+  }
+
   let ordersQuery = supabase
     .from("orders")
     .select("id, total_amount, status, payment_status, order_type, created_at");
-
-  const reqFrom = c.req.query("from");
-  const reqTo = c.req.query("to");
 
   if (!hasFullSales && hasDailyOnly) {
     ordersQuery = ordersQuery.gte("created_at", getTodayIstStartIso());
@@ -186,35 +227,30 @@ app.openapi(analyticsRoute, async (c) => {
     }))
     .slice(0, 20);
 
-  const showFinancialTotals =
-    auth.role !== "cashier" || hasSectionAccess(auth, "cashier.show_total_sales");
-
-  return c.json(
-    {
-      success: true,
-      data: {
-        summary: {
-          totalOrders,
-          completedOrders,
-          pendingOrders,
-          cancelledOrders,
-          grossRevenue: showFinancialTotals ? grossRevenue : null,
-          avgOrderValue: showFinancialTotals ? avgOrderValue : null,
-          financialsMasked: !showFinancialTotals,
-        },
-        orderTypeBreakdown,
-        paymentBreakdown: showFinancialTotals ? paymentBreakdown : [],
-        hourlyHeatmap,
-        topDishes,
-        inventory: {
-          totalTrackedItems: allStock.length,
-          lowStockCount: lowStockAlerts.length,
-          lowStockAlerts,
-        },
-      },
+  const payload = {
+    summary: {
+      totalOrders,
+      completedOrders,
+      pendingOrders,
+      cancelledOrders,
+      grossRevenue: showFinancialTotals ? grossRevenue : null,
+      avgOrderValue: showFinancialTotals ? avgOrderValue : null,
+      financialsMasked: !showFinancialTotals,
     },
-    200
-  );
+    orderTypeBreakdown,
+    paymentBreakdown: showFinancialTotals ? paymentBreakdown : [],
+    hourlyHeatmap,
+    topDishes,
+    inventory: {
+      totalTrackedItems: allStock.length,
+      lowStockCount: lowStockAlerts.length,
+      lowStockAlerts,
+    },
+  };
+
+  await cacheSet(cacheKey, payload, 30);
+
+  return c.json({ success: true, data: payload }, 200);
 });
 
 export default app;

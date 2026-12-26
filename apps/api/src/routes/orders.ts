@@ -19,16 +19,25 @@ import {
   parseNotesBillingMetadata,
   SAC_RESTAURANT_SERVICE,
   safeNum,
+  type PaginationMeta,
 } from "@limra/shared";
 import { createRoute, createRouter, StandardErrorResponses, z } from "../lib/openapi.js";
 import { checkAndTriggerLowStockAlerts, sendNewOrderOwnerAlert } from "../lib/alert-engine.js";
 import { authenticateRequest, isStaffBackendRole, normalizeBackendRole } from "../lib/auth.js";
 import { getDeliveryPricingAndMedia } from "../lib/delivery-pricing.js";
+import {
+  acquireIdempotencyLock,
+  completeIdempotencyLock,
+  hashIdempotencyPayload,
+  releaseIdempotencyLock,
+} from "../lib/idempotency.js";
 import { getBaseMenuPriceMap } from "../lib/menu-catalog.js";
-import { checkRateLimit } from "../lib/rate-limit.js";
+import { verifyStaffPinWithArgon2Fallback } from "../lib/password-hash.js";
+import { checkRateLimitDistributed } from "../lib/rate-limit.js";
 import { jsonError } from "../lib/responses.js";
 import { isSandboxActive, supabase } from "../lib/supabase.js";
 import type { AppEnv } from "../lib/types.js";
+import { loadLiveSiteCmsConfig } from "./cms.js";
 
 const BILLING_SETTLE_ROLES = new Set(["owner", "admin", "manager", "cashier"]);
 const VALID_DELIVERY_STATUSES = new Set([
@@ -213,7 +222,7 @@ app.openapi(postOrderRoute, async (c) => {
   const userRole = authState.role || "anonymous";
   const isStaff = isStaffBackendRole(userRole);
 
-  const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 30, keyPrefix: "order-create" });
+  const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 30, keyPrefix: "order-create" });
   if (!rl.allowed) {
     return jsonError(c, {
       status: 429,
@@ -230,49 +239,87 @@ app.openapi(postOrderRoute, async (c) => {
         body["idempotencyKey"] ||
         ""
     ).trim() || null;
+  const requestHash = idempotencyKey ? hashIdempotencyPayload(body) : null;
 
   if (idempotencyKey) {
-    try {
-      const { data: existingOrders } = await supabase
-        .from("orders")
-        .select("*, items:order_items(*)")
-        .eq("idempotency_key", idempotencyKey)
-        .limit(1);
-
-      if (Array.isArray(existingOrders) && existingOrders[0]) {
-        const existing = existingOrders[0] as Record<string, unknown>;
-        return c.json(
-          {
-            success: true,
-            idempotent_replay: true,
-            data: {
-              id: existing["id"],
-              order_number: existing["order_number"],
-              invoice_number: existing["invoice_number"] || null,
-              sac_code: existing["sac_code"] || SAC_RESTAURANT_SERVICE,
-              customer_name: existing["customer_name"],
-              customer_phone: existing["customer_phone"],
-              order_type: existing["order_type"],
-              table_number: existing["table_number"],
-              round_number: 1,
-              total_amount: existing["total_amount"],
-              items: existing["items"] || [],
-              status: existing["status"],
-              payment_status: existing["payment_status"],
-              payment_method: existing["payment_method"],
-              ticket_status: existing["ticket_status"],
-              txn_ref: existing["txn_ref"] || null,
-              idempotency_key: existing["idempotency_key"],
-              created_at: existing["created_at"],
-            },
-          },
-          200
-        );
-      }
-    } catch {
-      // Ignore
+    const lock = await acquireIdempotencyLock({
+      key: idempotencyKey,
+      route: "/api/orders",
+      requestHash,
+    });
+    if (lock.status === "replay") {
+      const replayBody = (lock.responseBody || {}) as Record<string, unknown>;
+      return c.json(
+        {
+          ...replayBody,
+          success: true,
+          idempotent_replay: true,
+        },
+        200
+      );
+    }
+    if (lock.status === "conflict") {
+      return jsonError(c, {
+        status: 409,
+        code: lock.code,
+        message: lock.message,
+      });
     }
   }
+
+  let idemCompleted = false;
+  try {
+    if (idempotencyKey) {
+      try {
+        const { data: existingOrders } = await supabase
+          .from("orders")
+          .select("*, items:order_items(*)")
+          .eq("idempotency_key", idempotencyKey)
+          .limit(1);
+
+        if (Array.isArray(existingOrders) && existingOrders[0]) {
+          const existing = existingOrders[0] as Record<string, unknown>;
+          const replayData = {
+            id: existing["id"],
+            order_number: existing["order_number"],
+            invoice_number: existing["invoice_number"] || null,
+            sac_code: existing["sac_code"] || SAC_RESTAURANT_SERVICE,
+            customer_name: existing["customer_name"],
+            customer_phone: existing["customer_phone"],
+            order_type: existing["order_type"],
+            table_number: existing["table_number"],
+            round_number: 1,
+            total_amount: existing["total_amount"],
+            items: existing["items"] || [],
+            status: existing["status"],
+            payment_status: existing["payment_status"],
+            payment_method: existing["payment_method"],
+            ticket_status: existing["ticket_status"],
+            txn_ref: existing["txn_ref"] || null,
+            idempotency_key: existing["idempotency_key"],
+            created_at: existing["created_at"],
+          };
+          await completeIdempotencyLock({
+            key: idempotencyKey,
+            route: "/api/orders",
+            statusCode: 200,
+            responseBody: { success: true, idempotent_replay: true, data: replayData },
+            requestHash,
+          });
+          idemCompleted = true;
+          return c.json(
+            {
+              success: true,
+              idempotent_replay: true,
+              data: replayData,
+            },
+            200
+          );
+        }
+      } catch {
+        // Ignore
+      }
+    }
 
   const customerName = String(body["customerName"] ?? body["customer_name"] ?? "").trim();
   const customerPhone = String(body["customerPhone"] ?? body["customer_phone"] ?? "").trim();
@@ -743,6 +790,35 @@ app.openapi(postOrderRoute, async (c) => {
 
   const cleanOrderItemsDb = orderItems.map(({ gst_applicable: _g, ...rest }) => rest);
 
+  let autoAssignedPartnerId: string | null = null;
+  if (cleanType === "delivery") {
+    try {
+      const cmsRes = await loadLiveSiteCmsConfig();
+      if (cmsRes.config?.delivery_controls?.auto_assign_default_partner === true) {
+        const { data: ssRows } = await supabase
+          .from("store_settings")
+          .select("default_delivery_partner_id")
+          .limit(1);
+        const defaultPartnerId =
+          Array.isArray(ssRows) && ssRows[0]?.default_delivery_partner_id
+            ? String(ssRows[0].default_delivery_partner_id)
+            : null;
+        if (defaultPartnerId) {
+          const { data: riderRow } = await supabase
+            .from("admin_users")
+            .select("id, is_active")
+            .eq("id", defaultPartnerId)
+            .maybeSingle();
+          if (riderRow && riderRow.is_active !== false) {
+            autoAssignedPartnerId = defaultPartnerId;
+          }
+        }
+      }
+    } catch {
+      // Non-fatal
+    }
+  }
+
   const orderInsertPayload: Record<string, unknown> = {
     id: orderUuid,
     order_number: assignedOrderNumber,
@@ -784,6 +860,13 @@ app.openapi(postOrderRoute, async (c) => {
     consolidated_into_order_id:
       isSubsequentRound && activeParentOrder ? activeParentOrder["id"] : null,
     idempotency_key: idempotencyKey,
+    ...(autoAssignedPartnerId
+      ? {
+          assigned_delivery_partner_id: autoAssignedPartnerId,
+          delivery_status: "assigned",
+          delivery_assigned_at: new Date().toISOString(),
+        }
+      : {}),
   };
 
   let initialInsert = await supabase.from("orders").insert([orderInsertPayload]).select();
@@ -799,6 +882,9 @@ app.openapi(postOrderRoute, async (c) => {
       "late_night_fee",
       "delivery_address",
       "location_verified",
+      "assigned_delivery_partner_id",
+      "delivery_status",
+      "delivery_assigned_at",
     ]) {
       delete orderInsertPayload[optCol];
     }
@@ -875,8 +961,7 @@ app.openapi(postOrderRoute, async (c) => {
     _createdByStaff: isStaff,
   }).catch(() => {});
 
-  return c.json(
-    {
+    const createdResponse = {
       success: true,
       data: {
         id: orderUuid,
@@ -902,6 +987,8 @@ app.openapi(postOrderRoute, async (c) => {
         landmark: landmark ? landmark.slice(0, 100) : null,
         delivery_address: cleanDeliveryAddress,
         delivery_notes: resolvedDeliveryNotes ? String(resolvedDeliveryNotes).slice(0, 200) : null,
+        assigned_delivery_partner_id: autoAssignedPartnerId,
+        delivery_status: autoAssignedPartnerId ? "assigned" : null,
         user_id: currentUser ? currentUser.id : null,
         items: cleanOrderItemsDb,
         status: orderInsertPayload["status"],
@@ -910,9 +997,25 @@ app.openapi(postOrderRoute, async (c) => {
         payment_method: cleanPayMethod,
         txn_ref: txnRef || null,
       },
-    },
-    201
-  );
+    };
+
+    if (idempotencyKey) {
+      await completeIdempotencyLock({
+        key: idempotencyKey,
+        route: "/api/orders",
+        statusCode: 201,
+        responseBody: createdResponse,
+        requestHash,
+      });
+      idemCompleted = true;
+    }
+
+    return c.json(createdResponse, 201);
+  } finally {
+    if (idempotencyKey && !idemCompleted) {
+      await releaseIdempotencyLock({ key: idempotencyKey, route: "/api/orders" });
+    }
+  }
 });
 
 const getOrdersRoute = createRoute({
@@ -931,7 +1034,7 @@ app.openapi(getOrdersRoute, async (c) => {
   const rawTrackPhone = String(c.req.query("phone") || "").trim();
 
   if (rawTrackId && rawTrackPhone) {
-    const rl = checkRateLimit(c, { windowMs: 60000, maxRequests: 60, keyPrefix: "order-track" });
+    const rl = await checkRateLimitDistributed(c, { windowMs: 60000, maxRequests: 60, keyPrefix: "order-track" });
     if (!rl.allowed) {
       return jsonError(c, {
         status: 429,
@@ -940,21 +1043,26 @@ app.openapi(getOrdersRoute, async (c) => {
       });
     }
 
+    const cleanTrack = rawTrackId.replace(/^#/, "").trim();
     const isValidTrackUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-      rawTrackId
+      cleanTrack
     );
+    const isNumericOrderNumber = /^\d{1,10}$/.test(cleanTrack);
     const cleanReqPhone = rawTrackPhone.replace(/\D/g, "").slice(-10);
-    if (!isValidTrackUuid || !/^\d{10}$/.test(cleanReqPhone)) {
+    if ((!isValidTrackUuid && !isNumericOrderNumber) || !/^\d{10}$/.test(cleanReqPhone)) {
       return jsonError(c, { status: 404, code: "ORDER_NOT_FOUND", message: "Order not found." });
     }
 
-    const fullTrackRes = await supabase
+    let trackQuery = supabase
       .from("orders")
       .select(
         "id, order_number, status, delivery_status, payment_status, ticket_status, order_type, accepted_at, updated_at, created_at, customer_phone"
-      )
-      .eq("id", rawTrackId)
-      .limit(1);
+      );
+    trackQuery = isValidTrackUuid
+      ? trackQuery.eq("id", cleanTrack)
+      : trackQuery.eq("order_number", Number(cleanTrack)).order("created_at", { ascending: false });
+
+    const fullTrackRes = await trackQuery.limit(1);
 
     const trackedOrder =
       Array.isArray(fullTrackRes.data) && fullTrackRes.data[0]
@@ -1045,14 +1153,25 @@ app.openapi(getOrdersRoute, async (c) => {
   const { data: orders, error: getErr, count } = await query;
   if (getErr) throw new Error(getErr.message);
 
+  const list = orders || [];
+  const total = typeof count === "number" ? count : list.length;
+  const pagination: PaginationMeta = {
+    page: parsedPage,
+    limit: resolvedSize,
+    offset: startOffset,
+    total,
+    hasMore: startOffset + list.length < total,
+  };
+
   return c.json(
     {
       success: true,
-      count: orders ? orders.length : 0,
-      totalCount: typeof count === "number" ? count : orders ? orders.length : 0,
+      count: list.length,
+      totalCount: total,
       page: parsedPage,
       pageSize: resolvedSize,
-      data: orders || [],
+      pagination,
+      data: list,
     },
     200
   );
@@ -1115,23 +1234,10 @@ async function handlePatchOrder(c: Context<AppEnv>) {
         rawManagerPin || body["pin"] || body["override_pin"] || ""
       ).trim();
       if (candidatePin.length >= 4) {
-        try {
-          const { data: pinRes, error: pinErr } = await supabase.rpc("verify_staff_pin", {
-            p_pin: candidatePin,
-          });
-          if (!pinErr && pinRes?.success && pinRes?.staff) {
-            const pinRole = normalizeBackendRole(pinRes.staff.role_name || pinRes.staff.role || "");
-            const hasOverridePerm =
-              ["owner", "admin", "manager"].includes(pinRole) ||
-              Boolean(pinRes.pos_permissions?.void_discount) ||
-              Boolean(pinRes.backoffice_permissions?.void_discount);
-            if (hasOverridePerm) {
-              authorizedForVoidAmend = true;
-              verifiedPinAuthorizer = pinRes.staff as Record<string, unknown>;
-            }
-          }
-        } catch {
-          // Ignore
+        const pinVerification = await verifyStaffPinWithArgon2Fallback(supabase, candidatePin);
+        if (pinVerification.verified && pinVerification.staff) {
+          authorizedForVoidAmend = true;
+          verifiedPinAuthorizer = pinVerification.staff;
         }
       }
     }

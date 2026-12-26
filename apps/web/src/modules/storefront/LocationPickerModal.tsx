@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   LocateFixed,
   MapPin,
   Moon,
@@ -105,7 +107,7 @@ export const DistanceTierBanner: React.FC<DistanceTierBannerProps> = ({
           ? 'bg-red-50 border-red-200 text-red-900'
           : minUnmet
             ? 'bg-amber-50 border-amber-300 text-amber-950'
-            : 'bg-white border-[#e7e0d6] text-stone-800 shadow-2xs'
+            : 'bg-white border-[#e2e8f0] text-[#0f172a] shadow-2xs'
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -113,7 +115,9 @@ export const DistanceTierBanner: React.FC<DistanceTierBannerProps> = ({
           {outOfRadius || minUnmet ? (
             <AlertTriangle className="w-4 h-4 text-red-600 shrink-0" />
           ) : (
-            <MapPin className="w-4 h-4 text-[#c8860a] shrink-0" />
+            <span className="w-8 h-8 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f] flex items-center justify-center shrink-0">
+              <MapPin className="w-4 h-4" />
+            </span>
           )}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 text-xs font-bold">
@@ -122,22 +126,22 @@ export const DistanceTierBanner: React.FC<DistanceTierBannerProps> = ({
                   ? `${feeBreakdown.distanceKm.toFixed(1)} km from LIMRA Egra`
                   : 'Delivery Tiers from LIMRA Egra'}
               </span>
-              <span className="px-2 py-0.5 rounded-full bg-stone-100 text-stone-700 text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 text-[10px] font-bold">
                 ₹{cfg.per_km_rate}/km (max {cfg.max_delivery_distance_km} km)
               </span>
               {lateNightNow && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-indigo-900 text-amber-200 text-[10px] font-bold">
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900 text-amber-200 text-[10px] font-bold">
                   <Moon className="w-3 h-3" />
                   +₹{cfg.late_night_surcharge} Late Night (22:00–05:00 IST)
                 </span>
               )}
             </div>
             {!compact && (
-              <p className="text-[11px] text-stone-600 mt-0.5">
-                <strong>0–5 km:</strong> ₹{cfg.per_km_rate}/km (no min) &middot;{' '}
-                <strong>&gt;5–10 km:</strong> ₹{cfg.min_order_above_5km} min food subtotal &middot;{' '}
-                <strong>&gt;10–15 km:</strong> ₹{cfg.min_order_above_10km.toLocaleString('en-IN')} min food
-                subtotal &middot; <strong>&gt;15 km:</strong> Pickup only
+              <p className="text-[11px] text-[#64748b] mt-0.5">
+                <strong className="text-[#0f172a]">0–5 km:</strong> ₹{cfg.per_km_rate}/km (no min) &middot;{' '}
+                <strong className="text-[#0f172a]">&gt;5–10 km:</strong> ₹{cfg.min_order_above_5km} min food subtotal &middot;{' '}
+                <strong className="text-[#0f172a]">&gt;10–15 km:</strong> ₹{cfg.min_order_above_10km.toLocaleString('en-IN')} min food
+                subtotal &middot; <strong className="text-[#0f172a]">&gt;15 km:</strong> Pickup only
                 {!lateNightNow && cfg.late_night_enabled
                   ? ` · +₹${cfg.late_night_surcharge} late-night (10 PM–5 AM IST)`
                   : ''}
@@ -149,7 +153,7 @@ export const DistanceTierBanner: React.FC<DistanceTierBannerProps> = ({
         <button
           type="button"
           onClick={onOpenLocationPicker}
-          className="px-3 py-1.5 rounded-xl bg-[#fef8ee] hover:bg-amber-100 border border-amber-300 text-[#a16207] text-[11px] font-extrabold cursor-pointer shrink-0"
+          className="px-3 py-1.5 rounded-xl bg-[#f0fdf4] hover:bg-[#dcfce7] border border-[#bbf7d0] text-[#0c831f] text-[11px] font-extrabold cursor-pointer shrink-0 transition-colors"
         >
           {feeBreakdown.distanceKm !== null ? 'Change Location' : 'Set GPS Location'}
         </button>
@@ -180,11 +184,11 @@ export const DistanceTierBanner: React.FC<DistanceTierBannerProps> = ({
       )}
 
       {!outOfRadius && !minUnmet && feeBreakdown.distanceKm !== null && orderMode === 'delivery' && (
-        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
+        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] font-semibold text-[#0c831f]">
           <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
           <span>{feeBreakdown.breakdownLabel}</span>
           {minCheck.requiredMin > 0 && (
-            <span className="text-stone-500">
+            <span className="text-[#64748b]">
               · Min ₹{minCheck.requiredMin} met ({minCheck.tierLabel})
             </span>
           )}
@@ -226,6 +230,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   const [geoLoading, setGeoLoading] = useState(false);
   const [geoError, setGeoError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState('');
+  const [showAdvancedGps, setShowAdvancedGps] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -233,8 +238,20 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
       setLatInput(location.latitude !== null ? String(location.latitude) : '');
       setLngInput(location.longitude !== null ? String(location.longitude) : '');
       setGeoError(null);
+      setShowAdvancedGps(false);
     }
   }, [open, location]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
 
   const parsedGps = useMemo(() => parseValidGpsPair(latInput, lngInput), [latInput, lngInput]);
 
@@ -376,20 +393,27 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-stone-950/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-xl bg-white rounded-3xl border border-[#e7e0d6] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
-        <div className="px-5 py-4 border-b border-[#e7e0d6] flex items-center justify-between bg-[#faf8f5]">
-          <div className="flex items-center gap-2">
-            <span className="w-9 h-9 rounded-xl bg-[#fef8ee] border border-amber-200 flex items-center justify-center text-[#c8860a]">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="location-picker-title"
+        className="w-full max-w-xl bg-white rounded-3xl border border-[#e2e8f0] shadow-2xl overflow-hidden max-h-[92vh] flex flex-col"
+      >
+        <div className="px-5 py-4 border-b border-[#e2e8f0] flex items-center justify-between bg-[#f8fafc]">
+          <div className="flex items-center gap-2.5">
+            <span className="w-9 h-9 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] flex items-center justify-center text-[#0c831f]">
               <Navigation className="w-4 h-4" />
             </span>
             <div>
-              <h3 className="text-base font-extrabold text-stone-900">Select Delivery Location</h3>
-              <p className="text-[11px] text-stone-500">
+              <h3 id="location-picker-title" className="text-base font-extrabold text-[#0f172a]">
+                Select Delivery Location
+              </h3>
+              <p className="text-[11px] text-[#64748b]">
                 Origin: LIMRA Egra ({cfg.origin_lat.toFixed(4)}, {cfg.origin_lng.toFixed(4)}) &middot; ₹
                 {cfg.per_km_rate}/km
               </p>
@@ -399,7 +423,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Close location picker"
-            className="w-8 h-8 rounded-full hover:bg-stone-200/70 flex items-center justify-center text-stone-500 cursor-pointer"
+            className="w-8 h-8 rounded-full hover:bg-slate-200/70 flex items-center justify-center text-slate-500 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
           </button>
@@ -411,7 +435,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
               type="button"
               onClick={handleUseCurrentGps}
               disabled={geoLoading}
-              className="flex-1 py-2.5 px-4 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+              className="flex-1 py-2.5 px-4 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60 transition-colors"
             >
               <LocateFixed className="w-4 h-4" />
               <span>{geoLoading ? 'Detecting GPS…' : 'Use Current GPS Location'}</span>
@@ -421,7 +445,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
               placeholder="Search Egra area / village…"
-              className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] bg-[#faf8f5] text-xs font-medium text-stone-900"
+              className="flex-1 px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] focus:bg-white text-xs font-medium text-[#0f172a]"
             />
           </div>
 
@@ -433,7 +457,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
           {savedAddresses.length > 0 && (
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748b] mb-1.5">
                 Saved Addresses
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -442,17 +466,17 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                     key={addr.id}
                     type="button"
                     onClick={() => handlePickSaved(addr)}
-                    className="text-left p-2.5 rounded-xl border border-[#e7e0d6] hover:border-[#c8860a] bg-[#faf8f5] transition-colors cursor-pointer"
+                    className="text-left p-2.5 rounded-xl border border-[#e2e8f0] hover:border-[#0c831f] bg-[#f8fafc] transition-colors cursor-pointer"
                   >
                     <div className="flex items-center justify-between">
-                      <span className="text-xs font-extrabold text-stone-900">{addr.label}</span>
+                      <span className="text-xs font-extrabold text-[#0f172a]">{addr.label}</span>
                       {addr.is_default && (
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 font-bold">
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f] font-bold">
                           Default
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-stone-600 truncate mt-0.5">{addr.address_line}</p>
+                    <p className="text-[11px] text-[#64748b] truncate mt-0.5">{addr.address_line}</p>
                   </button>
                 ))}
               </div>
@@ -460,7 +484,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
           )}
 
           <div>
-            <p className="text-[11px] font-bold uppercase tracking-wider text-stone-500 mb-1.5">
+            <p className="text-[11px] font-bold uppercase tracking-wider text-[#64748b] mb-1.5">
               Quick Egra Areas &amp; Distance Tiers
             </p>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto pr-1">
@@ -468,15 +492,18 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 <button
                   key={area.name}
                   type="button"
+                  title={area.name}
                   onClick={() => handlePickArea(area)}
-                  className={`text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer flex items-center justify-between gap-2 ${
+                  className={`min-w-0 text-left px-3 py-2 rounded-xl border text-xs transition-colors cursor-pointer flex items-center justify-between gap-2 ${
                     draft.areaName === area.name
-                      ? 'bg-[#fef8ee] border-[#c8860a] text-stone-900 font-bold'
-                      : 'bg-white border-[#e7e0d6] hover:bg-stone-50 text-stone-700'
+                      ? 'bg-[#f0fdf4] border-[#0c831f] text-[#0f172a] font-bold'
+                      : 'bg-white border-[#e2e8f0] hover:bg-[#f8fafc] text-slate-700'
                   }`}
                 >
-                  <span className="truncate">{area.name}</span>
-                  <span className="text-[10px] font-bold text-[#a16207] shrink-0">~{area.km} km</span>
+                  <span className="min-w-0 leading-snug break-words">{area.name}</span>
+                  <span className="text-[10px] font-bold text-[#0c831f] shrink-0 whitespace-nowrap">
+                    ~{area.km} km
+                  </span>
                 </button>
               ))}
             </div>
@@ -484,7 +511,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <div className="sm:col-span-2">
-              <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+              <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                 1. Street / House / Area (Delivery Address)
               </label>
               <input
@@ -493,12 +520,12 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 value={draft.delivery_address}
                 onChange={(e) => setDraft((p) => ({ ...p, delivery_address: e.target.value }))}
                 placeholder="House No, Para, Road, Egra"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-xs font-medium text-stone-900"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-xs font-medium text-[#0f172a]"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+              <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                 2. Landmark
               </label>
               <input
@@ -506,12 +533,12 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 value={draft.landmark}
                 onChange={(e) => setDraft((p) => ({ ...p, landmark: e.target.value }))}
                 placeholder="Near temple / school / chowk"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-xs font-medium text-stone-900"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-xs font-medium text-[#0f172a]"
               />
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
+              <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
                 3. Delivery Notes
               </label>
               <input
@@ -519,36 +546,55 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 value={draft.delivery_notes}
                 onChange={(e) => setDraft((p) => ({ ...p, delivery_notes: e.target.value }))}
                 placeholder="Call on arrival / gate code"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e7e0d6] text-xs font-medium text-stone-900"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-[#e2e8f0] text-xs font-medium text-[#0f172a]"
               />
             </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
-                4a. GPS Latitude
-              </label>
-              <input
-                type="number"
-                step="0.000001"
-                value={latInput}
-                onChange={(e) => setLatInput(e.target.value)}
-                placeholder="21.860307"
-                className="w-full px-3.5 py-2 rounded-xl border border-[#e7e0d6] text-xs font-mono text-stone-900"
-              />
-            </div>
+            <div className="sm:col-span-2 pt-1">
+              <button
+                type="button"
+                aria-expanded={showAdvancedGps}
+                onClick={() => setShowAdvancedGps((prev) => !prev)}
+                className="w-full px-3 py-2 rounded-xl border border-[#e2e8f0] bg-[#f8fafc] hover:bg-slate-100 text-[11px] font-bold text-slate-700 flex items-center justify-between cursor-pointer transition-colors"
+              >
+                <span>Advanced GPS (Coordinates)</span>
+                {showAdvancedGps ? (
+                  <ChevronUp className="w-4 h-4 text-slate-500" />
+                ) : (
+                  <ChevronDown className="w-4 h-4 text-slate-500" />
+                )}
+              </button>
+              {showAdvancedGps && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2 p-3 rounded-xl border border-[#e2e8f0] bg-[#f8fafc]">
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
+                      4a. GPS Latitude
+                    </label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={latInput}
+                      onChange={(e) => setLatInput(e.target.value)}
+                      placeholder="21.860307"
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#e2e8f0] bg-white text-xs font-mono text-[#0f172a]"
+                    />
+                  </div>
 
-            <div>
-              <label className="block text-[11px] font-bold text-stone-600 uppercase mb-1">
-                4b. GPS Longitude
-              </label>
-              <input
-                type="number"
-                step="0.000001"
-                value={lngInput}
-                onChange={(e) => setLngInput(e.target.value)}
-                placeholder="87.479380"
-                className="w-full px-3.5 py-2 rounded-xl border border-[#e7e0d6] text-xs font-mono text-stone-900"
-              />
+                  <div>
+                    <label className="block text-[11px] font-bold text-[#64748b] uppercase mb-1">
+                      4b. GPS Longitude
+                    </label>
+                    <input
+                      type="number"
+                      step="0.000001"
+                      value={lngInput}
+                      onChange={(e) => setLngInput(e.target.value)}
+                      placeholder="87.479380"
+                      className="w-full px-3.5 py-2 rounded-xl border border-[#e2e8f0] bg-white text-xs font-mono text-[#0f172a]"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           </div>
 
@@ -558,7 +604,7 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
                 ? 'bg-red-50 border-red-200 text-red-800'
                 : !minPreview.allowed
                   ? 'bg-amber-50 border-amber-200 text-amber-900'
-                  : 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                  : 'bg-[#f0fdf4] border-[#bbf7d0] text-emerald-900'
             }`}
           >
             <div className="font-extrabold flex items-center justify-between">
@@ -581,13 +627,13 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-4 py-2.5 rounded-xl border border-[#e7e0d6] text-xs font-bold text-stone-700 cursor-pointer"
+              className="px-4 py-2.5 rounded-xl border border-[#e2e8f0] text-xs font-bold text-slate-700 hover:bg-[#f8fafc] cursor-pointer transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
-              className="px-5 py-2.5 rounded-xl bg-[#c8860a] hover:bg-[#a16207] text-white text-xs font-extrabold cursor-pointer"
+              className="px-5 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer transition-colors"
             >
               Confirm Delivery Location
             </button>

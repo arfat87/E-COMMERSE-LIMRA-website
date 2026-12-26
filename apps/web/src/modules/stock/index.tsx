@@ -33,12 +33,13 @@ import {
 import { ApiError, apiGet, apiPost } from '../../core/api-client.js';
 import {
   fetchMyAccess,
-  getSession,
   onAuthStateChange,
   signInWithEmailPassword,
+  signInWithGoogle,
   signOut,
 } from '../../core/auth.js';
 import type { ModuleRouteProps, StaffAccessProfile } from '../../core/module-types.js';
+import { StaffLoginCard } from '../../core/StaffLoginCard.js';
 import {
   enqueueMutation,
   flushOutbox,
@@ -65,8 +66,6 @@ export default function StockManagerSurface({
   const [authChecking, setAuthChecking] = useState(true);
   const [profile, setProfile] = useState<StaffAccessProfile | null>(null);
   const [authError, setAuthError] = useState('');
-  const [loginEmail, setLoginEmail] = useState('');
-  const [loginPassword, setLoginPassword] = useState('');
   const [loginBusy, setLoginBusy] = useState(false);
 
   const [currentWeek, setCurrentWeek] = useState(() => getWeekInfo(new Date()));
@@ -104,12 +103,11 @@ export default function StockManagerSurface({
     setAuthChecking(true);
     setAuthError('');
     try {
-      const session = await getSession();
-      if (!session) {
+      const access = await fetchMyAccess();
+      if (!access.authenticated) {
         setProfile(null);
         return;
       }
-      const access = await fetchMyAccess();
       setProfile(access);
     } catch (err) {
       setProfile(null);
@@ -416,13 +414,12 @@ export default function StockManagerSurface({
     }
   };
 
-  const handlePortalLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handlePortalLogin = async (email: string, password: string) => {
     if (loginBusy) return;
     setLoginBusy(true);
     setAuthError('');
     try {
-      const { error } = await signInWithEmailPassword(loginEmail, loginPassword);
+      const { error } = await signInWithEmailPassword(email, password);
       if (error) setAuthError(error.message);
       else await checkSessionAndAccess();
     } catch (err) {
@@ -432,10 +429,26 @@ export default function StockManagerSurface({
     }
   };
 
+  const handleGoogleLogin = async () => {
+    if (loginBusy) return;
+    setLoginBusy(true);
+    setAuthError('');
+    try {
+      const redirectTo =
+        typeof window !== 'undefined' ? `${window.location.origin}/stock-user` : undefined;
+      const { error } = await signInWithGoogle(redirectTo);
+      if (error) setAuthError(error.message || 'Google sign-in could not be started.');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setLoginBusy(false);
+    }
+  };
+
   if (authChecking) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#faf8f5] text-stone-700 p-6">
-        <div className="h-9 w-9 rounded-full border-3 border-amber-200 border-t-[#c8860a] animate-spin" />
+      <div className="min-h-screen flex flex-col items-center justify-center gap-3 bg-[#f8fafc] text-slate-700 p-6">
+        <div className="h-9 w-9 rounded-full border-3 border-emerald-200 border-t-[#0c831f] animate-spin" />
         <p className="text-sm font-semibold">Checking Godown Stock session…</p>
       </div>
     );
@@ -443,90 +456,36 @@ export default function StockManagerSurface({
 
   if (!profile || !profile.authenticated) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#faf8f5] p-6">
-        <div className="w-full max-w-md rounded-2xl border border-[#e7e0d6] bg-white p-6 shadow-lg space-y-5">
-          <div className="text-center space-y-2">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#fef8ee] border border-[#fde68a] text-[#c8860a]">
-              <Warehouse className="h-6 w-6" />
-            </div>
-            <h1 className="text-xl font-extrabold text-stone-900">LIMRA · Godown Stock</h1>
-            <p className="text-xs text-stone-500">
-              Sign in as Stock/Data User, Manager, or Admin to manage Phase-1 Godown Inventory &amp; FIFO batches.
-            </p>
-          </div>
-
-          {authError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-red-700">
-              {authError}
-            </div>
-          )}
-
-          <form onSubmit={handlePortalLogin} className="space-y-3">
-            <div>
-              <label htmlFor="stk-login-email" className="block text-xs font-bold text-stone-700 mb-1">
-                Staff Email
-              </label>
-              <input
-                id="stk-login-email"
-                type="email"
-                required
-                value={loginEmail}
-                onChange={(e) => setLoginEmail(e.target.value)}
-                placeholder="stock@limraresturent.in"
-                className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2.5 text-sm focus:border-[#c8860a] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label htmlFor="stk-login-pass" className="block text-xs font-bold text-stone-700 mb-1">
-                Password
-              </label>
-              <input
-                id="stk-login-pass"
-                type="password"
-                required
-                value={loginPassword}
-                onChange={(e) => setLoginPassword(e.target.value)}
-                placeholder="Enter password"
-                className="w-full rounded-xl border border-[#d6ccc0] px-3 py-2.5 text-sm focus:border-[#c8860a] focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={loginBusy}
-              className="w-full rounded-xl bg-[#c8860a] py-2.5 text-sm font-bold text-white hover:bg-[#a16207] disabled:opacity-60 cursor-pointer"
-            >
-              {loginBusy ? 'Signing In…' : 'Sign In to Godown Stock'}
-            </button>
-          </form>
-
-          <div className="flex items-center justify-between pt-2 border-t border-stone-100 text-xs">
-            <button
-              type="button"
-              onClick={() => navigate('/admin-login?redirect=%2Fstock-user')}
-              className="font-bold text-[#a16207] hover:underline cursor-pointer"
-            >
-              Open Staff Login
-            </button>
-            <button
-              type="button"
-              onClick={() => navigate('/')}
-              className="font-semibold text-stone-500 hover:text-stone-800 cursor-pointer"
-            >
-              Storefront
-            </button>
-          </div>
-        </div>
-      </div>
+      <StaffLoginCard
+        title="LIMRA · Godown Stock"
+        subtitle="Sign in as Stock/Data User, Manager, or Admin to manage Phase-1 Godown Inventory & FIFO batches."
+        emailPlaceholder="stock@limraresturent.in"
+        icon={<Warehouse className="w-5 h-5" />}
+        onSubmitPassword={handlePortalLogin}
+        onGoogleSignIn={handleGoogleLogin}
+        onNavigateBack={() => navigate('/')}
+        loading={loginBusy}
+        error={authError || null}
+        footerLinks={
+          <button
+            type="button"
+            onClick={() => navigate('/admin-login?redirect=%2Fstock-user')}
+            className="font-bold text-[#0c831f] hover:underline cursor-pointer"
+          >
+            Open Full Staff Login
+          </button>
+        }
+      />
     );
   }
 
   if (!roleAllowed) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-[#faf8f5] p-6">
+      <div className="min-h-screen flex items-center justify-center bg-[#f8fafc] p-6">
         <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 text-center space-y-4 shadow-md">
           <ShieldAlert className="mx-auto h-10 w-10 text-red-600" />
-          <h1 className="text-lg font-extrabold text-stone-900">Stock Access Restricted</h1>
-          <p className="text-xs text-stone-600">
+          <h1 className="text-lg font-extrabold text-slate-900">Stock Access Restricted</h1>
+          <p className="text-xs text-slate-600">
             Role <strong>{profile.role}</strong> does not have permission for Godown Stock management.
           </p>
           <div className="flex justify-center gap-2">
@@ -534,7 +493,7 @@ export default function StockManagerSurface({
               <button
                 type="button"
                 onClick={() => navigate(profile.portalPath!)}
-                className="rounded-xl bg-[#c8860a] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                className="rounded-xl bg-[#0c831f] hover:bg-[#096a18] px-4 py-2 text-xs font-bold text-white cursor-pointer"
               >
                 Go to My Portal
               </button>
@@ -542,7 +501,7 @@ export default function StockManagerSurface({
             <button
               type="button"
               onClick={() => void signOut()}
-              className="rounded-xl border border-stone-300 px-4 py-2 text-xs font-bold text-stone-700 cursor-pointer"
+              className="rounded-xl border border-slate-300 px-4 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               Sign Out
             </button>
@@ -553,27 +512,27 @@ export default function StockManagerSurface({
   }
 
   return (
-    <div className="min-h-screen bg-[#faf8f5] text-stone-900 pb-12">
-      <header className="sticky top-0 z-30 border-b border-[#e7e0d6] bg-white/95 backdrop-blur-xs">
+    <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] pb-12">
+      <header className="sticky top-0 z-30 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto max-w-7xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
             {isEmbeddedAdminPanel && (
               <button
                 type="button"
                 onClick={() => navigate('/admin')}
-                className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-2.5 py-1.5 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-50 cursor-pointer"
               >
                 <ArrowLeft className="h-3.5 w-3.5" /> Admin
               </button>
             )}
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#fef8ee] border border-[#fde68a] text-[#c8860a]">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f]">
               <Warehouse className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-extrabold tracking-tight text-stone-900">
+              <h1 className="font-display text-base font-extrabold tracking-tight text-slate-900">
                 LIMRA · Phase-1 Godown Stock Suite
               </h1>
-              <p className="text-[11px] text-stone-500">
+              <p className="text-[11px] text-slate-500">
                 {profile.name || profile.email || profile.role} · Role:{' '}
                 <strong className="uppercase">{profile.role}</strong>
                 {costMasked ? ' · Finance Masked' : ''}
@@ -582,11 +541,11 @@ export default function StockManagerSurface({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex items-center gap-1 rounded-xl border border-[#d6ccc0] bg-[#faf8f5] px-2 py-1 text-xs font-bold">
+            <div className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-[#f8fafc] px-2 py-1 text-xs font-bold text-slate-800">
               <button
                 type="button"
                 onClick={() => setCurrentWeek((w) => shiftWeek(w, -1))}
-                className="rounded-lg p-1 hover:bg-stone-200 cursor-pointer"
+                className="rounded-lg p-1 hover:bg-slate-200 cursor-pointer"
                 aria-label="Previous week"
               >
                 <ChevronLeft className="h-4 w-4" />
@@ -597,7 +556,7 @@ export default function StockManagerSurface({
               <button
                 type="button"
                 onClick={() => setCurrentWeek((w) => shiftWeek(w, 1))}
-                className="rounded-lg p-1 hover:bg-stone-200 cursor-pointer"
+                className="rounded-lg p-1 hover:bg-slate-200 cursor-pointer"
                 aria-label="Next week"
               >
                 <ChevronRight className="h-4 w-4" />
@@ -609,14 +568,14 @@ export default function StockManagerSurface({
                 <button
                   type="button"
                   onClick={() => setEntryModal({ mode: 'IN' })}
-                  className="inline-flex items-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-emerald-700 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-xl bg-[#0c831f] px-3 py-2 text-xs font-extrabold text-white hover:bg-[#096a18] cursor-pointer"
                 >
                   <ArrowDownCircle className="h-4 w-4" /> + Stock IN
                 </button>
                 <button
                   type="button"
                   onClick={() => setEntryModal({ mode: 'OUT' })}
-                  className="inline-flex items-center gap-1 rounded-xl bg-amber-600 px-3 py-2 text-xs font-extrabold text-white hover:bg-amber-700 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-2 text-xs font-extrabold text-white hover:bg-slate-800 cursor-pointer"
                 >
                   <ArrowUpCircle className="h-4 w-4" /> − Stock OUT
                 </button>
@@ -626,7 +585,7 @@ export default function StockManagerSurface({
             <button
               type="button"
               onClick={() => void loadStock()}
-              className="inline-flex items-center gap-1 rounded-xl border border-[#d6ccc0] bg-white px-3 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${loadingStock ? 'animate-spin' : ''}`} />
               Sync
@@ -635,7 +594,7 @@ export default function StockManagerSurface({
             <button
               type="button"
               onClick={() => void signOut()}
-              className="inline-flex items-center gap-1 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+              className="inline-flex items-center gap-1 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs font-bold text-red-700 hover:bg-red-100 cursor-pointer"
             >
               <LogOut className="h-3.5 w-3.5" /> Logout
             </button>
@@ -643,13 +602,13 @@ export default function StockManagerSurface({
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-4 py-5 space-y-4">
+      <main className="mx-auto max-w-7xl px-4 py-5 space-y-4 limra-page-enter">
         {toastMsg && (
           <div
             className={`rounded-xl border px-4 py-2.5 text-xs font-bold ${
               toastMsg.isError
                 ? 'bg-red-50 border-red-200 text-red-800'
-                : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-[#f0fdf4] border-[#bbf7d0] text-[#0c831f]'
             }`}
           >
             {toastMsg.text}
@@ -692,7 +651,7 @@ export default function StockManagerSurface({
 
         {/* Low Stock Alert Banner */}
         {lowStockRows.length > 0 && (
-          <section className="rounded-2xl border border-amber-300 bg-[#fef8ee] p-4 space-y-2.5">
+          <section className="rounded-2xl border border-amber-200 bg-amber-50/80 p-4 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-extrabold text-amber-900">
                 <AlertTriangle className="h-4 w-4 text-amber-600" />
@@ -703,8 +662,8 @@ export default function StockManagerSurface({
                 onClick={() => setLowStockOnly((v) => !v)}
                 className={`rounded-xl px-3 py-1.5 text-xs font-bold border cursor-pointer ${
                   lowStockOnly
-                    ? 'bg-[#c8860a] text-white border-[#c8860a]'
-                    : 'bg-white text-stone-800 border-[#d6ccc0]'
+                    ? 'bg-[#0c831f] text-white border-[#0c831f]'
+                    : 'bg-white text-slate-800 border-slate-200 hover:bg-slate-50'
                 }`}
               >
                 {lowStockOnly ? 'Showing Low/Out Only (Clear)' : `Filter Low Stock (${lowStockRows.length})`}
@@ -716,7 +675,7 @@ export default function StockManagerSurface({
                   key={item.sku}
                   className="inline-flex items-center gap-2 rounded-xl border border-amber-200 bg-white px-2.5 py-1.5 text-xs"
                 >
-                  <span className="font-bold text-stone-900">{item.name}</span>
+                  <span className="font-bold text-slate-900">{item.name}</span>
                   <span
                     className={`font-mono font-extrabold ${
                       item.closeQty <= 0 ? 'text-red-600' : 'text-amber-700'
@@ -728,7 +687,7 @@ export default function StockManagerSurface({
                     <button
                       type="button"
                       onClick={() => setEntryModal({ mode: 'IN', sku: item.sku })}
-                      className="rounded-lg bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white cursor-pointer"
+                      className="rounded-lg bg-[#0c831f] hover:bg-[#096a18] px-2 py-0.5 text-[11px] font-bold text-white cursor-pointer"
                     >
                       +IN
                     </button>
@@ -741,55 +700,55 @@ export default function StockManagerSurface({
 
         {/* KPI Cards */}
         <section className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Tracked SKUs</div>
-            <div className="mt-1 text-xl font-black text-stone-900">{displayRows.length}</div>
-            <div className="text-[11px] text-stone-500">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase text-slate-500">Tracked SKUs</div>
+            <div className="mt-1 text-xl font-black text-slate-900">{displayRows.length}</div>
+            <div className="text-[11px] text-slate-500">
               {lowStockRows.length} low / out-of-stock
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Opening Stock Value</div>
-            <div className="mt-1 text-lg font-black font-mono text-stone-900">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase text-slate-500">Opening Stock Value</div>
+            <div className="mt-1 text-lg font-black font-mono text-slate-900">
               {formatStockInr(stockData?.totals?.openValue ?? null, costMasked)}
             </div>
-            <div className="text-[11px] text-stone-500">
+            <div className="text-[11px] text-slate-500">
               {stockData?.totals?.openItems ?? 0} items on hand
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Purchases (+ IN)</div>
-            <div className="mt-1 text-lg font-black font-mono text-emerald-700">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase text-slate-500">Purchases (+ IN)</div>
+            <div className="mt-1 text-lg font-black font-mono text-[#0c831f]">
               {formatStockInr(stockData?.totals?.inValue ?? null, costMasked)}
             </div>
-            <div className="text-[11px] text-stone-500">
+            <div className="text-[11px] text-slate-500">
               {stockData?.totals?.inCount ?? stockData?.ins?.length ?? 0} inward entries
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">Usage (− OUT)</div>
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase text-slate-500">Usage (− OUT)</div>
             <div className="mt-1 text-lg font-black font-mono text-amber-700">
               {formatStockInr(stockData?.totals?.outValue ?? null, costMasked)}
             </div>
-            <div className="text-[11px] text-stone-500">
+            <div className="text-[11px] text-slate-500">
               {stockData?.totals?.outCount ?? stockData?.outs?.length ?? 0} outward issues
             </div>
           </div>
 
-          <div className="rounded-2xl border border-[#e7e0d6] bg-white p-3.5 shadow-xs">
-            <div className="text-[11px] font-bold uppercase text-stone-500">
+          <div className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs">
+            <div className="text-[11px] font-bold uppercase text-slate-500">
               Closing Valuation / Margin
             </div>
-            <div className="mt-1 text-lg font-black font-mono text-stone-900">
+            <div className="mt-1 text-lg font-black font-mono text-slate-900">
               {formatStockInr(
                 stockData?.valuation?.totalCostValue ?? stockData?.totals?.closeValue ?? null,
                 costMasked,
               )}
             </div>
-            <div className="text-[11px] text-stone-500">
+            <div className="text-[11px] text-slate-500">
               {costMasked
                 ? `Profit Margin: ${MASKED_LABEL}`
                 : `Est. Margin: ${stockData?.valuation?.overallMarginPct ?? 0}%`}
@@ -798,16 +757,16 @@ export default function StockManagerSurface({
         </section>
 
         {/* Controls & Tabs */}
-        <section className="rounded-2xl border border-[#e7e0d6] bg-white p-4 shadow-xs space-y-3">
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap gap-1.5">
               <button
                 type="button"
                 onClick={() => setActiveTab('ledger')}
-                className={`rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+                className={`rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer border transition-colors ${
                   activeTab === 'ledger'
-                    ? 'bg-stone-900 text-white'
-                    : 'bg-[#faf8f5] text-stone-700 hover:bg-stone-200/70'
+                    ? 'bg-[#f0fdf4] text-[#0c831f] border-[#bbf7d0] font-extrabold'
+                    : 'bg-[#f8fafc] text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 <Package className="inline h-3.5 w-3.5 mr-1" />
@@ -816,10 +775,10 @@ export default function StockManagerSurface({
               <button
                 type="button"
                 onClick={() => setActiveTab('movements')}
-                className={`rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+                className={`rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer border transition-colors ${
                   activeTab === 'movements'
-                    ? 'bg-stone-900 text-white'
-                    : 'bg-[#faf8f5] text-stone-700 hover:bg-stone-200/70'
+                    ? 'bg-[#f0fdf4] text-[#0c831f] border-[#bbf7d0] font-extrabold'
+                    : 'bg-[#f8fafc] text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 <Layers className="inline h-3.5 w-3.5 mr-1" />
@@ -828,10 +787,10 @@ export default function StockManagerSurface({
               <button
                 type="button"
                 onClick={() => setActiveTab('variance')}
-                className={`rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer ${
+                className={`rounded-xl px-3.5 py-2 text-xs font-bold cursor-pointer border transition-colors ${
                   activeTab === 'variance'
-                    ? 'bg-stone-900 text-white'
-                    : 'bg-[#faf8f5] text-stone-700 hover:bg-stone-200/70'
+                    ? 'bg-[#f0fdf4] text-[#0c831f] border-[#bbf7d0] font-extrabold'
+                    : 'bg-[#f8fafc] text-slate-600 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 <AlertTriangle className="inline h-3.5 w-3.5 mr-1" />
@@ -840,13 +799,13 @@ export default function StockManagerSurface({
             </div>
 
             <div className="relative w-full sm:w-72">
-              <Search className="absolute left-3 top-2.5 h-4 w-4 text-stone-400" />
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search SKU, item, supplier…"
-                className="w-full rounded-xl border border-[#d6ccc0] bg-[#faf8f5] pl-9 pr-3 py-2 text-xs font-semibold text-stone-900 focus:border-[#c8860a] focus:bg-white focus:outline-none"
+                className="w-full rounded-xl border border-slate-200 bg-[#f8fafc] pl-9 pr-3 py-2 text-xs font-semibold text-slate-900 focus:border-[#0c831f] focus:bg-white focus:outline-none"
               />
             </div>
           </div>
@@ -858,8 +817,8 @@ export default function StockManagerSurface({
                 onClick={() => setCategoryFilter('all')}
                 className={`rounded-full px-3 py-1 text-[11px] font-bold border cursor-pointer ${
                   categoryFilter === 'all'
-                    ? 'bg-[#c8860a] text-white border-[#c8860a]'
-                    : 'bg-[#faf8f5] text-stone-700 border-[#d6ccc0]'
+                    ? 'bg-[#0c831f] text-white border-[#0c831f]'
+                    : 'bg-[#f8fafc] text-slate-700 border-slate-200 hover:bg-slate-100'
                 }`}
               >
                 All Categories
@@ -871,8 +830,8 @@ export default function StockManagerSurface({
                   onClick={() => setCategoryFilter(cat)}
                   className={`rounded-full px-3 py-1 text-[11px] font-bold border cursor-pointer ${
                     categoryFilter === cat
-                      ? 'bg-[#c8860a] text-white border-[#c8860a]'
-                      : 'bg-[#faf8f5] text-stone-700 border-[#d6ccc0]'
+                      ? 'bg-[#0c831f] text-white border-[#0c831f]'
+                      : 'bg-[#f8fafc] text-slate-700 border-slate-200 hover:bg-slate-100'
                   }`}
                 >
                   {cat}
@@ -887,7 +846,7 @@ export default function StockManagerSurface({
               <button
                 type="button"
                 onClick={() => void loadStock()}
-                className="rounded-xl bg-[#c8860a] px-4 py-2 text-xs font-bold text-white cursor-pointer"
+                className="rounded-xl bg-[#0c831f] hover:bg-[#096a18] px-4 py-2 text-xs font-bold text-white cursor-pointer"
               >
                 Retry
               </button>
@@ -895,9 +854,9 @@ export default function StockManagerSurface({
           ) : activeTab === 'ledger' ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-stone-200 text-[10px] uppercase text-stone-500">
+                <thead className="border-b border-slate-200 bg-[#f8fafc] text-[10px] uppercase text-slate-500">
                   <tr>
-                    <th className="py-2.5 pr-3">Item &amp; SKU</th>
+                    <th className="py-2.5 px-2">Item &amp; SKU</th>
                     <th className="py-2.5 pr-3">Category</th>
                     <th className="py-2.5 pr-3 text-right">Unit Cost</th>
                     <th className="py-2.5 pr-3 text-right">Open</th>
@@ -906,37 +865,37 @@ export default function StockManagerSurface({
                     <th className="py-2.5 pr-3 text-right">Closing Bal</th>
                     <th className="py-2.5 pr-3 text-right">Closing Value</th>
                     <th className="py-2.5 pr-3 text-center">Alert Status</th>
-                    <th className="py-2.5 text-right">Actions</th>
+                    <th className="py-2.5 pr-2 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-100">
+                <tbody className="divide-y divide-slate-100">
                   {filteredRows.length === 0 ? (
                     <tr>
-                      <td colSpan={10} className="py-8 text-center text-stone-500">
+                      <td colSpan={10} className="py-8 text-center text-slate-500">
                         No stock items match your filter.
                       </td>
                     </tr>
                   ) : (
                     filteredRows.map((row) => (
-                      <tr key={row.sku} className="hover:bg-[#faf8f5]">
-                        <td className="py-2.5 pr-3">
-                          <div className="font-bold text-stone-900">{row.name}</div>
-                          <div className="font-mono text-[11px] text-indigo-700">
+                      <tr key={row.sku} className="hover:bg-[#f8fafc]">
+                        <td className="py-2.5 px-2">
+                          <div className="font-bold text-slate-900">{row.name}</div>
+                          <div className="font-mono text-[11px] text-slate-500">
                             {row.sku} · {row.unit}
                           </div>
                         </td>
-                        <td className="py-2.5 pr-3 text-stone-600">{row.category}</td>
-                        <td className="py-2.5 pr-3 text-right font-mono">
+                        <td className="py-2.5 pr-3 text-slate-600">{row.category}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-700">
                           {formatStockInr(row.rate, costMasked)}
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono">{fmtQty(row.openQty)}</td>
-                        <td className="py-2.5 pr-3 text-right font-mono text-emerald-700 font-bold">
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-700">{fmtQty(row.openQty)}</td>
+                        <td className="py-2.5 pr-3 text-right font-mono text-[#0c831f] font-bold">
                           {row.inQty > 0 ? `+${fmtQty(row.inQty)}` : '—'}
                         </td>
                         <td className="py-2.5 pr-3 text-right font-mono text-amber-700 font-bold">
                           {row.outQty > 0 ? `−${fmtQty(row.outQty)}` : '—'}
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono font-extrabold">
+                        <td className="py-2.5 pr-3 text-right font-mono font-extrabold text-slate-900">
                           {fmtQty(row.closeQty)} {row.unit}
                           {row.deficitQty > 0 && (
                             <div className="text-[10px] text-red-600">
@@ -944,7 +903,7 @@ export default function StockManagerSurface({
                             </div>
                           )}
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                        <td className="py-2.5 pr-3 text-right font-mono font-bold text-slate-900">
                           {formatStockInr(row.closeValue, costMasked)}
                         </td>
                         <td className="py-2.5 pr-3 text-center">
@@ -954,17 +913,17 @@ export default function StockManagerSurface({
                                 ? 'bg-red-100 text-red-800'
                                 : row.status === 'Low'
                                   ? 'bg-amber-100 text-amber-800'
-                                  : 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]'
                             }`}
                           >
                             {row.status} (Min {fmtQty(row.min)})
                           </span>
                         </td>
-                        <td className="py-2.5 text-right whitespace-nowrap space-x-1">
+                        <td className="py-2.5 pr-2 text-right whitespace-nowrap space-x-1">
                           <button
                             type="button"
                             onClick={() => setBatchModalSku(row.sku)}
-                            className="rounded-lg border border-stone-300 bg-white px-2 py-1 text-[11px] font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                            className="rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
                           >
                             FIFO Lots
                           </button>
@@ -973,14 +932,14 @@ export default function StockManagerSurface({
                               <button
                                 type="button"
                                 onClick={() => setEntryModal({ mode: 'IN', sku: row.sku })}
-                                className="rounded-lg bg-emerald-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
+                                className="rounded-lg bg-[#0c831f] hover:bg-[#096a18] px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
                               >
                                 +IN
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setEntryModal({ mode: 'OUT', sku: row.sku })}
-                                className="rounded-lg bg-amber-600 px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
+                                className="rounded-lg bg-slate-800 hover:bg-slate-900 px-2 py-1 text-[11px] font-bold text-white cursor-pointer"
                               >
                                 −OUT
                               </button>
@@ -996,34 +955,34 @@ export default function StockManagerSurface({
           ) : activeTab === 'movements' ? (
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
-                <thead className="border-b border-stone-200 text-[10px] uppercase text-stone-500">
+                <thead className="border-b border-slate-200 bg-[#f8fafc] text-[10px] uppercase text-slate-500">
                   <tr>
-                    <th className="py-2.5 pr-3">Date</th>
+                    <th className="py-2.5 px-2">Date</th>
                     <th className="py-2.5 pr-3">Type</th>
                     <th className="py-2.5 pr-3">Item &amp; SKU</th>
                     <th className="py-2.5 pr-3 text-right">Qty</th>
                     <th className="py-2.5 pr-3 text-right">Unit Rate</th>
                     <th className="py-2.5 pr-3 text-right">Total</th>
                     <th className="py-2.5 pr-3">Party / Purpose</th>
-                    <th className="py-2.5">Notes</th>
+                    <th className="py-2.5 pr-2">Notes</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-stone-100">
+                <tbody className="divide-y divide-slate-100">
                   {combinedMovements.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="py-8 text-center text-stone-500">
+                      <td colSpan={8} className="py-8 text-center text-slate-500">
                         No stock movements recorded in this week.
                       </td>
                     </tr>
                   ) : (
                     combinedMovements.map((m) => (
-                      <tr key={m.id}>
-                        <td className="py-2.5 pr-3 font-mono text-stone-600">{m.date}</td>
+                      <tr key={m.id} className="hover:bg-[#f8fafc]">
+                        <td className="py-2.5 px-2 font-mono text-slate-600">{m.date}</td>
                         <td className="py-2.5 pr-3">
                           <span
                             className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
                               m.type === 'IN'
-                                ? 'bg-emerald-100 text-emerald-800'
+                                ? 'bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]'
                                 : 'bg-amber-100 text-amber-800'
                             }`}
                           >
@@ -1031,20 +990,20 @@ export default function StockManagerSurface({
                           </span>
                         </td>
                         <td className="py-2.5 pr-3">
-                          <div className="font-bold text-stone-900">{m.name}</div>
-                          <div className="font-mono text-[11px] text-indigo-700">{m.sku}</div>
+                          <div className="font-bold text-slate-900">{m.name}</div>
+                          <div className="font-mono text-[11px] text-slate-500">{m.sku}</div>
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                        <td className="py-2.5 pr-3 text-right font-mono font-bold text-slate-900">
                           {m.type === 'IN' ? '+' : '−'} {fmtQty(m.qty)} {m.unit}
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono">
+                        <td className="py-2.5 pr-3 text-right font-mono text-slate-700">
                           {formatStockInr(m.rate, costMasked)}
                         </td>
-                        <td className="py-2.5 pr-3 text-right font-mono font-bold">
+                        <td className="py-2.5 pr-3 text-right font-mono font-bold text-slate-900">
                           {formatStockInr(m.amount, costMasked)}
                         </td>
-                        <td className="py-2.5 pr-3 text-stone-700">{m.party}</td>
-                        <td className="py-2.5 text-stone-500">{m.notes || '—'}</td>
+                        <td className="py-2.5 pr-3 text-slate-700">{m.party}</td>
+                        <td className="py-2.5 pr-2 text-slate-500">{m.notes || '—'}</td>
                       </tr>
                     ))
                   )}
@@ -1054,7 +1013,7 @@ export default function StockManagerSurface({
           ) : (
             <div className="space-y-3">
               {varianceRows.length === 0 ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-6 text-center text-xs font-bold text-emerald-800">
+                <div className="rounded-xl border border-[#bbf7d0] bg-[#f0fdf4] p-6 text-center text-xs font-bold text-[#0c831f]">
                   All Godown FIFO ledgers are balanced with zero deficit or theoretical variance.
                 </div>
               ) : (
@@ -1065,7 +1024,7 @@ export default function StockManagerSurface({
                       className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50/60 p-3 text-xs"
                     >
                       <div>
-                        <div className="font-extrabold text-stone-900">
+                        <div className="font-extrabold text-slate-900">
                           {r.name} ({r.sku})
                         </div>
                         <div className="text-red-800 mt-0.5 space-x-2">
@@ -1086,7 +1045,7 @@ export default function StockManagerSurface({
                       <button
                         type="button"
                         onClick={() => setBatchModalSku(r.sku)}
-                        className="rounded-xl border border-stone-300 bg-white px-3 py-1.5 text-xs font-bold text-stone-800 cursor-pointer shrink-0"
+                        className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-800 cursor-pointer shrink-0"
                       >
                         Inspect Lots
                       </button>

@@ -137,7 +137,7 @@ export function UpiCollectionModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-stone-950/60 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs"
       role="dialog"
       aria-modal="true"
       aria-labelledby="dp-upi-modal-title"
@@ -145,31 +145,31 @@ export function UpiCollectionModal({
         if (e.target === e.currentTarget && !busy) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-2xl border border-[#e7e0d6] bg-white p-5 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
+      <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl space-y-4 max-h-[92vh] overflow-y-auto">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <h3 id="dp-upi-modal-title" className="text-lg font-extrabold text-stone-900">
+            <h3 id="dp-upi-modal-title" className="text-lg font-extrabold text-slate-900">
               Doorstep UPI Payment
             </h3>
-            <p className="text-xs text-stone-500">
+            <p className="text-xs text-slate-500">
               Order #{orderNum} · {order.customer_name || 'Customer'}
             </p>
           </div>
           <button
             type="button"
             onClick={() => !busy && onClose()}
-            className="rounded-lg p-1.5 text-stone-500 hover:bg-stone-100 cursor-pointer"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 cursor-pointer"
             aria-label="Close UPI modal"
           >
             <X className="h-5 w-5" />
           </button>
         </div>
 
-        <div className="rounded-xl bg-[#fef8ee] border border-[#fde68a] p-3 text-center">
-          <div className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+        <div className="rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] p-3 text-center">
+          <div className="text-[11px] font-bold uppercase tracking-wider text-[#0c831f]">
             Collect Exact Amount
           </div>
-          <div className="text-2xl font-black text-stone-900 tabular-nums">{formatInr(amount)}</div>
+          <div className="text-2xl font-black text-slate-900 tabular-nums">{formatInr(amount)}</div>
         </div>
 
         {paymentConfig.razorpayEnabled && (
@@ -208,7 +208,7 @@ export function UpiCollectionModal({
                     type="button"
                     disabled={rzpBusy}
                     onClick={handleCheckRazorpay}
-                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#0c831f] hover:bg-[#096a18] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
                   >
                     <RefreshCw className="h-3.5 w-3.5" /> Check Paid Status
                   </button>
@@ -219,30 +219,30 @@ export function UpiCollectionModal({
           </div>
         )}
 
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-[#e7e0d6] bg-[#faf8f5] p-4">
+        <div className="flex flex-col items-center gap-2 rounded-xl border border-slate-200 bg-[#f8fafc] p-4">
           {hasRealVpa ? (
             <>
               {qrDataUrl ? (
                 <img
                   src={qrDataUrl}
                   alt={`UPI QR for Order #${orderNum}`}
-                  className="h-52 w-52 rounded-xl border border-stone-200 bg-white p-2 shadow-xs"
+                  className="h-52 w-52 rounded-xl border border-slate-200 bg-white p-2 shadow-xs"
                 />
               ) : (
-                <div className="flex h-52 w-52 flex-col items-center justify-center rounded-xl border border-dashed border-stone-300 bg-white text-stone-500">
+                <div className="flex h-52 w-52 flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 bg-white text-slate-500">
                   <QrCode className="h-8 w-8 mb-1" />
                   <span className="text-xs">Generating QR…</span>
                 </div>
               )}
-              <div className="text-xs font-bold text-stone-700 text-center">
-                {merchantName} · <code className="rounded bg-stone-200/70 px-1.5 py-0.5">{upiId}</code>
+              <div className="text-xs font-bold text-slate-700 text-center">
+                {merchantName} · <code className="rounded bg-slate-200/70 px-1.5 py-0.5">{upiId}</code>
               </div>
               {upiUri && (
                 <a
                   href={upiUri}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white px-3 py-2 text-xs font-bold text-stone-800 hover:bg-stone-50 no-underline"
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs font-bold text-slate-800 hover:bg-slate-50 no-underline"
                 >
-                  <Smartphone className="h-4 w-4 text-[#c8860a]" /> Open Customer UPI App
+                  <Smartphone className="h-4 w-4 text-[#0c831f]" /> Open Customer UPI App
                 </a>
               )}
             </>
@@ -262,7 +262,7 @@ export function UpiCollectionModal({
             <div>
               <label
                 htmlFor="dp-upi-utr-input"
-                className="block text-xs font-bold text-stone-700 mb-1"
+                className="block text-xs font-bold text-slate-700 mb-1"
               >
                 12-Digit UPI UTR / Transaction Reference *
               </label>
@@ -277,7 +277,7 @@ export function UpiCollectionModal({
                   setErrorMsg('');
                 }}
                 placeholder="Enter exact 12-digit UTR (e.g. 432198765432)"
-                className="w-full rounded-xl border border-[#d6ccc0] bg-white px-3 py-2.5 text-sm font-mono font-semibold text-stone-900 focus:border-[#c8860a] focus:outline-none"
+                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-sm font-mono font-semibold text-slate-900 focus:border-[#0c831f] focus:outline-none"
               />
               {errorMsg && <p className="mt-1 text-xs font-semibold text-red-600">{errorMsg}</p>}
             </div>
@@ -287,14 +287,14 @@ export function UpiCollectionModal({
                 type="button"
                 disabled={busy}
                 onClick={onClose}
-                className="rounded-xl border border-stone-300 bg-white px-4 py-2.5 text-xs font-bold text-stone-700 hover:bg-stone-50 cursor-pointer"
+                className="rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
               >
                 Close
               </button>
               <button
                 type="submit"
                 disabled={busy}
-                className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0c831f] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#096a18] disabled:opacity-60 cursor-pointer"
               >
                 <CheckCircle2 className="h-4 w-4" />
                 {busy ? 'Verifying…' : 'Verify & Confirm UPI Paid'}

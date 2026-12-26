@@ -2,6 +2,7 @@
  * /api/upload & /api/upload-image — Authenticated Image Upload (<=256KB, Supabase Storage `menu-images`)
  */
 
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,6 +11,7 @@ import { requireRole } from "../lib/auth.js";
 import { checkRateLimit } from "../lib/rate-limit.js";
 import { jsonError } from "../lib/responses.js";
 import { supabase } from "../lib/supabase.js";
+import { registerRuntimeMediaAsset } from "./cms.js";
 
 const MENU_STORAGE_BUCKET = process.env["SUPABASE_MENU_BUCKET"] || "menu-images";
 const __filename = fileURLToPath(import.meta.url);
@@ -46,6 +48,10 @@ app.openapi(uploadRoute, async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
   const image = body["image"];
   const filename = body["filename"] ? String(body["filename"]) : "dish_photo";
+  const rawFolder = String(body["folder"] || "menu").toLowerCase().trim();
+  const folder = (["logo", "hero", "menu", "blog", "gallery", "general"].includes(rawFolder)
+    ? rawFolder
+    : "general") as "logo" | "hero" | "menu" | "blog" | "gallery" | "general";
 
   if (!image || typeof image !== "string") {
     return jsonError(c, {
@@ -70,11 +76,11 @@ app.openapi(uploadRoute, async (c) => {
     buffer = Buffer.from(image, "base64");
   }
 
-  if (buffer.length > 256 * 1024) {
+  if (buffer.length > 512 * 1024) {
     return jsonError(c, {
       status: 413,
       code: "PAYLOAD_TOO_LARGE",
-      message: `Payload too large (${(buffer.length / 1024).toFixed(1)} KB). Maximum allowed is 256 KB.`,
+      message: `Payload too large (${(buffer.length / 1024).toFixed(1)} KB). Maximum allowed is 512 KB.`,
     });
   }
 
@@ -155,14 +161,44 @@ app.openapi(uploadRoute, async (c) => {
     }
   }
 
+  const sizeKB = Number((buffer.length / 1024).toFixed(1));
+  const assetId = randomUUID();
+  const nowIso = new Date().toISOString();
+  try {
+    await supabase.from("media_library").insert([
+      {
+        id: assetId,
+        url: publicUrl,
+        filename: targetFileName,
+        folder,
+        size_kb: sizeKB,
+        uploaded_by: auth.user?.email || auth.role || "admin",
+        created_at: nowIso,
+      },
+    ]);
+  } catch {
+    // Non-fatal if media_library table is not yet migrated
+  }
+  registerRuntimeMediaAsset({
+    id: assetId,
+    url: publicUrl,
+    filename: targetFileName,
+    folder,
+    size_kb: sizeKB,
+    uploaded_by: auth.user?.email || auth.role || "admin",
+    created_at: nowIso,
+  });
+
   return c.json(
     {
       success: true,
+      id: assetId,
       url: publicUrl,
       filename: targetFileName,
+      folder,
       storageMode,
       sizeBytes: buffer.length,
-      sizeKB: Number((buffer.length / 1024).toFixed(1)),
+      sizeKB,
     },
     200
   );
