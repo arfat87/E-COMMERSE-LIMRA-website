@@ -27,6 +27,7 @@ import {
   ChevronLeft,
   ChevronRight,
   ClipboardList,
+  Eye,
   FileSpreadsheet,
   FileText,
   Globe,
@@ -51,6 +52,7 @@ import {
   Settings,
   Shield,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   TrendingUp,
   Truck,
@@ -72,17 +74,20 @@ import type {
 } from '../../core/module-types.js';
 import { generateIdempotencyKey } from '../../core/offline-db.js';
 import {
-  buildReceiptHtml,
+  buildKotHtml,
   buildReceiptHtmlWithQr,
   printOrderBill,
   triggerReceiptPreviewPopup,
 } from '../../core/print-bridge.js';
-import { subscribeStaffRealtime, supabase } from '../../core/supabase.js';
+import { OrderDetailDrawer } from '../../core/OrderDetailDrawer.js';
+import { subscribeStaffRealtime } from '../../core/supabase.js';
 import { AdminBlogSection } from './AdminBlogSection.js';
 import { AdminDeliveryControlSection } from './AdminDeliveryControlSection.js';
 import { AdminMenuSection } from './AdminMenuSection.js';
 import {
   AdminPrinterStudioSection,
+  fetchUnifiedPrinterSettings,
+  normalizePrinterSettingsPayload,
   readStoredPrinterStudio,
 } from './AdminPrinterStudioSection.js';
 import { AdminRbacSection } from './AdminRbacSection.js';
@@ -324,8 +329,14 @@ const SIDEBAR_GROUPS: ReadonlyArray<SidebarAccordionGroupDef> = [
         target: { section: 'website', websiteTab: 'hero' },
       },
       {
+        id: 'cms_order',
+        label: 'Section Order & Visibility',
+        icon: SlidersHorizontal,
+        target: { section: 'website', websiteTab: 'sections' },
+      },
+      {
         id: 'cms_blocks',
-        label: 'Section Copy & Layout',
+        label: 'Section Copy (27)',
         icon: Type,
         target: { section: 'website', websiteTab: 'blocks' },
       },
@@ -517,6 +528,7 @@ export function AdminPanel({
   const debouncedOrdersSearch = useLocalDebouncedValue(ordersSearch, 250);
   const [ordersPage, setOrdersPage] = useState(1);
   const [holdSettleOrder, setHoldSettleOrder] = useState<OrderRecord | null>(null);
+  const [detailOrder, setDetailOrder] = useState<OrderRecord | null>(null);
 
   // Compact POS Billing Workstation
   const [posSearch, setPosSearch] = useState('');
@@ -613,7 +625,7 @@ export function AdminPanel({
       if (printerSettings.auto_silent_print === false) {
         const html =
           opts.type === 'KOT'
-            ? buildReceiptHtml(order, items, printerSettings, { isReprint: opts.isReprint })
+            ? buildKotHtml(order, items, printerSettings, { isReprint: opts.isReprint })
             : await buildReceiptHtmlWithQr(order, items, printerSettings, {
                 isReprint: opts.isReprint,
               });
@@ -715,8 +727,8 @@ export function AdminPanel({
 
   const loadPrinterAndCmsConfigs = useCallback(async () => {
     try {
-      const [dbPrinterRes, cmsRes] = await Promise.all([
-        supabase.from('printer_settings').select('*').limit(1).maybeSingle(),
+      const [unifiedPrinter, cmsRes] = await Promise.all([
+        fetchUnifiedPrinterSettings(),
         apiGet<{ config?: Record<string, unknown> }>('/api/cms').catch(() => null),
       ]);
 
@@ -740,17 +752,14 @@ export function AdminPanel({
         }
       }
 
-      const dbData =
-        dbPrinterRes?.data && typeof dbPrinterRes.data === 'object'
-          ? (dbPrinterRes.data as PrinterSettingsRecord)
-          : {};
-
-      setPrinterSettings({
-        ...DEFAULT_PRINTER,
-        ...cmsPrinter,
-        ...storedPrinter,
-        ...dbData,
-      });
+      setPrinterSettings(
+        normalizePrinterSettingsPayload({
+          ...DEFAULT_PRINTER,
+          ...cmsPrinter,
+          ...storedPrinter,
+          ...(unifiedPrinter || {}),
+        }),
+      );
     } catch {
       // Non-fatal
     }
@@ -1139,7 +1148,6 @@ export function AdminPanel({
     }
     if (t.section === 'website') {
       if (section !== 'website') return false;
-      if (t.websiteTab === 'blocks') return websiteTab === 'blocks' || websiteTab === 'sections';
       return websiteTab === t.websiteTab;
     }
     if (t.section === 'blog') {
@@ -2105,76 +2113,100 @@ export function AdminPanel({
                     <span className="text-xs font-medium text-[#0c831f]">Live sync</span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-                    {onlinePending.slice(0, 8).map((o) => (
-                      <div
-                        key={o.id}
-                        className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4 space-y-3"
-                      >
-                        <div className="flex justify-between items-start gap-2">
-                          <div>
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-sm text-slate-900">
-                                #{o.order_number || o.id.slice(0, 6)}
-                              </span>
-                              <span className="text-[11px] font-medium uppercase text-amber-700">
-                                {o.status}
-                              </span>
+                    {onlinePending.slice(0, 8).map((o) => {
+                      const lineItems = o.items || o.order_items || [];
+                      return (
+                        <div
+                          key={o.id}
+                          className="bg-slate-50/70 border border-slate-200/80 rounded-xl p-4 space-y-3"
+                        >
+                          <div className="flex justify-between items-start gap-2">
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailOrder(o)}
+                                  className="font-semibold text-sm text-slate-900 hover:text-[#0c831f] hover:underline cursor-pointer"
+                                >
+                                  #{o.order_number || o.id.slice(0, 6)}
+                                </button>
+                                <span className="text-[11px] font-medium uppercase text-amber-700">
+                                  {o.status}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDetailOrder(o)}
+                                  className="px-2 py-0.5 rounded-md bg-white border border-slate-200 hover:border-[#0c831f] text-[11px] font-medium text-slate-600 hover:text-[#0c831f] cursor-pointer transition-colors"
+                                >
+                                  {lineItems.length > 0
+                                    ? `${lineItems.length} item${lineItems.length === 1 ? '' : 's'} · View Details`
+                                    : 'View Details'}
+                                </button>
+                              </div>
+                              <p className="text-xs text-slate-500 mt-0.5">
+                                {o.customer_name} · {o.customer_phone}
+                              </p>
                             </div>
-                            <p className="text-xs text-slate-500 mt-0.5">
-                              {o.customer_name} · {o.customer_phone}
-                            </p>
+                            <span className="font-semibold text-sm tabular-nums text-slate-900">
+                              {formatBillAmount(o.total_amount || 0)}
+                            </span>
                           </div>
-                          <span className="font-semibold text-sm tabular-nums text-slate-900">
-                            {formatBillAmount(o.total_amount || 0)}
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {o.status === 'pending' && (
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(o)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3.5 h-3.5 text-[#0c831f]" />
+                              Details
+                            </button>
+                            {o.status === 'pending' && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleOrderAction(o, { status: 'confirmed' }, 'Accepted order')
+                                }
+                                className="px-3 py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer"
+                              >
+                                Accept
+                              </button>
+                            )}
                             <button
                               type="button"
                               onClick={() =>
-                                void handleOrderAction(o, { status: 'confirmed' }, 'Accepted order')
+                                void handleOrderAction(o, { status: 'preparing' }, 'Preparing')
                               }
-                              className="px-3 py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer"
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
                             >
-                              Accept
+                              Preparing
                             </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleOrderAction(o, { status: 'preparing' }, 'Preparing')
-                            }
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
-                          >
-                            Preparing
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              void handleOrderAction(o, { status: 'ready' }, 'Ready')
-                            }
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
-                          >
-                            Ready
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setHoldSettleOrder(o)}
-                            className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
-                          >
-                            Settle
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleVoidOrder(o)}
-                            className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-red-600 text-xs font-medium cursor-pointer"
-                          >
-                            Void
-                          </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleOrderAction(o, { status: 'ready' }, 'Ready')
+                              }
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium cursor-pointer"
+                            >
+                              Ready
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHoldSettleOrder(o)}
+                              className="px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium cursor-pointer"
+                            >
+                              Settle
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void handleVoidOrder(o)}
+                              className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-red-600 text-xs font-medium cursor-pointer"
+                            >
+                              Void
+                            </button>
+                          </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -2229,68 +2261,94 @@ export function AdminPanel({
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100">
-                        {paginatedHubOrders.map((o) => (
-                          <tr key={o.id} className="hover:bg-slate-50/60">
-                            <td className="px-4 py-3">
-                              <div className="font-semibold text-slate-900">
-                                #{o.order_number || o.id.slice(0, 6)}
-                              </div>
-                              {o.invoice_number && (
-                                <div className="text-[11px] font-mono text-slate-400">
-                                  {o.invoice_number}
+                        {paginatedHubOrders.map((o) => {
+                          const lineItems = o.items || o.order_items || [];
+                          return (
+                            <tr key={o.id} className="hover:bg-slate-50/60">
+                              <td className="px-4 py-3">
+                                <div className="flex items-center gap-2">
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailOrder(o)}
+                                    className="font-semibold text-slate-900 hover:text-[#0c831f] hover:underline cursor-pointer text-left"
+                                  >
+                                    #{o.order_number || o.id.slice(0, 6)}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setDetailOrder(o)}
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 hover:bg-emerald-50 text-[10px] font-medium text-slate-600 hover:text-[#0c831f] cursor-pointer transition-colors"
+                                  >
+                                    {lineItems.length > 0
+                                      ? `${lineItems.length} item${lineItems.length === 1 ? '' : 's'}`
+                                      : 'Details'}
+                                  </button>
                                 </div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="font-medium text-slate-800">
-                                {o.customer_name || 'Walk-in'}
-                              </div>
-                              <div className="text-[11px] text-slate-400">{o.customer_phone}</div>
-                            </td>
-                            <td className="px-4 py-3 uppercase font-medium text-slate-600">
-                              {o.ticket_status || o.status}
-                            </td>
-                            <td className="px-4 py-3 text-slate-600">
-                              {o.payment_status} ({o.payment_method || '—'})
-                            </td>
-                            <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
-                              {formatBillAmount(o.total_amount || 0)}
-                            </td>
-                            <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
-                              {o.payment_status !== 'paid' && (
+                                {o.invoice_number && (
+                                  <div className="text-[11px] font-mono text-slate-400">
+                                    {o.invoice_number}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-4 py-3">
+                                <div className="font-medium text-slate-800">
+                                  {o.customer_name || 'Walk-in'}
+                                </div>
+                                <div className="text-[11px] text-slate-400">{o.customer_phone}</div>
+                              </td>
+                              <td className="px-4 py-3 uppercase font-medium text-slate-600">
+                                {o.ticket_status || o.status}
+                              </td>
+                              <td className="px-4 py-3 text-slate-600">
+                                {o.payment_status} ({o.payment_method || '—'})
+                              </td>
+                              <td className="px-4 py-3 text-right font-semibold tabular-nums text-slate-900">
+                                {formatBillAmount(o.total_amount || 0)}
+                              </td>
+                              <td className="px-4 py-3 text-right space-x-1.5 whitespace-nowrap">
                                 <button
                                   type="button"
-                                  onClick={() => setHoldSettleOrder(o)}
-                                  className="px-2.5 py-1 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white font-semibold cursor-pointer"
+                                  onClick={() => setDetailOrder(o)}
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  Settle
+                                  <Eye className="w-3 h-3 text-[#0c831f]" />
+                                  Details
                                 </button>
-                              )}
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void dispatchPrintRespectingMode(o, o.items || [], {
-                                    type: 'BILL',
-                                    isReprint: o.payment_status === 'paid',
-                                  })
-                                }
-                                className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Printer className="w-3 h-3" />
-                                Print
-                              </button>
-                              {o.payment_status !== 'refunded' && (
+                                {o.payment_status !== 'paid' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setHoldSettleOrder(o)}
+                                    className="px-2.5 py-1 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white font-semibold cursor-pointer"
+                                  >
+                                    Settle
+                                  </button>
+                                )}
                                 <button
                                   type="button"
-                                  onClick={() => void handleVoidOrder(o)}
-                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-red-600 font-medium cursor-pointer"
+                                  onClick={() =>
+                                    void dispatchPrintRespectingMode(o, lineItems, {
+                                      type: 'BILL',
+                                      isReprint: o.payment_status === 'paid',
+                                    })
+                                  }
+                                  className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1 cursor-pointer"
                                 >
-                                  Void
+                                  <Printer className="w-3 h-3" />
+                                  Print
                                 </button>
-                              )}
-                            </td>
-                          </tr>
-                        ))}
+                                {o.payment_status !== 'refunded' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => void handleVoidOrder(o)}
+                                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-red-50 text-red-600 font-medium cursor-pointer"
+                                  >
+                                    Void
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                         {paginatedHubOrders.length === 0 && (
                           <tr>
                             <td colSpan={6} className="px-4 py-10 text-center text-slate-400">
@@ -2469,13 +2527,23 @@ export function AdminPanel({
                       {formatBillAmount(tbl.runningTotal)}
                     </p>
                     {tbl.occupied && tbl.orders[0] && (
-                      <button
-                        type="button"
-                        onClick={() => setHoldSettleOrder(tbl.orders[0]!)}
-                        className="mt-3 w-full py-1.5 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer transition-colors"
-                      >
-                        Settle Table
-                      </button>
+                      <div className="mt-3 flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailOrder(tbl.orders[0]!)}
+                          className="flex-1 py-1.5 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-medium inline-flex items-center justify-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3 h-3 text-[#0c831f]" />
+                          Details
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldSettleOrder(tbl.orders[0]!)}
+                          className="flex-1 py-1.5 px-2 rounded-lg bg-[#0c831f] hover:bg-[#096818] text-white text-xs font-semibold cursor-pointer transition-colors"
+                        >
+                          Settle
+                        </button>
+                      </div>
                     )}
                   </div>
                 ))}
@@ -2634,6 +2702,30 @@ export function AdminPanel({
           void refreshAll();
         }}
         onToast={showToast}
+      />
+
+      <OrderDetailDrawer
+        order={detailOrder}
+        onClose={() => setDetailOrder(null)}
+        onPrintBill={(ord) =>
+          void dispatchPrintRespectingMode(ord, ord.items || ord.order_items || [], {
+            type: 'BILL',
+            isReprint: ord.payment_status === 'paid',
+          })
+        }
+        onPrintKot={(ord) =>
+          void dispatchPrintRespectingMode(ord, ord.items || ord.order_items || [], {
+            type: 'KOT',
+          })
+        }
+        onSettle={
+          detailOrder && detailOrder.payment_status !== 'paid'
+            ? (ord) => {
+                setDetailOrder(null);
+                setHoldSettleOrder(ord);
+              }
+            : undefined
+        }
       />
     </div>
   );

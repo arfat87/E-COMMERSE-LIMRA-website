@@ -89,18 +89,27 @@ export interface OrderRecord {
   updated_at?: string | null;
   settled_at?: string | null;
   items?: OrderItemRecord[];
+  order_items?: OrderItemRecord[];
 }
 
 export interface PrinterSettingsRecord {
   restaurant_name?: string;
   restaurant_address?: string;
   restaurant_phone?: string;
+  restaurant_logo?: string;
+  logo_url?: string;
+  bill_logo_url?: string;
   restaurant_gstin?: string;
   restaurant_fssai?: string;
   gstin?: string;
   fssai?: string;
+  fssai_number?: string;
   sac_code?: string;
   bill_upi_id?: string;
+  upi_id?: string;
+  bill_upi_payee_name?: string;
+  upi_name?: string;
+  bill_qr_size?: 'small' | 'medium' | 'large' | 'none' | string;
   auto_silent_print?: boolean;
   bill_paper_width?: 58 | 80 | number;
   kot_paper_width?: 58 | 80 | number;
@@ -123,6 +132,10 @@ export interface PrinterSettingsRecord {
   kot_bottom_feed?: number;
   bill_auto_cut?: 'partial' | 'full' | string;
   kot_auto_cut?: 'partial' | 'full' | string;
+  bill_font_size?: number;
+  bill_font_weight?: string;
+  bill_density?: 'ultra-compact' | 'compact' | 'comfortable' | string;
+  kot_font_size?: 'medium' | 'large' | 'xlarge' | string;
 }
 
 export type PrintJobType = 'BILL' | 'KOT' | 'KOT_AND_BILL';

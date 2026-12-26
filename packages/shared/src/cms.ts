@@ -16,6 +16,33 @@ export interface PosWorkstationConfig {
 }
 
 export interface PrinterStudioConfig {
+  // Restaurant & Receipt Identity
+  restaurant_name?: string;
+  restaurant_address?: string;
+  restaurant_phone?: string;
+  logo_url?: string;
+  restaurant_logo?: string;
+  bill_logo_url?: string;
+  // Regulatory & Tax (Rule 46 / SAC 996331)
+  gstin?: string;
+  restaurant_gstin?: string;
+  fssai_number?: string;
+  restaurant_fssai?: string;
+  sac_code?: string;
+  cgst_rate?: number;
+  sgst_rate?: number;
+  // Payment & Review QR Controls
+  bill_show_upi_qr?: boolean;
+  upi_id?: string;
+  bill_upi_id?: string;
+  upi_name?: string;
+  bill_upi_payee_name?: string;
+  bill_qr_size?: "small" | "medium" | "large" | "none" | string;
+  bill_show_review_qr?: boolean;
+  bill_review_url?: string;
+  bill_review_heading?: string;
+  bill_review_subtext?: string;
+  // Hardware, Paper & Typography Calibration (TVS RP3200 Plus)
   auto_silent_print?: boolean;
   bill_printer_name?: string;
   kot_printer_name?: string;
@@ -29,11 +56,12 @@ export interface PrinterStudioConfig {
   kot_copies?: number;
   bill_show_logo?: boolean;
   bill_show_tax_summary?: boolean;
-  bill_show_upi_qr?: boolean;
-  bill_show_review_qr?: boolean;
   bill_header_text?: string;
   bill_footer_message?: string;
-  bill_review_url?: string;
+  bill_font_size?: number;
+  bill_font_weight?: string;
+  bill_density?: "ultra-compact" | "compact" | "comfortable" | string;
+  kot_font_size?: "medium" | "large" | "xlarge" | string;
 }
 
 export interface DeliveryPartnerControls {
@@ -61,6 +89,29 @@ export const DEFAULT_POS_WORKSTATION_CONFIG: Readonly<PosWorkstationConfig> = Ob
 });
 
 export const DEFAULT_PRINTER_STUDIO_CONFIG: Readonly<PrinterStudioConfig> = Object.freeze({
+  restaurant_name: "LIMRA RESTAURANT",
+  restaurant_address: "Main Road, Near Bus Stand, Egra, Purba Medinipur, WB - 721429",
+  restaurant_phone: "+91 7501299357",
+  logo_url: "/images/logo.png",
+  restaurant_logo: "/images/logo.png",
+  bill_logo_url: "/images/logo.png",
+  gstin: "",
+  restaurant_gstin: "",
+  fssai_number: "",
+  restaurant_fssai: "",
+  sac_code: "996331",
+  cgst_rate: 2.5,
+  sgst_rate: 2.5,
+  bill_show_upi_qr: true,
+  upi_id: "",
+  bill_upi_id: "",
+  upi_name: "LIMRA RESTAURANT",
+  bill_upi_payee_name: "LIMRA RESTAURANT",
+  bill_qr_size: "medium",
+  bill_show_review_qr: false,
+  bill_review_url: "",
+  bill_review_heading: "LOVE YOUR EXPERIENCE?",
+  bill_review_subtext: "Scan to leave us a Google Review",
   auto_silent_print: true,
   bill_printer_name: "",
   kot_printer_name: "",
@@ -74,11 +125,12 @@ export const DEFAULT_PRINTER_STUDIO_CONFIG: Readonly<PrinterStudioConfig> = Obje
   kot_copies: 1,
   bill_show_logo: true,
   bill_show_tax_summary: true,
-  bill_show_upi_qr: false,
-  bill_show_review_qr: false,
   bill_header_text: "",
-  bill_footer_message: "Thank you for dining with us! Visit again.",
-  bill_review_url: "",
+  bill_footer_message: "Thank You! Visit Again.",
+  bill_font_size: 11.5,
+  bill_font_weight: "800",
+  bill_density: "compact",
+  kot_font_size: "large",
 });
 
 export const DEFAULT_DELIVERY_PARTNER_CONTROLS: Readonly<DeliveryPartnerControls> = Object.freeze({
@@ -102,6 +154,7 @@ export interface SiteSectionsVisibility {
   announcement: boolean;
   distance_banner: boolean;
   hero: boolean;
+  trust_strip: boolean;
   promo_banner: boolean;
   chefs_picks: boolean;
   combos: boolean;
@@ -113,6 +166,66 @@ export interface SiteSectionsVisibility {
   dine_in_cta: boolean;
   whatsapp_fab: boolean;
 }
+
+export type WebsiteSectionKey =
+  | "hero"
+  | "trust_strip"
+  | "promo_banner"
+  | "chefs_picks"
+  | "combos"
+  | "full_menu"
+  | "about_letter"
+  | "blog_posts"
+  | "gallery"
+  | "order_tracker";
+
+export const DEFAULT_WEBSITE_SECTION_ORDER: readonly WebsiteSectionKey[] = Object.freeze([
+  "hero",
+  "trust_strip",
+  "promo_banner",
+  "chefs_picks",
+  "combos",
+  "full_menu",
+  "about_letter",
+  "blog_posts",
+  "gallery",
+  "order_tracker",
+]);
+
+export type CashierSectionKey =
+  | "pos"
+  | "tables"
+  | "hold"
+  | "online"
+  | "item_report"
+  | "sales"
+  | "delivery"
+  | "stock";
+
+export const DEFAULT_CASHIER_SECTION_ORDER: readonly CashierSectionKey[] = Object.freeze([
+  "pos",
+  "tables",
+  "hold",
+  "online",
+  "item_report",
+  "sales",
+  "delivery",
+  "stock",
+]);
+
+export type CashierSectionsVisibility = Record<CashierSectionKey, boolean>;
+
+export const DEFAULT_CASHIER_SECTIONS_VISIBILITY: Readonly<CashierSectionsVisibility> =
+  Object.freeze({
+    pos: true,
+    tables: true,
+    hold: true,
+    online: true,
+    item_report: true,
+    sales: true,
+    delivery: true,
+    stock: true,
+  });
 
 export interface SiteSectionBlocks {
   hero_trust_badge: string;
@@ -219,8 +332,11 @@ export interface SiteCmsConfig {
   // 4. Photo Gallery
   gallery_images: GalleryImageItem[];
 
-  // 5. Section Visibility & Copy Blocks
+  // 5. Section Visibility, Layout Ordering & Copy Blocks
   sections_visibility: SiteSectionsVisibility;
+  website_section_order: WebsiteSectionKey[];
+  cashier_section_order: CashierSectionKey[];
+  cashier_sections_visibility: CashierSectionsVisibility;
   section_blocks: SiteSectionBlocks;
 
   // 6. Contact, Socials, Footer & Legal
@@ -299,6 +415,7 @@ export const DEFAULT_SITE_CMS_CONFIG: Readonly<SiteCmsConfig> = Object.freeze({
     announcement: true,
     distance_banner: true,
     hero: true,
+    trust_strip: true,
     promo_banner: false,
     chefs_picks: true,
     combos: true,
@@ -310,6 +427,10 @@ export const DEFAULT_SITE_CMS_CONFIG: Readonly<SiteCmsConfig> = Object.freeze({
     dine_in_cta: true,
     whatsapp_fab: true,
   },
+
+  website_section_order: [...DEFAULT_WEBSITE_SECTION_ORDER],
+  cashier_section_order: [...DEFAULT_CASHIER_SECTION_ORDER],
+  cashier_sections_visibility: { ...DEFAULT_CASHIER_SECTIONS_VISIBILITY },
 
   section_blocks: { ...DEFAULT_SITE_SECTION_BLOCKS },
 
@@ -562,6 +683,7 @@ export function normalizeSiteCmsConfig(
     announcement: sanitizeBool(rawVis["announcement"], base.sections_visibility.announcement),
     distance_banner: sanitizeBool(rawVis["distance_banner"], base.sections_visibility.distance_banner),
     hero: sanitizeBool(rawVis["hero"], base.sections_visibility.hero),
+    trust_strip: sanitizeBool(rawVis["trust_strip"], base.sections_visibility.trust_strip ?? true),
     promo_banner: sanitizeBool(rawVis["promo_banner"], base.sections_visibility.promo_banner),
     chefs_picks: sanitizeBool(rawVis["chefs_picks"], base.sections_visibility.chefs_picks),
     combos: sanitizeBool(rawVis["combos"], base.sections_visibility.combos),
@@ -572,6 +694,62 @@ export function normalizeSiteCmsConfig(
     order_tracker: sanitizeBool(rawVis["order_tracker"], base.sections_visibility.order_tracker),
     dine_in_cta: sanitizeBool(rawVis["dine_in_cta"], base.sections_visibility.dine_in_cta),
     whatsapp_fab: sanitizeBool(rawVis["whatsapp_fab"], base.sections_visibility.whatsapp_fab),
+  };
+
+  const sanitizeSectionOrder = <T extends string>(
+    candidate: unknown,
+    fallback: readonly T[],
+    canonical: readonly T[]
+  ): T[] => {
+    const allowed = new Set<string>(canonical);
+    const source = Array.isArray(candidate) ? candidate : fallback;
+    const seen = new Set<T>();
+    const out: T[] = [];
+    for (const item of source) {
+      const key = String(item ?? "").trim() as T;
+      if (allowed.has(key) && !seen.has(key)) {
+        seen.add(key);
+        out.push(key);
+      }
+    }
+    for (const key of canonical) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(key);
+      }
+    }
+    return out;
+  };
+
+  const website_section_order: WebsiteSectionKey[] = sanitizeSectionOrder(
+    src["website_section_order"],
+    base.website_section_order ?? DEFAULT_WEBSITE_SECTION_ORDER,
+    DEFAULT_WEBSITE_SECTION_ORDER
+  );
+
+  const cashier_section_order: CashierSectionKey[] = sanitizeSectionOrder(
+    src["cashier_section_order"],
+    base.cashier_section_order ?? DEFAULT_CASHIER_SECTION_ORDER,
+    DEFAULT_CASHIER_SECTION_ORDER
+  );
+
+  const cashierVisBase: CashierSectionsVisibility =
+    base.cashier_sections_visibility ?? DEFAULT_CASHIER_SECTIONS_VISIBILITY;
+  const rawCashierVis =
+    src["cashier_sections_visibility"] &&
+    typeof src["cashier_sections_visibility"] === "object" &&
+    !Array.isArray(src["cashier_sections_visibility"])
+      ? (src["cashier_sections_visibility"] as Record<string, unknown>)
+      : {};
+  const cashier_sections_visibility: CashierSectionsVisibility = {
+    pos: sanitizeBool(rawCashierVis["pos"], cashierVisBase.pos),
+    tables: sanitizeBool(rawCashierVis["tables"], cashierVisBase.tables),
+    hold: sanitizeBool(rawCashierVis["hold"], cashierVisBase.hold),
+    online: sanitizeBool(rawCashierVis["online"], cashierVisBase.online),
+    item_report: sanitizeBool(rawCashierVis["item_report"], cashierVisBase.item_report),
+    sales: sanitizeBool(rawCashierVis["sales"], cashierVisBase.sales),
+    delivery: sanitizeBool(rawCashierVis["delivery"], cashierVisBase.delivery),
+    stock: sanitizeBool(rawCashierVis["stock"], cashierVisBase.stock),
   };
 
   const blocksBase: SiteSectionBlocks = base.section_blocks ?? DEFAULT_SITE_SECTION_BLOCKS;
@@ -768,7 +946,88 @@ export function normalizeSiteCmsConfig(
     if (val === "partial") return "partial";
     return fallback === "full" ? "full" : "partial";
   };
+  const resolvedLogoUrl = sanitizeSafeUrl(
+    rawPrinter["bill_logo_url"] ?? rawPrinter["restaurant_logo"] ?? rawPrinter["logo_url"],
+    printerBase.bill_logo_url ?? printerBase.logo_url ?? "/images/logo.png"
+  );
+  const resolvedGstin = sanitizeString(
+    rawPrinter["gstin"] ?? rawPrinter["restaurant_gstin"],
+    printerBase.gstin ?? printerBase.restaurant_gstin ?? "",
+    20
+  ).trim();
+  const resolvedFssai = sanitizeString(
+    rawPrinter["fssai_number"] ?? rawPrinter["restaurant_fssai"] ?? rawPrinter["fssai"],
+    printerBase.fssai_number ?? printerBase.restaurant_fssai ?? "",
+    20
+  ).trim();
+  const resolvedUpiId = sanitizeString(
+    rawPrinter["upi_id"] ?? rawPrinter["bill_upi_id"],
+    printerBase.upi_id ?? printerBase.bill_upi_id ?? "",
+    120
+  ).trim();
+  const resolvedUpiName = sanitizeString(
+    rawPrinter["upi_name"] ?? rawPrinter["bill_upi_payee_name"],
+    printerBase.upi_name ?? printerBase.bill_upi_payee_name ?? "LIMRA RESTAURANT",
+    120
+  ).trim();
+  const clampNumRange = (val: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(min, Math.min(max, n));
+  };
+  const normQrSize = (val: unknown, fallback: string = "medium"): "small" | "medium" | "large" | "none" => {
+    const s = String(val ?? fallback).toLowerCase();
+    if (s === "small" || s === "medium" || s === "large" || s === "none") return s;
+    return "medium";
+  };
+  const normDensity = (
+    val: unknown,
+    fallback: string = "compact"
+  ): "ultra-compact" | "compact" | "comfortable" => {
+    const s = String(val ?? fallback).toLowerCase();
+    if (s === "ultra-compact" || s === "compact" || s === "comfortable") return s;
+    return "compact";
+  };
+  const normKotFontSize = (
+    val: unknown,
+    fallback: string = "large"
+  ): "medium" | "large" | "xlarge" => {
+    const s = String(val ?? fallback).toLowerCase();
+    if (s === "medium" || s === "large" || s === "xlarge") return s;
+    return "large";
+  };
+
   const printer_studio: PrinterStudioConfig = {
+    restaurant_name: sanitizeString(
+      rawPrinter["restaurant_name"],
+      printerBase.restaurant_name ?? "LIMRA RESTAURANT",
+      120
+    ),
+    restaurant_address: sanitizeString(
+      rawPrinter["restaurant_address"],
+      printerBase.restaurant_address ?? "Main Road, Near Bus Stand, Egra, Purba Medinipur, WB - 721429",
+      300
+    ),
+    restaurant_phone: sanitizeString(
+      rawPrinter["restaurant_phone"],
+      printerBase.restaurant_phone ?? "+91 7501299357",
+      40
+    ),
+    logo_url: resolvedLogoUrl,
+    restaurant_logo: resolvedLogoUrl,
+    bill_logo_url: resolvedLogoUrl,
+    gstin: resolvedGstin,
+    restaurant_gstin: resolvedGstin,
+    fssai_number: resolvedFssai,
+    restaurant_fssai: resolvedFssai,
+    sac_code: sanitizeString(rawPrinter["sac_code"], printerBase.sac_code ?? "996331", 16) || "996331",
+    cgst_rate: clampNumRange(rawPrinter["cgst_rate"], printerBase.cgst_rate ?? 2.5, 0, 28),
+    sgst_rate: clampNumRange(rawPrinter["sgst_rate"], printerBase.sgst_rate ?? 2.5, 0, 28),
+    upi_id: resolvedUpiId,
+    bill_upi_id: resolvedUpiId,
+    upi_name: resolvedUpiName,
+    bill_upi_payee_name: resolvedUpiName,
+    bill_qr_size: normQrSize(rawPrinter["bill_qr_size"], printerBase.bill_qr_size ?? "medium"),
     auto_silent_print: sanitizeBool(
       rawPrinter["auto_silent_print"],
       printerBase.auto_silent_print ?? true
@@ -808,7 +1067,7 @@ export function normalizeSiteCmsConfig(
     ),
     bill_show_upi_qr: sanitizeBool(
       rawPrinter["bill_show_upi_qr"],
-      printerBase.bill_show_upi_qr ?? false
+      printerBase.bill_show_upi_qr ?? true
     ),
     bill_show_review_qr: sanitizeBool(
       rawPrinter["bill_show_review_qr"],
@@ -821,13 +1080,31 @@ export function normalizeSiteCmsConfig(
     ),
     bill_footer_message: sanitizeString(
       rawPrinter["bill_footer_message"],
-      printerBase.bill_footer_message ?? "Thank you for dining with us! Visit again.",
+      printerBase.bill_footer_message ?? "Thank You! Visit Again.",
       300
     ),
     bill_review_url: sanitizeSafeUrl(
       rawPrinter["bill_review_url"],
       printerBase.bill_review_url ?? ""
     ),
+    bill_review_heading: sanitizeString(
+      rawPrinter["bill_review_heading"],
+      printerBase.bill_review_heading ?? "LOVE YOUR EXPERIENCE?",
+      120
+    ),
+    bill_review_subtext: sanitizeString(
+      rawPrinter["bill_review_subtext"],
+      printerBase.bill_review_subtext ?? "Scan to leave us a Google Review",
+      180
+    ),
+    bill_font_size: clampNumRange(rawPrinter["bill_font_size"], printerBase.bill_font_size ?? 11.5, 9, 16),
+    bill_font_weight: sanitizeString(
+      rawPrinter["bill_font_weight"],
+      printerBase.bill_font_weight ?? "800",
+      10
+    ),
+    bill_density: normDensity(rawPrinter["bill_density"], printerBase.bill_density ?? "compact"),
+    kot_font_size: normKotFontSize(rawPrinter["kot_font_size"], printerBase.kot_font_size ?? "large"),
   };
 
   const delBase: DeliveryPartnerControls =
@@ -900,6 +1177,9 @@ export function normalizeSiteCmsConfig(
 
     gallery_images,
     sections_visibility,
+    website_section_order,
+    cashier_section_order,
+    cashier_sections_visibility,
     section_blocks,
 
     phone: sanitizeString(src["phone"], base.phone, 40),
@@ -1002,8 +1282,64 @@ export const SiteSectionBlocksSchema = z.object({
   tracker_cta_label: z.string().max(60).optional(),
 });
 
+export const WebsiteSectionKeySchema = z.enum([
+  "hero",
+  "trust_strip",
+  "promo_banner",
+  "chefs_picks",
+  "combos",
+  "full_menu",
+  "about_letter",
+  "blog_posts",
+  "gallery",
+  "order_tracker",
+]);
+
+export const CashierSectionKeySchema = z.enum([
+  "pos",
+  "tables",
+  "hold",
+  "online",
+  "item_report",
+  "sales",
+  "delivery",
+  "stock",
+]);
+
+export const CashierSectionsVisibilitySchema = z.object({
+  pos: z.boolean().optional(),
+  tables: z.boolean().optional(),
+  hold: z.boolean().optional(),
+  online: z.boolean().optional(),
+  item_report: z.boolean().optional(),
+  sales: z.boolean().optional(),
+  delivery: z.boolean().optional(),
+  stock: z.boolean().optional(),
+});
+
 export const SiteCmsConfigPatchDto = z
   .object({
+    sections_visibility: z
+      .object({
+        announcement: z.boolean().optional(),
+        distance_banner: z.boolean().optional(),
+        hero: z.boolean().optional(),
+        trust_strip: z.boolean().optional(),
+        promo_banner: z.boolean().optional(),
+        chefs_picks: z.boolean().optional(),
+        combos: z.boolean().optional(),
+        full_menu: z.boolean().optional(),
+        about_letter: z.boolean().optional(),
+        blog_posts: z.boolean().optional(),
+        gallery: z.boolean().optional(),
+        order_tracker: z.boolean().optional(),
+        dine_in_cta: z.boolean().optional(),
+        whatsapp_fab: z.boolean().optional(),
+      })
+      .optional(),
+    website_section_order: z.array(WebsiteSectionKeySchema).optional(),
+    cashier_section_order: z.array(CashierSectionKeySchema).optional(),
+    cashier_sections_visibility: CashierSectionsVisibilitySchema.optional(),
     section_blocks: SiteSectionBlocksSchema.optional(),
   })
   .passthrough();

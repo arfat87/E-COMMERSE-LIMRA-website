@@ -62,7 +62,11 @@ export function HoldSettleModal({
 
   if (!open || !order) return null;
 
-  const items = Array.isArray(order.items) ? order.items : [];
+  const items = Array.isArray(order.items) && order.items.length > 0
+    ? order.items
+    : Array.isArray(order.order_items)
+      ? order.order_items
+      : [];
   const billing = calculateOrderBilling({
     items,
     deliveryFee: Number(order.delivery_fee || 0),

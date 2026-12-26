@@ -33,6 +33,7 @@ import {
   DEFAULT_DELIVERY_PRICING,
   DEFAULT_SITE_SECTION_BLOCKS,
   DEFAULT_WEBSITE_MEDIA,
+  DEFAULT_WEBSITE_SECTION_ORDER,
   EGRA_ORIGIN,
   evaluateDistanceMinimumOrder,
   formatBillAmount,
@@ -42,6 +43,7 @@ import {
   parseValidGpsPair,
   SAC_RESTAURANT_SERVICE,
   SGST_RATE_PCT,
+  type WebsiteSectionKey,
 } from '@limra/shared';
 import { apiGet, apiPost } from '../../core/api-client.js';
 import { onAuthStateChange, signOut } from '../../core/auth.js';
@@ -493,6 +495,33 @@ function StorefrontHomeView({
     () => new Set(featuredItems.map((f) => String(f.id))),
     [featuredItems],
   );
+
+  const comboItems = useMemo(
+    () => menuItems.filter((m) => (m.is_combo || m.category === 'combo') && m.available !== false),
+    [menuItems],
+  );
+
+  const sectionOrder = useMemo<WebsiteSectionKey[]>(() => {
+    const raw =
+      Array.isArray(cms.website_section_order) && cms.website_section_order.length > 0
+        ? cms.website_section_order
+        : [...DEFAULT_WEBSITE_SECTION_ORDER];
+    const seen = new Set<WebsiteSectionKey>();
+    const out: WebsiteSectionKey[] = [];
+    for (const key of raw) {
+      if ((DEFAULT_WEBSITE_SECTION_ORDER as readonly string[]).includes(key) && !seen.has(key)) {
+        seen.add(key);
+        out.push(key);
+      }
+    }
+    for (const key of DEFAULT_WEBSITE_SECTION_ORDER) {
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(key);
+      }
+    }
+    return out;
+  }, [cms.website_section_order]);
 
   const categoryOverrideMap = useMemo(() => {
     const map = new Map<string, { label: string; emoji: string }>();
@@ -946,204 +975,11 @@ function StorefrontHomeView({
     scrollToSection('chefs-picks');
   };
 
-  if (cms.maintenance_mode) {
-    return (
-      <div className="min-h-screen bg-[#f8fafc] flex items-center justify-center p-6">
-        <div className="max-w-md w-full rounded-3xl bg-white border border-[#e2e8f0] shadow-xl p-8 text-center space-y-4">
-          <img
-            src={cms.logo_url || '/images/logo.png'}
-            alt={cms.brand_name}
-            className="w-16 h-16 rounded-full mx-auto object-cover border-2 border-[#0c831f]"
-          />
-          <h1 className="font-display text-2xl font-extrabold text-[#0f172a]">{cms.brand_name}</h1>
-          <p className="text-sm text-[#64748b] leading-relaxed">{cms.maintenance_message}</p>
-          {cms.phone && (
-            <a
-              href={`tel:${cms.phone}`}
-              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold no-underline transition-colors"
-            >
-              <Phone className="w-3.5 h-3.5" />
-              <span>Call {cms.phone}</span>
-            </a>
-          )}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col overflow-x-clip">
-      {/* Toast Notification */}
-      {toastMsg && (
-        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-[#0f172a] text-white text-xs font-bold shadow-xl border border-white/10 max-w-[92vw] truncate">
-          {toastMsg}
-        </div>
-      )}
-
-      {/* Top Announcement / Festival Offer Ticker */}
-      {cms.announcement_enabled && cms.sections_visibility.announcement && cms.announcement_text && (
-        <div
-          className="text-white text-xs font-bold text-center py-2 px-4"
-          style={{ backgroundColor: brandPrimary }}
-        >
-          {cms.announcement_link ? (
-            <button
-              type="button"
-              onClick={() => navigate(cms.announcement_link)}
-              className="underline cursor-pointer"
-            >
-              {cms.announcement_text}
-            </button>
-          ) : (
-            <span>{cms.announcement_text}</span>
-          )}
-        </div>
-      )}
-
-      {/* Store Paused Banner */}
-      {!effectiveStoreOnline && (
-        <div className="bg-[#dc2626] text-white text-xs font-bold text-center py-2 px-4">
-          Online ordering is currently paused by {cms.brand_name} Kitchen. You can still browse the full menu.
-        </div>
-      )}
-
-      {/* Clean /table-Style Sticky Glass Header */}
-      <header className="sticky top-0 z-40 limra-glass-nav shadow-2xs">
-        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-3">
-          {/* Brand Logo + Live StatusPill + Egra GPS Pin Pill */}
-          <div className="flex items-center gap-2.5 min-w-0">
-            <img
-              src={cms.logo_url || mapsConfig.websiteMedia.profile_photo_url || '/images/logo.png'}
-              alt={cms.brand_name}
-              className="w-10 h-10 rounded-full object-cover border-2 border-[#0c831f] shrink-0 shadow-xs bg-white"
-            />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-[#0f172a] truncate">
-                  {cms.brand_name}
-                </span>
-                <span className="hidden sm:inline-flex shrink-0">
-                  <StatusPill
-                    label={effectiveStoreOnline ? cms.header_badge_text || 'Open · Egra' : 'Paused'}
-                    tone={effectiveStoreOnline ? 'success' : 'danger'}
-                    pulse={effectiveStoreOnline}
-                  />
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setLocationModalOpen(true)}
-                className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f0fdf4] hover:bg-[#dcfce7] border border-[#bbf7d0] text-[11px] font-bold text-[#0c831f] max-w-[170px] sm:max-w-[260px] cursor-pointer transition-colors"
-              >
-                <MapPin className="w-3 h-3 shrink-0" />
-                <span className="truncate">
-                  {location.areaName || location.label}
-                  {deliveryBreakdown.distanceKm !== null
-                    ? ` · ${deliveryBreakdown.distanceKm.toFixed(1)} km`
-                    : ''}
-                </span>
-              </button>
-            </div>
-          </div>
-
-          {/* Desktop Debounced Search Bar */}
-          <div className="hidden md:flex flex-1 max-w-md relative">
-            <Search className="w-4 h-4 text-[#64748b] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder={cms.search_placeholder || 'Search biryani, tandoori, momos, shakes…'}
-              className="w-full pl-10 pr-8 py-2.5 rounded-full border border-[#e2e8f0] bg-[#f8fafc] focus:bg-white focus:border-[#0c831f] text-xs font-medium text-[#0f172a] transition-colors"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => setSearchQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          {/* Right Action Controls */}
-          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-            {cms.sections_visibility.dine_in_cta && cms.panel_switches.table_qr_enabled && (
-              <button
-                type="button"
-                onClick={() => navigate('/table')}
-                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#e2e8f0] bg-white hover:bg-[#f0fdf4] hover:border-[#bbf7d0] text-xs font-bold text-[#0f172a] cursor-pointer transition-colors"
-              >
-                <QrCode className="w-3.5 h-3.5 text-[#0c831f]" />
-                <span>Table QR</span>
-              </button>
-            )}
-
-            {trackedOrder && (
-              <button
-                type="button"
-                onClick={() => setTrackerOpen(true)}
-                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f] text-xs font-extrabold cursor-pointer transition-colors hover:bg-[#dcfce7]"
-              >
-                <Clock className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Track #{trackedOrder.order_number}</span>
-                <span className="sm:hidden">Track</span>
-              </button>
-            )}
-
-            {cms.sections_visibility.whatsapp_fab && cms.whatsapp_number && (
-              <a
-                href={`https://wa.me/${cms.whatsapp_number}?text=${encodeURIComponent(`Hello ${cms.brand_name}, I have a query about my order.`)}`}
-                target="_blank"
-                rel="noreferrer"
-                aria-label="Chat on WhatsApp"
-                className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#bbf7d0] bg-[#f0fdf4] hover:bg-[#dcfce7] text-[#0c831f] text-xs font-extrabold no-underline transition-colors"
-              >
-                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
-                <span>WhatsApp</span>
-              </a>
-            )}
-
-            <button
-              type="button"
-              onClick={() => {
-                if (authUserPresent) {
-                  setAccountInitialTab('profile');
-                  setAccountModalOpen(true);
-                } else {
-                  setAuthModalOpen(true);
-                }
-              }}
-              aria-label={authUserPresent ? 'Open account' : 'Sign in'}
-              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-bold text-[#0f172a] cursor-pointer transition-colors"
-            >
-              <User className="w-3.5 h-3.5 text-[#0c831f]" />
-              <span className="hidden sm:inline">
-                {authUserPresent ? profile?.name?.split(' ')[0] || 'Account' : 'Sign In'}
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCartOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold shadow-xs cursor-pointer transition-colors"
-              style={brandPrimary !== '#0c831f' ? { backgroundColor: brandPrimary } : undefined}
-            >
-              <ShoppingBag className="w-3.5 h-3.5" />
-              <span className="tabular-nums">{cartItemCount}</span>
-              {cartItemCount > 0 && (
-                <span className="hidden sm:inline tabular-nums">· {formatBillAmount(billing.grandTotal)}</span>
-              )}
-            </button>
-          </div>
-        </div>
-      </header>
-
-      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-8 pb-28 limra-page-enter">
-        {/* Classic Structured Full-Width Culinary Hero */}
-        {cms.sections_visibility.hero && (
+  const renderWebsiteSection = (secKey: WebsiteSectionKey): React.ReactNode => {
+    switch (secKey) {
+      case 'hero':
+        if (!cms.sections_visibility.hero) return null;
+        return (
           <section className="relative rounded-3xl overflow-hidden bg-[#0b1120] border border-slate-200/80 shadow-md min-h-[460px] lg:min-h-[540px] flex flex-col justify-between">
             <img
               src={sanitizeHeroImageSrc(cms.hero_bg_url || mapsConfig.websiteMedia.hero_bg_url)}
@@ -1277,25 +1113,31 @@ function StorefrontHomeView({
               </div>
             </div>
           </section>
-        )}
+        );
 
-        {/* Structured Hospitality Trust Bento (CMS section_blocks driven) */}
-        <StorefrontTrustBento
-          dishCount={menuItems.length}
-          maxKm={mapsConfig.deliveryPricing.max_delivery_distance_km}
-          onOpenLocation={() => setLocationModalOpen(true)}
-          onOpenTableQr={() => navigate('/table')}
-          showTableQr={cms.sections_visibility.dine_in_cta && cms.panel_switches.table_qr_enabled}
-          trustTexts={blocks}
-        />
+      case 'trust_strip':
+        if (cms.sections_visibility.trust_strip === false) return null;
+        return (
+          <StorefrontTrustBento
+            dishCount={menuItems.length}
+            maxKm={mapsConfig.deliveryPricing.max_delivery_distance_km}
+            onOpenLocation={() => setLocationModalOpen(true)}
+            onOpenTableQr={() => navigate('/table')}
+            showTableQr={cms.sections_visibility.dine_in_cta && cms.panel_switches.table_qr_enabled}
+            trustTexts={blocks}
+          />
+        );
 
-        {/* Promotional Feature Banner */}
-        {cms.sections_visibility.promo_banner && cms.promo_banner_title && (
+      case 'promo_banner':
+        if (!cms.sections_visibility.promo_banner || (!cms.promo_banner_title && !cms.promo_banner_url)) {
+          return null;
+        }
+        return (
           <section className="rounded-3xl bg-white border border-[#e2e8f0] overflow-hidden grid grid-cols-1 md:grid-cols-12 items-center shadow-2xs">
             <div className="md:col-span-5 h-44 md:h-full bg-slate-100">
               <img
                 src={cms.promo_banner_url || '/images/food_biryani.png'}
-                alt={cms.promo_banner_title}
+                alt={cms.promo_banner_title || 'Featured Offer'}
                 loading="lazy"
                 decoding="async"
                 className="w-full h-full object-cover"
@@ -1306,38 +1148,21 @@ function StorefrontHomeView({
                 <Sparkles className="w-3 h-3" />
                 <span>Featured Offer</span>
               </span>
-              <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0f172a]">
-                {cms.promo_banner_title}
-              </h2>
-              <p className="text-xs sm:text-sm text-[#64748b]">{cms.promo_banner_subtitle}</p>
+              {cms.promo_banner_title && (
+                <h2 className="font-display text-lg sm:text-xl font-extrabold text-[#0f172a]">
+                  {cms.promo_banner_title}
+                </h2>
+              )}
+              {cms.promo_banner_subtitle && (
+                <p className="text-xs sm:text-sm text-[#64748b]">{cms.promo_banner_subtitle}</p>
+              )}
             </div>
           </section>
-        )}
+        );
 
-        {/* Mobile Search Bar */}
-        <div className="md:hidden relative">
-          <Search className="w-4 h-4 text-[#64748b] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder={cms.search_placeholder || 'Search biryani, tandoori, momos, shakes…'}
-            className="w-full pl-10 pr-9 py-2.5 rounded-2xl border border-[#e2e8f0] bg-white text-xs font-medium text-[#0f172a] shadow-2xs"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery('')}
-              aria-label="Clear mobile search"
-              className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-
-        {/* Chef's Picks Horizontal Shelf (CMS Controlled) */}
-        {cms.sections_visibility.chefs_picks !== false && featuredItems.length > 0 && (
+      case 'chefs_picks':
+        if (cms.sections_visibility.chefs_picks === false || featuredItems.length === 0) return null;
+        return (
           <section id="chefs-picks" className="space-y-4 scroll-mt-20">
             <SectionHeader
               kicker={blocks.chefs_picks_kicker}
@@ -1440,11 +1265,145 @@ function StorefrontHomeView({
               })}
             </div>
           </section>
-        )}
+        );
 
-        {/* Visual Category & Mood Craving Filter Bar + Full Menu Grid */}
-        {cms.sections_visibility.full_menu !== false && (
+      case 'combos':
+        if (!cms.sections_visibility.combos || comboItems.length === 0) return null;
+        return (
+          <section id="storefront-combos" className="space-y-4 scroll-mt-20">
+            <SectionHeader
+              kicker="Value Meal Deals"
+              title="Feast Combos & Meal Boxes"
+              subtitle="Curated multi-dish pairings freshly packed for family dining & group orders."
+              accentColor={cravingAccent}
+              action={
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-orange-50 border border-orange-200 text-[11px] font-extrabold text-[#ea580c] tabular-nums">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>{comboItems.length} Combos</span>
+                </span>
+              }
+            />
+            <div className="flex gap-3.5 overflow-x-auto pb-2 limra-no-scrollbar">
+              {comboItems.map((item) => {
+                const qty = qtyOf(item.id);
+                const isVeg = item.diet === 'veg' || item.diet === 'vegan';
+                return (
+                  <div
+                    key={`combo-${item.id}`}
+                    className="group shrink-0 w-56 sm:w-64 rounded-2xl bg-white border border-[#e2e8f0] hover:border-[#0c831f]/50 hover:shadow-[0_10px_24px_rgba(12,131,31,0.10)] transition-all overflow-hidden flex flex-col"
+                  >
+                    <div className="aspect-[4/3] bg-slate-100 relative overflow-hidden">
+                      <img
+                        src={item.image}
+                        alt={item.name}
+                        width={400}
+                        height={300}
+                        loading="lazy"
+                        decoding="async"
+                        onError={(e) => {
+                          (e.currentTarget as HTMLImageElement).src = getCategoryPlaceholder(item.category);
+                        }}
+                        className="w-full h-full object-cover group-hover:scale-[1.05] transition-transform duration-300"
+                      />
+                      <span
+                        className={`absolute top-2.5 left-2.5 w-4 h-4 rounded-[4px] border bg-white/95 flex items-center justify-center shadow-2xs ${
+                          isVeg ? 'border-[#0c831f]' : 'border-[#dc2626]'
+                        }`}
+                      >
+                        <span
+                          className={`w-2 h-2 rounded-full ${
+                            isVeg ? 'bg-[#0c831f]' : 'bg-[#dc2626]'
+                          }`}
+                        />
+                      </span>
+                      <span className="absolute top-2.5 right-2.5 inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-[#0c831f] text-white text-[9px] font-extrabold uppercase tracking-wider shadow-xs">
+                        <span>Combo</span>
+                      </span>
+                    </div>
+                    <div className="p-3 flex-1 flex flex-col justify-between gap-2.5">
+                      <div>
+                        <p className="text-xs sm:text-sm font-bold text-[#0f172a] line-clamp-2 leading-snug">
+                          {item.name}
+                        </p>
+                        {item.description && (
+                          <p className="text-[11px] text-[#64748b] line-clamp-2 mt-0.5">{item.description}</p>
+                        )}
+                      </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-baseline gap-1">
+                          <span className="text-sm font-extrabold text-[#0f172a] tabular-nums">
+                            ₹{item.price}
+                          </span>
+                          {item.mrp && item.mrp > item.price && (
+                            <span className="text-[10px] text-[#64748b] line-through tabular-nums">
+                              ₹{item.mrp}
+                            </span>
+                          )}
+                        </div>
+                        {qty > 0 ? (
+                          <div className="inline-flex items-center rounded-xl bg-[#0c831f] text-white text-xs font-extrabold shadow-xs">
+                            <button
+                              type="button"
+                              onClick={() => decrementCart(item.id)}
+                              className="px-2 py-1.5 hover:bg-[#096a18] rounded-l-xl cursor-pointer transition-colors"
+                              aria-label={`Remove ${item.name}`}
+                            >
+                              <Minus className="w-3 h-3" />
+                            </button>
+                            <span className="px-1.5 tabular-nums">{qty}</span>
+                            <button
+                              type="button"
+                              onClick={() => addToCart(item)}
+                              className="px-2 py-1.5 hover:bg-[#096a18] rounded-r-xl cursor-pointer transition-colors"
+                              aria-label={`Add ${item.name}`}
+                            >
+                              <Plus className="w-3 h-3" />
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => addToCart(item)}
+                            className="px-3 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-[11px] font-extrabold cursor-pointer shadow-2xs transition-colors"
+                          >
+                            + ADD
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+        );
+
+      case 'full_menu':
+        if (cms.sections_visibility.full_menu === false) return null;
+        return (
           <section id="storefront-menu" className="space-y-4 scroll-mt-20">
+            {/* Mobile Search Bar */}
+            <div className="md:hidden relative">
+              <Search className="w-4 h-4 text-[#64748b] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={cms.search_placeholder || 'Search biryani, tandoori, momos, shakes…'}
+                className="w-full pl-10 pr-9 py-2.5 rounded-2xl border border-[#e2e8f0] bg-white text-xs font-medium text-[#0f172a] shadow-2xs"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  aria-label="Clear mobile search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
             <SectionHeader
               kicker={blocks.menu_kicker}
               title={`${blocks.menu_title} (${filteredMenu.length})`}
@@ -1709,10 +1668,11 @@ function StorefrontHomeView({
               </>
             )}
           </section>
-        )}
+        );
 
-        {/* About & Chef's Letter (CMS Controlled) */}
-        {cms.sections_visibility.about_letter && cms.about_body_letter && (
+      case 'about_letter':
+        if (!cms.sections_visibility.about_letter || !cms.about_body_letter) return null;
+        return (
           <section className="rounded-3xl bg-white border border-[#e2e8f0] shadow-xs overflow-hidden grid grid-cols-1 lg:grid-cols-12">
             <div className="lg:col-span-5 bg-slate-100 min-h-[240px] overflow-hidden">
               <img
@@ -1738,10 +1698,11 @@ function StorefrontHomeView({
               </div>
             </div>
           </section>
-        )}
+        );
 
-        {/* Blog, Chef Letters & Festival Announcements (CMS Controlled) */}
-        {cms.sections_visibility.blog_posts && blogPosts.length > 0 && (
+      case 'blog_posts':
+        if (!cms.sections_visibility.blog_posts || blogPosts.length === 0) return null;
+        return (
           <section className="space-y-4">
             <SectionHeader
               kicker={blocks.blog_kicker}
@@ -1796,10 +1757,11 @@ function StorefrontHomeView({
               ))}
             </div>
           </section>
-        )}
+        );
 
-        {/* Photo Gallery (CMS Controlled) */}
-        {cms.sections_visibility.gallery && visibleGallery.length > 0 && (
+      case 'gallery':
+        if (!cms.sections_visibility.gallery || visibleGallery.length === 0) return null;
+        return (
           <section className="space-y-4">
             <SectionHeader
               kicker={blocks.gallery_kicker}
@@ -1829,10 +1791,11 @@ function StorefrontHomeView({
               ))}
             </div>
           </section>
-        )}
+        );
 
-        {/* Guest Order Tracking Lookup (CMS section_blocks driven) */}
-        {cms.sections_visibility.order_tracker && (
+      case 'order_tracker':
+        if (!cms.sections_visibility.order_tracker) return null;
+        return (
           <section className="rounded-3xl bg-white border border-[#e2e8f0] p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-4 bg-gradient-to-r from-white via-white to-[#f0fdf4]/70">
             <div className="space-y-1">
               <p className="text-[10px] font-extrabold uppercase tracking-[0.14em] text-[#0c831f]">
@@ -1872,7 +1835,214 @@ function StorefrontHomeView({
               {guestTrackErr && <p className="text-xs text-red-600 font-semibold">{guestTrackErr}</p>}
             </div>
           </section>
-        )}
+        );
+
+      default:
+        return null;
+    }
+  };
+
+  if (cms.maintenance_mode) {
+    return (
+      <div className="min-h-screen bg-[#f8fafc] flex items-center justify-center p-6">
+        <div className="max-w-md w-full rounded-3xl bg-white border border-[#e2e8f0] shadow-xl p-8 text-center space-y-4">
+          <img
+            src={cms.logo_url || '/images/logo.png'}
+            alt={cms.brand_name}
+            className="w-16 h-16 rounded-full mx-auto object-cover border-2 border-[#0c831f]"
+          />
+          <h1 className="font-display text-2xl font-extrabold text-[#0f172a]">{cms.brand_name}</h1>
+          <p className="text-sm text-[#64748b] leading-relaxed">{cms.maintenance_message}</p>
+          {cms.phone && (
+            <a
+              href={`tel:${cms.phone}`}
+              className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold no-underline transition-colors"
+            >
+              <Phone className="w-3.5 h-3.5" />
+              <span>Call {cms.phone}</span>
+            </a>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="min-h-screen bg-[#f8fafc] text-[#0f172a] flex flex-col overflow-x-clip">
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[60] px-4 py-2.5 rounded-full bg-[#0f172a] text-white text-xs font-bold shadow-xl border border-white/10 max-w-[92vw] truncate">
+          {toastMsg}
+        </div>
+      )}
+
+      {/* Top Announcement / Festival Offer Ticker */}
+      {cms.announcement_enabled && cms.sections_visibility.announcement && cms.announcement_text && (
+        <div
+          className="text-white text-xs font-bold text-center py-2 px-4"
+          style={{ backgroundColor: brandPrimary }}
+        >
+          {cms.announcement_link ? (
+            <button
+              type="button"
+              onClick={() => navigate(cms.announcement_link)}
+              className="underline cursor-pointer"
+            >
+              {cms.announcement_text}
+            </button>
+          ) : (
+            <span>{cms.announcement_text}</span>
+          )}
+        </div>
+      )}
+
+      {/* Store Paused Banner */}
+      {!effectiveStoreOnline && (
+        <div className="bg-[#dc2626] text-white text-xs font-bold text-center py-2 px-4">
+          Online ordering is currently paused by {cms.brand_name} Kitchen. You can still browse the full menu.
+        </div>
+      )}
+
+      {/* Clean /table-Style Sticky Glass Header */}
+      <header className="sticky top-0 z-40 limra-glass-nav shadow-2xs">
+        <div className="max-w-7xl mx-auto px-3 sm:px-6 py-2.5 flex items-center justify-between gap-2 sm:gap-3">
+          {/* Brand Logo + Live StatusPill + Egra GPS Pin Pill */}
+          <div className="flex items-center gap-2.5 min-w-0">
+            <img
+              src={cms.logo_url || mapsConfig.websiteMedia.profile_photo_url || '/images/logo.png'}
+              alt={cms.brand_name}
+              className="w-10 h-10 rounded-full object-cover border-2 border-[#0c831f] shrink-0 shadow-xs bg-white"
+            />
+            <div className="min-w-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-display font-extrabold text-base sm:text-lg tracking-tight text-[#0f172a] truncate">
+                  {cms.brand_name}
+                </span>
+                <span className="hidden sm:inline-flex shrink-0">
+                  <StatusPill
+                    label={effectiveStoreOnline ? cms.header_badge_text || 'Open · Egra' : 'Paused'}
+                    tone={effectiveStoreOnline ? 'success' : 'danger'}
+                    pulse={effectiveStoreOnline}
+                  />
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setLocationModalOpen(true)}
+                className="mt-0.5 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-[#f0fdf4] hover:bg-[#dcfce7] border border-[#bbf7d0] text-[11px] font-bold text-[#0c831f] max-w-[170px] sm:max-w-[260px] cursor-pointer transition-colors"
+              >
+                <MapPin className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {location.areaName || location.label}
+                  {deliveryBreakdown.distanceKm !== null
+                    ? ` · ${deliveryBreakdown.distanceKm.toFixed(1)} km`
+                    : ''}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {/* Desktop Debounced Search Bar */}
+          <div className="hidden md:flex flex-1 max-w-md relative">
+            <Search className="w-4 h-4 text-[#64748b] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={cms.search_placeholder || 'Search biryani, tandoori, momos, shakes…'}
+              className="w-full pl-10 pr-8 py-2.5 rounded-full border border-[#e2e8f0] bg-[#f8fafc] focus:bg-white focus:border-[#0c831f] text-xs font-medium text-[#0f172a] transition-colors"
+            />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                aria-label="Clear search"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 rounded-full text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+
+          {/* Right Action Controls */}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            {cms.sections_visibility.dine_in_cta && cms.panel_switches.table_qr_enabled && (
+              <button
+                type="button"
+                onClick={() => navigate('/table')}
+                className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#e2e8f0] bg-white hover:bg-[#f0fdf4] hover:border-[#bbf7d0] text-xs font-bold text-[#0f172a] cursor-pointer transition-colors"
+              >
+                <QrCode className="w-3.5 h-3.5 text-[#0c831f]" />
+                <span>Table QR</span>
+              </button>
+            )}
+
+            {trackedOrder && (
+              <button
+                type="button"
+                onClick={() => setTrackerOpen(true)}
+                className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl bg-[#f0fdf4] border border-[#bbf7d0] text-[#0c831f] text-xs font-extrabold cursor-pointer transition-colors hover:bg-[#dcfce7]"
+              >
+                <Clock className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Track #{trackedOrder.order_number}</span>
+                <span className="sm:hidden">Track</span>
+              </button>
+            )}
+
+            {cms.sections_visibility.whatsapp_fab && cms.whatsapp_number && (
+              <a
+                href={`https://wa.me/${cms.whatsapp_number}?text=${encodeURIComponent(`Hello ${cms.brand_name}, I have a query about my order.`)}`}
+                target="_blank"
+                rel="noreferrer"
+                aria-label="Chat on WhatsApp"
+                className="hidden lg:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#bbf7d0] bg-[#f0fdf4] hover:bg-[#dcfce7] text-[#0c831f] text-xs font-extrabold no-underline transition-colors"
+              >
+                <MessageCircle className="w-3.5 h-3.5 shrink-0" />
+                <span>WhatsApp</span>
+              </a>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                if (authUserPresent) {
+                  setAccountInitialTab('profile');
+                  setAccountModalOpen(true);
+                } else {
+                  setAuthModalOpen(true);
+                }
+              }}
+              aria-label={authUserPresent ? 'Open account' : 'Sign in'}
+              className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-xl border border-[#e2e8f0] bg-white hover:bg-[#f8fafc] text-xs font-bold text-[#0f172a] cursor-pointer transition-colors"
+            >
+              <User className="w-3.5 h-3.5 text-[#0c831f]" />
+              <span className="hidden sm:inline">
+                {authUserPresent ? profile?.name?.split(' ')[0] || 'Account' : 'Sign In'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setCartOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 sm:px-3.5 py-2 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold shadow-xs cursor-pointer transition-colors"
+              style={brandPrimary !== '#0c831f' ? { backgroundColor: brandPrimary } : undefined}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span className="tabular-nums">{cartItemCount}</span>
+              {cartItemCount > 0 && (
+                <span className="hidden sm:inline tabular-nums">· {formatBillAmount(billing.grandTotal)}</span>
+              )}
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto px-3 sm:px-6 py-4 sm:py-6 space-y-8 pb-28 limra-page-enter">
+        {sectionOrder.map((secKey) => {
+          const sectionNode = renderWebsiteSection(secKey);
+          if (!sectionNode) return null;
+          return <React.Fragment key={secKey}>{sectionNode}</React.Fragment>;
+        })}
       </main>
 
       {/* Blog / Letter Reader Modal */}

@@ -1,7 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   calculateOrderBilling,
+  DEFAULT_CASHIER_SECTION_ORDER,
+  DEFAULT_CASHIER_SECTIONS_VISIBILITY,
   DEFAULT_POS_WORKSTATION_CONFIG,
+  DEFAULT_PRINTER_STUDIO_CONFIG,
   formatBillAmount,
   formatNotesBillingMetadata,
   formatRupee,
@@ -9,11 +12,14 @@ import {
   HOLD_SETTLE_PAYMENT_METHODS,
   isExternalOrder,
   MISSING_ITEM_PLACEHOLDER_URL,
+  normalizeSiteCmsConfig,
   ORDER_SOURCES,
   resolveCashierGuardrails,
   resolveEffectiveSectionToggles,
   SAC_RESTAURANT_SERVICE,
   TABLE_COUNT,
+  type CashierSectionKey,
+  type CashierSectionsVisibility,
   type HoldSettlePaymentMethod,
   type PosWorkstationConfig,
 } from '@limra/shared';
@@ -22,6 +28,7 @@ import {
   Bell,
   BellRing,
   ClipboardList,
+  Eye,
   Grid,
   Grid3X3,
   Image as ImageIcon,
@@ -64,9 +71,11 @@ import {
   loadCartDraft,
   saveCartDraft,
 } from '../../core/offline-db.js';
+import { OrderDetailDrawer } from '../../core/OrderDetailDrawer.js';
 import {
-  buildReceiptHtml,
+  buildKotHtml,
   buildReceiptHtmlWithQr,
+  printKot,
   printOrderBill,
   triggerReceiptPreviewPopup,
 } from '../../core/print-bridge.js';
@@ -89,18 +98,128 @@ export interface CashierPortalProps extends ModuleRouteProps {
 }
 
 const DEFAULT_PRINTER_SETTINGS: PrinterSettingsRecord = {
-  restaurant_name: 'LIMRA RESTAURANT',
+  ...DEFAULT_PRINTER_STUDIO_CONFIG,
+  restaurant_name: DEFAULT_PRINTER_STUDIO_CONFIG.restaurant_name || 'LIMRA RESTAURANT',
   sac_code: SAC_RESTAURANT_SERVICE,
-  cgst_rate: 2.5,
-  sgst_rate: 2.5,
-  bill_paper_width: 80,
-  kot_paper_width: 80,
-  bill_show_tax_summary: true,
-  auto_silent_print: true,
 };
 
+function getOrderLineItems(order: OrderRecord | null | undefined): OrderItemRecord[] {
+  if (!order) return [];
+  if (Array.isArray(order.items) && order.items.length > 0) return order.items;
+  if (Array.isArray(order.order_items) && order.order_items.length > 0) return order.order_items;
+  return [];
+}
+
+function summarizeOrderItemCounts(order: OrderRecord): { unique: number; totalQty: number } {
+  const list = getOrderLineItems(order);
+  const totalQty = list.reduce((sum, it) => sum + (Number(it.quantity ?? it.qty ?? 1) || 0), 0);
+  return { unique: list.length, totalQty };
+}
+
+function normalizePrinterSettingsRecord(
+  base: PrinterSettingsRecord,
+  incoming: Partial<PrinterSettingsRecord> | null | undefined,
+): PrinterSettingsRecord {
+  if (!incoming || typeof incoming !== 'object') return base;
+  const clean = Object.fromEntries(
+    Object.entries(incoming as Record<string, unknown>).filter(
+      ([, v]) => v !== undefined && v !== null,
+    ),
+  ) as Partial<PrinterSettingsRecord>;
+  const merged: PrinterSettingsRecord = { ...base, ...clean };
+  const resolvedLogo = merged.bill_logo_url || merged.logo_url || merged.restaurant_logo;
+  if (resolvedLogo) {
+    merged.bill_logo_url = resolvedLogo;
+    merged.logo_url = resolvedLogo;
+    merged.restaurant_logo = resolvedLogo;
+  }
+  const resolvedGstin = merged.gstin || merged.restaurant_gstin;
+  if (resolvedGstin) {
+    merged.gstin = resolvedGstin;
+    merged.restaurant_gstin = resolvedGstin;
+  }
+  const resolvedFssai = merged.fssai_number || merged.restaurant_fssai || merged.fssai;
+  if (resolvedFssai) {
+    merged.fssai_number = resolvedFssai;
+    merged.restaurant_fssai = resolvedFssai;
+    merged.fssai = resolvedFssai;
+  }
+  const resolvedUpi = merged.upi_id || merged.bill_upi_id;
+  if (resolvedUpi) {
+    merged.upi_id = resolvedUpi;
+    merged.bill_upi_id = resolvedUpi;
+  }
+  const resolvedUpiName = merged.upi_name || merged.bill_upi_payee_name;
+  if (resolvedUpiName) {
+    merged.upi_name = resolvedUpiName;
+    merged.bill_upi_payee_name = resolvedUpiName;
+  }
+  return merged;
+}
+
 const POS_CONFIG_STORAGE_KEY = 'limra_pos_config_v1';
+const BILL_FREQ_STORAGE_KEY = 'limra_cashier_item_bill_freq_v1';
+const MAX_SEEN_FREQ_ORDER_IDS = 500;
 const IST_OFFSET_MS = 5.5 * 3600 * 1000;
+
+interface CashierBillFrequencyStore {
+  countsById: Record<string, number>;
+  countsByName: Record<string, number>;
+  seenOrderIds: string[];
+}
+
+function loadBillFreqStore(): CashierBillFrequencyStore {
+  try {
+    if (typeof localStorage === 'undefined') {
+      return { countsById: {}, countsByName: {}, seenOrderIds: [] };
+    }
+    const raw = localStorage.getItem(BILL_FREQ_STORAGE_KEY);
+    if (!raw) return { countsById: {}, countsByName: {}, seenOrderIds: [] };
+    const parsed = JSON.parse(raw) as Partial<CashierBillFrequencyStore> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      return { countsById: {}, countsByName: {}, seenOrderIds: [] };
+    }
+    const countsById: Record<string, number> = {};
+    if (parsed.countsById && typeof parsed.countsById === 'object') {
+      for (const [k, v] of Object.entries(parsed.countsById)) {
+        const n = Number(v);
+        if (Number.isFinite(n) && n > 0) countsById[k] = Math.round(n);
+      }
+    }
+    const countsByName: Record<string, number> = {};
+    if (parsed.countsByName && typeof parsed.countsByName === 'object') {
+      for (const [k, v] of Object.entries(parsed.countsByName)) {
+        const n = Number(v);
+        if (Number.isFinite(n) && n > 0) countsByName[k] = Math.round(n);
+      }
+    }
+    const seenOrderIds = Array.isArray(parsed.seenOrderIds)
+      ? parsed.seenOrderIds
+          .map((id) => String(id || '').trim())
+          .filter(Boolean)
+          .slice(-MAX_SEEN_FREQ_ORDER_IDS)
+      : [];
+    return { countsById, countsByName, seenOrderIds };
+  } catch {
+    return { countsById: {}, countsByName: {}, seenOrderIds: [] };
+  }
+}
+
+function persistBillFreqStore(store: CashierBillFrequencyStore): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.setItem(
+      BILL_FREQ_STORAGE_KEY,
+      JSON.stringify({
+        countsById: store.countsById,
+        countsByName: store.countsByName,
+        seenOrderIds: store.seenOrderIds.slice(-MAX_SEEN_FREQ_ORDER_IDS),
+      }),
+    );
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 const TERMINAL_ORDER_STATUSES = new Set([
   'delivered',
   'completed',
@@ -269,6 +388,13 @@ export function CashierPortal({
   const [printerSettings, setPrinterSettings] = useState<PrinterSettingsRecord>(
     DEFAULT_PRINTER_SETTINGS,
   );
+  const [cashierSectionOrder, setCashierSectionOrder] = useState<CashierSectionKey[]>([
+    ...DEFAULT_CASHIER_SECTION_ORDER,
+  ]);
+  const [cashierSectionsVisibility, setCashierSectionsVisibility] =
+    useState<CashierSectionsVisibility>({ ...DEFAULT_CASHIER_SECTIONS_VISIBILITY });
+  const [billFreqStore, setBillFreqStore] =
+    useState<CashierBillFrequencyStore>(loadBillFreqStore);
 
   // POS Cart State
   const [searchQuery, setSearchQuery] = useState('');
@@ -290,6 +416,7 @@ export function CashierPortal({
 
   // Modals & Drawers
   const [selectedHoldOrder, setSelectedHoldOrder] = useState<OrderRecord | null>(null);
+  const [detailOrder, setDetailOrder] = useState<OrderRecord | null>(null);
   const [holdSettleOrder, setHoldSettleOrder] = useState<OrderRecord | null>(null);
   const [pinModal, setPinModal] = useState<{
     open: boolean;
@@ -472,51 +599,118 @@ export function CashierPortal({
   }, [canOnlineOrders, pendingOnlineCount, playOrderAlertChime]);
 
   const visibleTabs = useMemo(() => {
-    const list: Array<{
-      key: CashierTabKey;
-      label: string;
-      icon: React.ComponentType<{ className?: string }>;
-      badge?: number;
-    }> = [{ key: 'pos', label: 'POS Billing', icon: UtensilsCrossed }];
-
     const holdCount = orders.filter(
       (o) =>
         String(o.ticket_status || '').toUpperCase() === 'HOLD' ||
         String(o.status || '').toLowerCase() === 'hold',
     ).length;
 
-    if (can('cashier.hold_orders')) {
-      list.push({ key: 'hold', label: 'Hold Orders', icon: PauseCircle, badge: holdCount });
-    }
-    if (can('cashier.online_orders')) {
-      list.push({
+    const tabDefs: Record<
+      CashierTabKey,
+      {
+        key: CashierTabKey;
+        label: string;
+        icon: React.ComponentType<{ className?: string }>;
+        badge?: number;
+        rbacAllowed: boolean;
+      }
+    > = {
+      pos: {
+        key: 'pos',
+        label: 'POS Billing',
+        icon: UtensilsCrossed,
+        rbacAllowed: true,
+      },
+      hold: {
+        key: 'hold',
+        label: 'Hold Orders',
+        icon: PauseCircle,
+        badge: holdCount,
+        rbacAllowed: can('cashier.hold_orders'),
+      },
+      online: {
         key: 'online',
         label: 'Online Orders',
         icon: Bell,
         badge: pendingOnlineCount,
+        rbacAllowed: can('cashier.online_orders'),
+      },
+      tables: {
+        key: 'tables',
+        label: 'Tables 1–19',
+        icon: Grid,
+        rbacAllowed: can('cashier.tables'),
+      },
+      delivery: {
+        key: 'delivery',
+        label: 'Delivery Dispatch',
+        icon: Truck,
+        rbacAllowed: can('cashier.delivery_dispatch'),
+      },
+      sales: {
+        key: 'sales',
+        label: 'Shift & Sales',
+        icon: TrendingUp,
+        rbacAllowed: can('cashier.daily_data_only') || can('cashier.full_sales'),
+      },
+      item_report: {
+        key: 'item_report',
+        label: 'Item Report',
+        icon: ClipboardList,
+        rbacAllowed: can('cashier.item_report'),
+      },
+      stock: {
+        key: 'stock',
+        label: 'Godown Stock',
+        icon: Package,
+        rbacAllowed: can('cashier.stock_view') || can('cashier.stock_in_out'),
+      },
+    };
+
+    const orderedKeys: CashierTabKey[] = [];
+    const seen = new Set<CashierTabKey>();
+    for (const k of cashierSectionOrder) {
+      if (k in tabDefs && !seen.has(k)) {
+        orderedKeys.push(k);
+        seen.add(k);
+      }
+    }
+    for (const k of DEFAULT_CASHIER_SECTION_ORDER) {
+      if (!seen.has(k)) {
+        orderedKeys.push(k);
+        seen.add(k);
+      }
+    }
+
+    const list: Array<{
+      key: CashierTabKey;
+      label: string;
+      icon: React.ComponentType<{ className?: string }>;
+      badge?: number;
+    }> = [];
+
+    for (const key of orderedKeys) {
+      const def = tabDefs[key];
+      if (!def.rbacAllowed) continue;
+      if (cashierSectionsVisibility[key] === false) continue;
+      list.push({
+        key: def.key,
+        label: def.label,
+        icon: def.icon,
+        badge: def.badge,
       });
     }
-    if (can('cashier.tables')) {
-      list.push({ key: 'tables', label: 'Tables 1–19', icon: Grid });
-    }
-    if (can('cashier.delivery_dispatch')) {
-      list.push({ key: 'delivery', label: 'Delivery Dispatch', icon: Truck });
-    }
-    if (can('cashier.daily_data_only') || can('cashier.full_sales')) {
-      list.push({ key: 'sales', label: 'Shift & Sales', icon: TrendingUp });
-    }
-    if (can('cashier.item_report')) {
-      list.push({ key: 'item_report', label: 'Item Report', icon: ClipboardList });
-    }
-    if (can('cashier.stock_view') || can('cashier.stock_in_out')) {
-      list.push({ key: 'stock', label: 'Godown Stock', icon: Package });
+
+    // Defensive fallback so cashier never renders an empty navigation rail
+    if (list.length === 0) {
+      list.push({ key: 'pos', label: 'POS Billing', icon: UtensilsCrossed });
     }
     return list;
-  }, [can, orders, pendingOnlineCount]);
+  }, [can, orders, pendingOnlineCount, cashierSectionOrder, cashierSectionsVisibility]);
 
   useEffect(() => {
-    if (!visibleTabs.some((t) => t.key === activeTab)) {
-      setActiveTab('pos');
+    if (visibleTabs.length > 0 && !visibleTabs.some((t) => t.key === activeTab)) {
+      setActiveTab(visibleTabs[0]!.key);
     }
   }, [visibleTabs, activeTab]);
 
@@ -573,12 +767,29 @@ export function CashierPortal({
   const loadPrinterSettings = useCallback(async () => {
     let merged: PrinterSettingsRecord = { ...DEFAULT_PRINTER_SETTINGS };
     try {
+      const apiRes = await apiGet<
+        | ({ data?: Partial<PrinterSettingsRecord> } & Partial<PrinterSettingsRecord>)
+        | null
+      >('/api/printer-settings');
+      const payload =
+        apiRes && typeof apiRes === 'object' && apiRes.data && typeof apiRes.data === 'object'
+          ? apiRes.data
+          : apiRes;
+      if (payload && typeof payload === 'object') {
+        merged = normalizePrinterSettingsRecord(merged, payload);
+        setPrinterSettings(merged);
+        return;
+      }
+    } catch {
+      // Fall back to CMS + direct printer_settings table
+    }
+    try {
       const cmsRes = await apiGet<{ config?: { printer_studio?: Partial<PrinterSettingsRecord> } }>(
         '/api/cms',
         { auth: false },
       );
       if (cmsRes?.config?.printer_studio && typeof cmsRes.config.printer_studio === 'object') {
-        merged = { ...merged, ...cmsRes.config.printer_studio };
+        merged = normalizePrinterSettingsRecord(merged, cmsRes.config.printer_studio);
       }
     } catch {
       // Non-fatal CMS fallback
@@ -586,10 +797,7 @@ export function CashierPortal({
     try {
       const { data } = await supabase.from('printer_settings').select('*').limit(1).maybeSingle();
       if (data && typeof data === 'object') {
-        const cleanData = Object.fromEntries(
-          Object.entries(data as Record<string, unknown>).filter(([, v]) => v !== undefined),
-        ) as PrinterSettingsRecord;
-        merged = { ...merged, ...cleanData };
+        merged = normalizePrinterSettingsRecord(merged, data as Partial<PrinterSettingsRecord>);
       }
     } catch {
       // Default settings
@@ -603,23 +811,47 @@ export function CashierPortal({
       items: OrderItemRecord[],
       options: { type: 'BILL' | 'KOT'; isReprint?: boolean },
     ) => {
+      const effectiveItems = items.length > 0 ? items : getOrderLineItems(order);
       if (printerSettings?.auto_silent_print === false) {
         const html =
           options.type === 'KOT'
-            ? buildReceiptHtml(order, items, printerSettings, options)
-            : await buildReceiptHtmlWithQr(order, items, printerSettings, options);
+            ? buildKotHtml(order, effectiveItems, printerSettings, options)
+            : await buildReceiptHtmlWithQr(order, effectiveItems, printerSettings, options);
         const title = `${options.type === 'KOT' ? 'KOT' : 'Tax Invoice'} Preview #${
           order.order_number || String(order.id).slice(0, 6)
         }`;
         triggerReceiptPreviewPopup(html, title, async () => {
-          await printOrderBill(order, items, printerSettings, options).catch(() => {});
+          if (options.type === 'KOT') {
+            await printKot(order, effectiveItems, printerSettings, options).catch(() => {});
+          } else {
+            await printOrderBill(order, effectiveItems, printerSettings, options).catch(() => {});
+          }
         });
         return;
       }
-      await printOrderBill(order, items, printerSettings, options).catch(() => {});
+      if (options.type === 'KOT') {
+        await printKot(order, effectiveItems, printerSettings, options).catch(() => {});
+      } else {
+        await printOrderBill(order, effectiveItems, printerSettings, options).catch(() => {});
+      }
     },
     [printerSettings],
   );
+
+  const loadCashierLayoutConfig = useCallback(async () => {
+    try {
+      const cmsRes = await apiGet<{ config?: Record<string, unknown> }>('/api/cms', {
+        auth: false,
+      });
+      if (cmsRes?.config && typeof cmsRes.config === 'object') {
+        const normalized = normalizeSiteCmsConfig(cmsRes.config);
+        setCashierSectionOrder(normalized.cashier_section_order);
+        setCashierSectionsVisibility(normalized.cashier_sections_visibility);
+      }
+    } catch {
+      // Keep current or default Cashier section order & visibility
+    }
+  }, []);
 
   const loadMenu = useCallback(async () => {
     try {
@@ -681,14 +913,131 @@ export function CashierPortal({
   }, [can]);
 
   const refreshAll = useCallback(async () => {
-    await Promise.all([loadOrders(), loadTables(), loadDelivery(), refreshOutboxCount()]);
-  }, [loadOrders, loadTables, loadDelivery, refreshOutboxCount]);
+    await Promise.all([
+      loadOrders(),
+      loadTables(),
+      loadDelivery(),
+      loadCashierLayoutConfig(),
+      refreshOutboxCount(),
+    ]);
+  }, [loadOrders, loadTables, loadDelivery, loadCashierLayoutConfig, refreshOutboxCount]);
 
   useEffect(() => {
     void loadMenu();
     void loadPrinterSettings();
     void refreshAll();
   }, [loadMenu, loadPrinterSettings, refreshAll]);
+
+  // Sync Cashier-only item billing frequency store whenever loaded orders update
+  useEffect(() => {
+    if (orders.length === 0) return;
+    setBillFreqStore((prev) => {
+      const seenSet = new Set(prev.seenOrderIds);
+      const nextById = { ...prev.countsById };
+      const nextByName = { ...prev.countsByName };
+      const nextSeen = [...prev.seenOrderIds];
+
+      const aggById: Record<string, number> = {};
+      const aggByName: Record<string, number> = {};
+      let changed = false;
+
+      for (const ord of orders) {
+        const st = String(ord.status || '').toLowerCase().trim();
+        if (st === 'cancelled' || st === 'rejected' || st === 'void') continue;
+        const lineItems = getOrderLineItems(ord);
+        if (lineItems.length === 0) continue;
+
+        const oid = String(ord.id || '').trim();
+        const isUnseen = Boolean(oid && !seenSet.has(oid));
+
+        for (const it of lineItems) {
+          const qty = Math.max(0, Number(it.quantity ?? it.qty ?? 1) || 0);
+          if (qty <= 0) continue;
+          const idKey = it.menu_item_id != null ? String(it.menu_item_id) : '';
+          const nameKey = String(it.item_name || it.name || '').trim().toLowerCase();
+
+          if (idKey) {
+            aggById[idKey] = (aggById[idKey] || 0) + qty;
+            if (isUnseen) {
+              nextById[idKey] = (nextById[idKey] || 0) + qty;
+              changed = true;
+            }
+          }
+          if (nameKey) {
+            aggByName[nameKey] = (aggByName[nameKey] || 0) + qty;
+            if (isUnseen) {
+              nextByName[nameKey] = (nextByName[nameKey] || 0) + qty;
+              changed = true;
+            }
+          }
+        }
+
+        if (isUnseen && oid) {
+          seenSet.add(oid);
+          nextSeen.push(oid);
+          changed = true;
+        }
+      }
+
+      // Ensure counts never fall behind loaded orders aggregate
+      for (const [k, aggVal] of Object.entries(aggById)) {
+        if (aggVal > (nextById[k] || 0)) {
+          nextById[k] = aggVal;
+          changed = true;
+        }
+      }
+      for (const [k, aggVal] of Object.entries(aggByName)) {
+        if (aggVal > (nextByName[k] || 0)) {
+          nextByName[k] = aggVal;
+          changed = true;
+        }
+      }
+
+      if (!changed) return prev;
+      const updated: CashierBillFrequencyStore = {
+        countsById: nextById,
+        countsByName: nextByName,
+        seenOrderIds: nextSeen.slice(-MAX_SEEN_FREQ_ORDER_IDS),
+      };
+      persistBillFreqStore(updated);
+      return updated;
+    });
+  }, [orders]);
+
+  const recordBilledItemsFrequency = useCallback(
+    (items: readonly CartLineItem[], orderId?: string | null) => {
+      if (items.length === 0) return;
+      setBillFreqStore((prev) => {
+        const nextById = { ...prev.countsById };
+        const nextByName = { ...prev.countsByName };
+        const nextSeen = [...prev.seenOrderIds];
+        const oid = String(orderId || '').trim();
+        if (oid && !nextSeen.includes(oid)) {
+          nextSeen.push(oid);
+        }
+        for (const line of items) {
+          const qty = Math.max(0, Number(line.quantity || 0));
+          if (qty <= 0) continue;
+          if (line.menu_item_id != null) {
+            const idKey = String(line.menu_item_id);
+            nextById[idKey] = (nextById[idKey] || 0) + qty;
+          }
+          const nameKey = line.name.trim().toLowerCase();
+          if (nameKey) {
+            nextByName[nameKey] = (nextByName[nameKey] || 0) + qty;
+          }
+        }
+        const updated: CashierBillFrequencyStore = {
+          countsById: nextById,
+          countsByName: nextByName,
+          seenOrderIds: nextSeen.slice(-MAX_SEEN_FREQ_ORDER_IDS),
+        };
+        persistBillFreqStore(updated);
+        return updated;
+      });
+    },
+    [],
+  );
 
   // Network listeners + Outbox flush
   useEffect(() => {
@@ -707,12 +1056,13 @@ export function CashierPortal({
     };
   }, [refreshAll]);
 
-  // Live RBAC toggle polling (every 15s) + Heartbeat (every 60s)
+  // Live RBAC toggle & Admin layout polling (every 15s) + Heartbeat (every 60s)
   useEffect(() => {
     const rbacTimer = setInterval(() => {
       fetchMyAccess()
         .then((next) => setAccess(next))
         .catch(() => {});
+      void loadCashierLayoutConfig();
     }, 15_000);
 
     const sendHeartbeat = () => {
@@ -725,7 +1075,7 @@ export function CashierPortal({
       clearInterval(rbacTimer);
       clearInterval(hbTimer);
     };
-  }, []);
+  }, [loadCashierLayoutConfig]);
 
   // Supabase Realtime DB Broadcast (`orders:staff`) with polling fallback
   useEffect(() => {
@@ -769,18 +1119,41 @@ export function CashierPortal({
     return Array.from(set);
   }, [menu]);
 
+  const getItemBilledCount = useCallback(
+    (item: MenuCatalogItem): number => {
+      const byId = billFreqStore.countsById[String(item.id)] || 0;
+      const byName = billFreqStore.countsByName[item.name.trim().toLowerCase()] || 0;
+      return Math.max(byId, byName);
+    },
+    [billFreqStore],
+  );
+
+  const isAllCategory = selectedCategory.toUpperCase() === 'ALL';
+
   const filteredMenu = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return menu.filter((item) => {
-      if (selectedCategory !== 'ALL' && item.category !== selectedCategory) return false;
-      if (!q) return true;
-      return (
-        item.name.toLowerCase().includes(q) ||
-        item.category.toLowerCase().includes(q) ||
-        String(item.id).includes(q)
-      );
-    });
-  }, [menu, selectedCategory, searchQuery]);
+    const indexed = menu
+      .map((item, idx) => ({ item, idx }))
+      .filter(({ item }) => {
+        if (!isAllCategory && item.category !== selectedCategory) return false;
+        if (!q) return true;
+        return (
+          item.name.toLowerCase().includes(q) ||
+          item.category.toLowerCase().includes(q) ||
+          String(item.id).includes(q)
+        );
+      });
+
+    // Cashier-only: in "All" category, bubble most frequently billed items to the top
+    if (isAllCategory) {
+      indexed.sort((a, b) => {
+        const freqDiff = getItemBilledCount(b.item) - getItemBilledCount(a.item);
+        return freqDiff !== 0 ? freqDiff : a.idx - b.idx;
+      });
+    }
+
+    return indexed.map(({ item }) => item);
+  }, [menu, isAllCategory, selectedCategory, searchQuery, getItemBilledCount]);
 
   const effectiveMaxDiscount = pinUnlockedDiscount ? 100 : guardrails.max_discount_pct;
   const clampedDiscountPct = Math.min(Math.max(0, discountPct), effectiveMaxDiscount);
@@ -1023,6 +1396,7 @@ export function CashierPortal({
               : `Bill settled via ${posPayMethod.toUpperCase()} (#${savedOrder.order_number || ''})`,
           'success',
         );
+        recordBilledItemsFrequency(cart, savedOrder?.id);
         clearPosCart();
         await refreshAll();
       } catch (err) {
@@ -1052,6 +1426,7 @@ export function CashierPortal({
             idempotencyKey,
           });
           showToast('Offline: Order queued in Dexie outbox for automatic sync.', 'info');
+          recordBilledItemsFrequency(cart);
           clearPosCart();
           await refreshOutboxCount();
         }
@@ -1076,6 +1451,7 @@ export function CashierPortal({
       resumedOrderId,
       resumedTableNumber,
       runningTableNumbers,
+      recordBilledItemsFrequency,
       showToast,
       refreshAll,
       refreshOutboxCount,
@@ -1099,7 +1475,7 @@ export function CashierPortal({
   }, [activeTab, submitPosOrder]);
 
   const resumeOrderIntoPos = (order: OrderRecord) => {
-    const loadedItems: CartLineItem[] = (order.items || []).map((it, idx) => ({
+    const loadedItems: CartLineItem[] = getOrderLineItems(order).map((it, idx) => ({
       key: `res-${it.id || idx}`,
       menu_item_id: it.menu_item_id ?? null,
       name: it.item_name || it.name || 'Item',
@@ -1662,6 +2038,13 @@ export function CashierPortal({
                     </button>
                   </div>
 
+                  {isAllCategory && (
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#f0fdf4] border border-[#bbf7d0] text-[11px] font-semibold text-[#0c831f]">
+                      <TrendingUp className="w-3 h-3" />
+                      Sorted by most billed
+                    </span>
+                  )}
+
                   <span className="text-[11px] font-bold text-slate-500 hidden xl:inline">
                     <kbd className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700">
                       F1
@@ -1686,7 +2069,7 @@ export function CashierPortal({
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {cat}
+                      {cat === 'ALL' ? 'All' : cat}
                     </button>
                   ))}
                 </div>
@@ -1700,6 +2083,7 @@ export function CashierPortal({
                 >
                   {filteredMenu.map((item) => {
                     const isCompact = posConfig.grid_density === 'compact';
+                    const billedCount = getItemBilledCount(item);
                     return (
                       <button
                         key={item.id}
@@ -1753,7 +2137,7 @@ export function CashierPortal({
                             {item.name}
                           </h3>
                         </div>
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <span
                             className={`font-black text-[#0c831f] tabular-nums ${
                               isCompact ? 'text-xs' : 'text-sm'
@@ -1761,9 +2145,19 @@ export function CashierPortal({
                           >
                             ₹{Number(item.price).toFixed(0)}
                           </span>
-                          {!item.available && (
-                            <span className="text-[10px] font-bold text-red-600">OOS</span>
-                          )}
+                          <div className="flex items-center gap-1">
+                            {billedCount > 0 && (
+                              <span
+                                title={`Billed ${billedCount} time(s)`}
+                                className="px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]/70 tabular-nums"
+                              >
+                                {billedCount}x
+                              </span>
+                            )}
+                            {!item.available && (
+                              <span className="text-[10px] font-bold text-red-600">OOS</span>
+                            )}
+                          </div>
                         </div>
                       </button>
                     );
@@ -2089,60 +2483,83 @@ export function CashierPortal({
                     No held orders right now. Press F1 in POS Billing to place a bill on Hold.
                   </div>
                 ) : (
-                  holdOrders.map((ord) => (
-                    <div
-                      key={ord.id}
-                      className={`bg-white border rounded-2xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3 ${
-                        selectedHoldOrder?.id === ord.id
-                          ? 'border-[#0c831f] ring-2 ring-[#0c831f]/15'
-                          : 'border-slate-200'
-                      }`}
-                    >
+                  holdOrders.map((ord) => {
+                    const counts = summarizeOrderItemCounts(ord);
+                    return (
                       <div
-                        className="cursor-pointer flex-1 min-w-[200px]"
-                        onClick={() => setSelectedHoldOrder(ord)}
+                        key={ord.id}
+                        className={`bg-white border rounded-2xl p-4 shadow-xs flex flex-wrap items-center justify-between gap-3 ${
+                          selectedHoldOrder?.id === ord.id
+                            ? 'border-[#0c831f] ring-2 ring-[#0c831f]/15'
+                            : 'border-slate-200'
+                        }`}
                       >
-                        <div className="flex items-center gap-2">
-                          <span className="font-extrabold text-sm text-slate-900">
-                            #{ord.order_number || ord.id.slice(0, 6)}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]">
-                            {ord.table_number ? `Table ${ord.table_number}` : (ord.order_type || 'HOLD').toUpperCase()}
-                          </span>
+                        <div
+                          className="cursor-pointer flex-1 min-w-[200px]"
+                          onClick={() => setSelectedHoldOrder(ord)}
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-extrabold text-sm text-slate-900">
+                              #{ord.order_number || ord.id.slice(0, 6)}
+                            </span>
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-[#f0fdf4] text-[#0c831f] border border-[#bbf7d0]">
+                              {ord.table_number ? `Table ${ord.table_number}` : (ord.order_type || 'HOLD').toUpperCase()}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDetailOrder(ord);
+                              }}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 hover:bg-[#f0fdf4] text-slate-700 hover:text-[#0c831f] border border-slate-200 hover:border-[#bbf7d0] transition-colors cursor-pointer"
+                            >
+                              {counts.unique > 0
+                                ? `${counts.unique} ${counts.unique === 1 ? 'item' : 'items'} (${counts.totalQty} qty)`
+                                : 'View items'}
+                            </button>
+                          </div>
+                          <p className="text-xs text-slate-500 mt-0.5">
+                            {ord.customer_name || 'Walk-in Guest'} ·{' '}
+                            {ord.created_at ? new Date(ord.created_at).toLocaleTimeString('en-IN') : ''}
+                          </p>
                         </div>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {ord.customer_name || 'Walk-in Guest'} · {(ord.items || []).length} item(s) ·{' '}
-                          {ord.created_at ? new Date(ord.created_at).toLocaleTimeString('en-IN') : ''}
-                        </p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="text-base font-black text-slate-900 tabular-nums mr-1">
+                            {formatBillAmount(ord.total_amount || 0)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setDetailOrder(ord)}
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                          >
+                            <Eye className="w-3.5 h-3.5 text-slate-500" />
+                            Details
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => resumeOrderIntoPos(ord)}
+                            className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
+                          >
+                            Resume in POS
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setHoldSettleOrder(ord)}
+                            className="px-3.5 py-2 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer"
+                          >
+                            Settle Bill
+                          </button>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-base font-black text-slate-900 tabular-nums mr-2">
-                          {formatBillAmount(ord.total_amount || 0)}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => resumeOrderIntoPos(ord)}
-                          className="px-3 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold cursor-pointer"
-                        >
-                          Resume in POS
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setHoldSettleOrder(ord)}
-                          className="px-3.5 py-2 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer"
-                        >
-                          Settle Bill
-                        </button>
-                      </div>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
 
               <div className="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-4 shadow-xs">
                 {selectedHoldOrder ? (
                   <div className="space-y-3">
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+                    <div className="flex items-center justify-between border-b border-slate-200 pb-3 gap-2">
                       <div>
                         <h3 className="font-extrabold text-sm text-slate-900">
                           Held Ticket #{selectedHoldOrder.order_number || selectedHoldOrder.id.slice(0, 6)}
@@ -2151,16 +2568,26 @@ export function CashierPortal({
                           {selectedHoldOrder.customer_name || 'Walk-in Guest'}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setHoldSettleOrder(selectedHoldOrder)}
-                        className="px-3 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer"
-                      >
-                        Settle Now
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailOrder(selectedHoldOrder)}
+                          className="px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-slate-500" />
+                          Details
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHoldSettleOrder(selectedHoldOrder)}
+                          className="px-3 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-xs font-extrabold cursor-pointer"
+                        >
+                          Settle Now
+                        </button>
+                      </div>
                     </div>
                     <div className="divide-y divide-slate-100">
-                      {(selectedHoldOrder.items || []).map((it, idx) => (
+                      {getOrderLineItems(selectedHoldOrder).map((it, idx) => (
                         <div key={it.id || idx} className="py-2 flex justify-between text-xs">
                           <span className="font-semibold text-slate-800">
                             {it.quantity ?? it.qty ?? 1}× {it.item_name || it.name}
@@ -2250,6 +2677,8 @@ export function CashierPortal({
                 {onlineQueueOrders.map((ord) => {
                   const st = String(ord.status || '').toLowerCase().trim();
                   const isPending = st === 'pending' || st === 'new';
+                  const counts = summarizeOrderItemCounts(ord);
+                  const ordItems = getOrderLineItems(ord);
                   return (
                     <div
                       key={ord.id}
@@ -2280,6 +2709,15 @@ export function CashierPortal({
                             <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-slate-100 text-slate-700">
                               {ord.payment_status || 'unpaid'}
                             </span>
+                            <button
+                              type="button"
+                              onClick={() => setDetailOrder(ord)}
+                              className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 hover:bg-[#f0fdf4] text-slate-700 hover:text-[#0c831f] border border-slate-200 hover:border-[#bbf7d0] transition-colors cursor-pointer"
+                            >
+                              {counts.unique > 0
+                                ? `${counts.unique} ${counts.unique === 1 ? 'item' : 'items'} (${counts.totalQty} qty)`
+                                : 'View items'}
+                            </button>
                           </div>
                           <p className="text-xs text-slate-600 mt-1">
                             {ord.customer_name || 'Guest'} · {ord.customer_phone || ''}
@@ -2302,7 +2740,7 @@ export function CashierPortal({
                       </div>
 
                       <div className="text-xs text-slate-700 bg-[#f8fafc] border border-slate-100 rounded-xl p-2.5 space-y-1">
-                        {(ord.items || []).map((it, idx) => (
+                        {ordItems.map((it, idx) => (
                           <div key={it.id || idx} className="flex justify-between">
                             <span>
                               {it.quantity ?? it.qty ?? 1}× {it.item_name || it.name}
@@ -2315,6 +2753,14 @@ export function CashierPortal({
                       </div>
 
                       <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setDetailOrder(ord)}
+                          className="px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          <Eye className="w-3.5 h-3.5 text-slate-500" />
+                          Details
+                        </button>
                         {isPending && (
                           <button
                             type="button"
@@ -2356,7 +2802,7 @@ export function CashierPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              void dispatchOrPreviewPrint(ord, ord.items || [], {
+                              void dispatchOrPreviewPrint(ord, ordItems, {
                                 type: 'KOT',
                               })
                             }
@@ -2370,7 +2816,7 @@ export function CashierPortal({
                           <button
                             type="button"
                             onClick={() =>
-                              void dispatchOrPreviewPrint(ord, ord.items || [], {
+                              void dispatchOrPreviewPrint(ord, ordItems, {
                                 type: 'BILL',
                                 isReprint: ord.payment_status === 'paid',
                               })
@@ -2539,21 +2985,43 @@ export function CashierPortal({
                         </p>
                       </div>
                       {tbl.occupied && primaryOrder ? (
-                        <div className="flex gap-1.5">
+                        <div className="space-y-1.5">
                           <button
                             type="button"
-                            onClick={() => resumeOrderIntoPos(primaryOrder)}
-                            className="flex-1 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-bold cursor-pointer"
+                            onClick={() => {
+                              if (tbl.orders.length > 1) {
+                                const mergedItems = tbl.orders.flatMap((o) => getOrderLineItems(o));
+                                setDetailOrder({
+                                  ...primaryOrder,
+                                  items: mergedItems,
+                                  order_items: mergedItems,
+                                  total_amount: tbl.runningTotal,
+                                });
+                              } else {
+                                setDetailOrder(primaryOrder);
+                              }
+                            }}
+                            className="w-full py-1.5 rounded-xl border border-[#bbf7d0] bg-white hover:bg-slate-50 text-[#0c831f] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
                           >
-                            POS
+                            <Eye className="w-3 h-3" />
+                            Details
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => setHoldSettleOrder(primaryOrder)}
-                            className="flex-1 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-[11px] font-extrabold cursor-pointer"
-                          >
-                            Settle
-                          </button>
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => resumeOrderIntoPos(primaryOrder)}
+                              className="flex-1 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-800 text-[11px] font-bold cursor-pointer"
+                            >
+                              POS
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setHoldSettleOrder(primaryOrder)}
+                              className="flex-1 py-1.5 rounded-xl bg-[#0c831f] hover:bg-[#096a18] text-white text-[11px] font-extrabold cursor-pointer"
+                            >
+                              Settle
+                            </button>
+                          </div>
                         </div>
                       ) : (
                         <button
@@ -2696,6 +3164,7 @@ export function CashierPortal({
               posPermissions={access.posPermissions}
               sectionOverrides={access.sectionOverrides}
               onToast={showToast}
+              onInspectOrder={(ord) => setDetailOrder(ord)}
             />
           )}
 
@@ -2720,6 +3189,49 @@ export function CashierPortal({
           )}
         </main>
       </div>
+
+      <OrderDetailDrawer
+        order={detailOrder}
+        onClose={() => setDetailOrder(null)}
+        onPrintBill={
+          detailOrder &&
+          (can('cashier.reprint_bill') || detailOrder.payment_status !== 'paid')
+            ? (ord) => {
+                void dispatchOrPreviewPrint(ord, getOrderLineItems(ord), {
+                  type: 'BILL',
+                  isReprint: ord.payment_status === 'paid',
+                });
+              }
+            : undefined
+        }
+        onPrintKot={
+          can('cashier.kot_print')
+            ? (ord) => {
+                void dispatchOrPreviewPrint(ord, getOrderLineItems(ord), {
+                  type: 'KOT',
+                });
+              }
+            : undefined
+        }
+        onEditInPos={
+          detailOrder &&
+          !TERMINAL_ORDER_STATUSES.has(String(detailOrder.status || '').toLowerCase().trim())
+            ? (ord) => {
+                setDetailOrder(null);
+                resumeOrderIntoPos(ord);
+              }
+            : undefined
+        }
+        onSettle={
+          detailOrder &&
+          !TERMINAL_ORDER_STATUSES.has(String(detailOrder.status || '').toLowerCase().trim())
+            ? (ord) => {
+                setDetailOrder(null);
+                setHoldSettleOrder(ord);
+              }
+            : undefined
+        }
+      />
 
       <HoldSettleModal
         open={Boolean(holdSettleOrder)}

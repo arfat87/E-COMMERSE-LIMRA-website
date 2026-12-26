@@ -78,7 +78,12 @@ export function HoldSettleModal({
 
   if (!open || !order) return null;
 
-  const items = Array.isArray(order.items) ? order.items : [];
+  const items =
+    Array.isArray(order.items) && order.items.length > 0
+      ? order.items
+      : Array.isArray(order.order_items)
+        ? order.order_items
+        : [];
   const billing = calculateOrderBilling({
     items,
     deliveryFee: Number(order.delivery_fee || 0),
@@ -129,6 +134,12 @@ export function HoldSettleModal({
       const settled = await apiPatch<OrderRecord>('/api/orders', payload, {
         idempotencyKey,
       });
+      const finalItems =
+        Array.isArray(settled?.items) && settled.items.length > 0
+          ? settled.items
+          : Array.isArray(settled?.order_items) && settled.order_items.length > 0
+            ? settled.order_items
+            : items;
       const finalOrder: OrderRecord = {
         ...order,
         ...(settled && typeof settled === 'object' ? settled : {}),
@@ -137,10 +148,10 @@ export function HoldSettleModal({
         payment_status: 'paid',
         payment_method: selectedMethod,
         payment_confirmed_by_cashier: true,
-        items: settled?.items ?? items,
+        items: finalItems,
       };
 
-      await dispatchOrPreviewBill(finalOrder, finalOrder.items ?? items).catch(() => {});
+      await dispatchOrPreviewBill(finalOrder, finalItems).catch(() => {});
 
       onToast(
         `Order #${finalOrder.order_number || finalOrder.id.slice(0, 6)} settled via ${selectedMethod.toUpperCase()}`,

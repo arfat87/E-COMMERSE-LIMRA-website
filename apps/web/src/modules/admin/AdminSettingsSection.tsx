@@ -33,6 +33,9 @@ export function AdminSettingsSection({
   const [restaurantName, setRestaurantName] = useState(
     printerSettings.restaurant_name || 'LIMRA RESTAURANT',
   );
+  const [restaurantLogo, setRestaurantLogo] = useState(
+    printerSettings.bill_logo_url || printerSettings.logo_url || '/images/logo.png',
+  );
   const [restaurantAddress, setRestaurantAddress] = useState(
     printerSettings.restaurant_address || '',
   );
@@ -40,12 +43,15 @@ export function AdminSettingsSection({
     printerSettings.restaurant_phone || '',
   );
   const [gstin, setGstin] = useState(
-    printerSettings.restaurant_gstin || printerSettings.gstin || '',
+    printerSettings.gstin || printerSettings.restaurant_gstin || '',
   );
   const [fssai, setFssai] = useState(
-    printerSettings.restaurant_fssai || printerSettings.fssai || '',
+    printerSettings.fssai_number || printerSettings.restaurant_fssai || printerSettings.fssai || '',
   );
-  const [upiId, setUpiId] = useState(printerSettings.bill_upi_id || '');
+  const [upiId, setUpiId] = useState(printerSettings.upi_id || printerSettings.bill_upi_id || '');
+  const [upiName, setUpiName] = useState(
+    printerSettings.upi_name || printerSettings.bill_upi_payee_name || 'LIMRA RESTAURANT',
+  );
   const [cgstRate, setCgstRate] = useState(String(printerSettings.cgst_rate ?? 2.5));
   const [sgstRate, setSgstRate] = useState(String(printerSettings.sgst_rate ?? 2.5));
   const [billPaperWidth, setBillPaperWidth] = useState<number>(
@@ -54,7 +60,9 @@ export function AdminSettingsSection({
   const [billFooterMsg, setBillFooterMsg] = useState(
     printerSettings.bill_footer_message || 'Thank you for dining with LIMRA Restaurant!',
   );
+  const [billShowLogo, setBillShowLogo] = useState(printerSettings.bill_show_logo !== false);
   const [billShowTax, setBillShowTax] = useState(printerSettings.bill_show_tax_summary !== false);
+  const [billShowUpiQr, setBillShowUpiQr] = useState(Boolean(printerSettings.bill_show_upi_qr));
   const [billShowReviewQr, setBillShowReviewQr] = useState(
     Boolean(printerSettings.bill_show_review_qr),
   );
@@ -118,26 +126,35 @@ export function AdminSettingsSection({
       const patch: PrinterSettingsRecord = {
         ...printerSettings,
         restaurant_name: restaurantName.trim() || 'LIMRA RESTAURANT',
+        bill_logo_url: restaurantLogo.trim() || '/images/logo.png',
+        logo_url: restaurantLogo.trim() || '/images/logo.png',
+        restaurant_logo: restaurantLogo.trim() || '/images/logo.png',
         restaurant_address: restaurantAddress.trim(),
         restaurant_phone: restaurantPhone.trim(),
         restaurant_gstin: cleanGstin,
         restaurant_fssai: cleanFssai,
         gstin: cleanGstin,
         fssai: cleanFssai,
+        fssai_number: cleanFssai,
         sac_code: SAC_RESTAURANT_SERVICE,
         bill_upi_id: upiId.trim(),
+        upi_id: upiId.trim(),
+        upi_name: upiName.trim() || restaurantName.trim() || 'LIMRA RESTAURANT',
+        bill_upi_payee_name: upiName.trim() || restaurantName.trim() || 'LIMRA RESTAURANT',
         cgst_rate: Number(cgstRate) || 2.5,
         sgst_rate: Number(sgstRate) || 2.5,
         bill_paper_width: billPaperWidth === 58 ? 58 : 80,
         kot_paper_width: billPaperWidth === 58 ? 58 : 80,
         bill_footer_message: billFooterMsg.trim(),
+        bill_show_logo: billShowLogo,
         bill_show_tax_summary: billShowTax,
+        bill_show_upi_qr: billShowUpiQr,
         bill_show_review_qr: billShowReviewQr,
         bill_review_url: billReviewUrl.trim(),
       };
-      await savePrinterSettingsResilient(patch);
-      onUpdatedPrinterSettings({ ...printerSettings, ...patch });
-      onToast('Restaurant GSTIN, FSSAI & UPI settings saved.', 'success');
+      const { saved } = await savePrinterSettingsResilient(patch);
+      onUpdatedPrinterSettings(saved);
+      onToast('Restaurant GSTIN, FSSAI, Logo & UPI QR settings saved.', 'success');
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to save regulatory settings.', 'error');
     } finally {
@@ -433,7 +450,36 @@ export function AdminSettingsSection({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono focus:outline-none focus:border-[#0c831f]"
             />
           </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">Receipt Logo URL</label>
+            <input
+              type="text"
+              value={restaurantLogo}
+              onChange={(e) => setRestaurantLogo(e.target.value)}
+              placeholder="/images/logo.png"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono focus:outline-none focus:border-[#0c831f]"
+            />
+          </div>
+          <div>
+            <label className="block font-bold text-slate-600 mb-1">UPI Payee Name</label>
+            <input
+              type="text"
+              value={upiName}
+              onChange={(e) => setUpiName(e.target.value)}
+              placeholder="LIMRA RESTAURANT"
+              className="w-full px-3 py-2 rounded-xl border border-slate-300 focus:outline-none focus:border-[#0c831f]"
+            />
+          </div>
           <div className="sm:col-span-2 lg:col-span-4 flex flex-wrap gap-4 pt-1 font-bold text-slate-700">
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={billShowLogo}
+                onChange={(e) => setBillShowLogo(e.target.checked)}
+                className="accent-[#0c831f]"
+              />
+              Show Logo on Bill
+            </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input
                 type="checkbox"
@@ -442,6 +488,15 @@ export function AdminSettingsSection({
                 className="accent-[#0c831f]"
               />
               Print GST Tax Breakdown (CGST + SGST + SAC 996331)
+            </label>
+            <label className="inline-flex items-center gap-1.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={billShowUpiQr}
+                onChange={(e) => setBillShowUpiQr(e.target.checked)}
+                className="accent-[#0c831f]"
+              />
+              Print UPI Payment QR on Bill
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
               <input
