@@ -160,6 +160,21 @@ function readStoredPosConfig(): PosWorkstationConfig {
   }
 }
 
+function isActiveHoldOrder(o: OrderRecord): boolean {
+  const st = String(o.status || '').toLowerCase().trim();
+  const tk = String(o.ticket_status || '').toUpperCase().trim();
+  const ps = String(o.payment_status || '').toLowerCase().trim();
+  if (TERMINAL_ORDER_STATUSES.has(st) || tk === 'CLOSED' || tk === 'CANCELLED' || ps === 'paid') {
+    return false;
+  }
+  return (
+    tk === 'HOLD' ||
+    st === 'hold' ||
+    st === 'held' ||
+    String(o.notes || '').includes('[HOLD_ORDER]')
+  );
+}
+
 function isOrderRunningOnTable(o: OrderRecord): boolean {
   const tbl = Number(o.table_number || 0);
   if (!Number.isInteger(tbl) || tbl < 1 || tbl > TABLE_COUNT) return false;
@@ -1014,28 +1029,39 @@ export function AdminPanel({
           { idempotencyKey: idemp },
         );
 
-        if (mode === 'kot' || mode === 'settle') {
-          const printOrder: OrderRecord = {
-            ...created,
-            payment_method: isHold ? 'pay_later' : posPayMethod,
-            payment_status: isHold ? 'unpaid' : 'paid',
-          };
-          const printItems: OrderItemRecord[] =
+        const mergedCreated: OrderRecord = {
+          ...created,
+          table_number: created.table_number ?? selectedTableNum,
+          status: created.status ?? (isHold ? 'hold' : 'delivered'),
+          ticket_status: created.ticket_status ?? (isHold ? 'HOLD' : 'CLOSED'),
+          payment_method: isHold ? 'pay_later' : posPayMethod,
+          payment_status: isHold ? 'unpaid' : 'paid',
+          items:
             created.items ??
             posCart.map((c) => ({
               item_name: c.name,
               quantity: c.qty,
               unit_price: c.price,
               line_total: c.qty * c.price,
-            }));
-          await dispatchPrintRespectingMode(printOrder, printItems, {
+            })),
+        };
+        if (mergedCreated.id) {
+          setOrders((prev) =>
+            prev.some((o) => o.id === mergedCreated.id)
+              ? prev.map((o) => (o.id === mergedCreated.id ? { ...o, ...mergedCreated } : o))
+              : [mergedCreated, ...prev],
+          );
+        }
+
+        if (mode === 'kot' || mode === 'settle') {
+          await dispatchPrintRespectingMode(mergedCreated, mergedCreated.items || [], {
             type: mode === 'kot' ? 'KOT' : 'KOT_AND_BILL',
           });
         }
 
         showToast(
           mode === 'hold'
-            ? `Order #${created.order_number || ''} held.`
+            ? `Order #${created.order_number || ''}${selectedTableNum ? ` (Table T${selectedTableNum})` : ''} held.`
             : mode === 'kot'
               ? `KOT sent (#${created.order_number || ''}).`
               : `Settled #${created.order_number || ''} via ${posPayMethod.toUpperCase()} — KOT & Bill sent.`,
@@ -1070,12 +1096,7 @@ export function AdminPanel({
   );
 
   const heldOrders = useMemo(
-    () =>
-      orders.filter(
-        (o) =>
-          String(o.status || '').toLowerCase() === 'hold' ||
-          String(o.ticket_status || '').toUpperCase() === 'HOLD',
-      ),
+    () => orders.filter((o) => isActiveHoldOrder(o)),
     [orders],
   );
 
@@ -1135,8 +1156,7 @@ export function AdminPanel({
     () =>
       orders.filter((o) => {
         const st = String(o.status || '').toLowerCase();
-        const tk = String(o.ticket_status || '').toUpperCase();
-        return tk !== 'HOLD' && ['pending', 'confirmed', 'preparing', 'ready'].includes(st);
+        return !isActiveHoldOrder(o) && ['pending', 'confirmed', 'preparing', 'ready'].includes(st);
       }),
     [orders],
   );
@@ -1164,10 +1184,10 @@ export function AdminPanel({
     return orders.filter((o) => {
       const st = String(o.status || '').toLowerCase();
       const tk = String(o.ticket_status || '').toUpperCase();
-      const isHold = st === 'hold' || tk === 'HOLD';
+      const isHold = isActiveHoldOrder(o);
       const isClosed =
         tk === 'CLOSED' || st === 'delivered' || st === 'cancelled' || o.payment_status === 'paid';
-      if (ordersSubTab === 'pending' && st !== 'pending') return false;
+      if (ordersSubTab === 'pending' && (st !== 'pending' || isHold)) return false;
       if (ordersSubTab === 'hold' && !isHold) return false;
       if (ordersSubTab === 'closed' && !isClosed) return false;
       if (ordersSubTab === 'live' && (isHold || isClosed)) return false;

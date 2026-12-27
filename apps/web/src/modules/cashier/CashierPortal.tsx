@@ -326,6 +326,21 @@ function getOnlineChannelLabel(order: OrderRecord): string {
     : 'Website Online';
 }
 
+function isActiveHoldOrder(order: OrderRecord): boolean {
+  const st = String(order.status || '').toLowerCase().trim();
+  const tk = String(order.ticket_status || '').toUpperCase().trim();
+  const ps = String(order.payment_status || '').toLowerCase().trim();
+  if (TERMINAL_ORDER_STATUSES.has(st)) return false;
+  if (tk === 'CLOSED' || tk === 'CANCELLED') return false;
+  if (ps === 'paid') return false;
+  return (
+    tk === 'HOLD' ||
+    st === 'hold' ||
+    st === 'held' ||
+    String(order.notes || '').includes('[HOLD_ORDER]')
+  );
+}
+
 function getOrderRunningLabel(order: OrderRecord): 'Held' | 'Running' | null {
   const tbl = Number(order.table_number || 0);
   if (!Number.isInteger(tbl) || tbl < 1 || tbl > TABLE_COUNT) return null;
@@ -336,7 +351,7 @@ function getOrderRunningLabel(order: OrderRecord): 'Held' | 'Running' | null {
 
   if (TERMINAL_ORDER_STATUSES.has(st)) return null;
   if (tk === 'CLOSED' || tk === 'CANCELLED') return null;
-  if (tk === 'HOLD' || st === 'hold' || st === 'held') return 'Held';
+  if (isActiveHoldOrder(order)) return 'Held';
   if (ps === 'paid') return null;
   return 'Running';
 }
@@ -428,6 +443,7 @@ export function CashierPortal({
   const [posConfig, setPosConfig] = useState<PosWorkstationConfig>(loadSavedPosConfig);
   const [orderType, setOrderType] = useState<'dine_in' | 'takeaway' | 'delivery'>('dine_in');
   const [tableNumber, setTableNumber] = useState<number | ''>('');
+  const [tableSelectError, setTableSelectError] = useState(false);
   const [resumedTableNumber, setResumedTableNumber] = useState<number | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -585,6 +601,25 @@ export function CashierPortal({
     [runningTableStatusMap],
   );
 
+  const activeTableOrderMap = useMemo(() => {
+    const map = new Map<number, OrderRecord>();
+    for (const o of orders) {
+      const label = getOrderRunningLabel(o);
+      if (label) {
+        const tbl = Number(o.table_number);
+        if (!map.has(tbl) || label === 'Held') {
+          map.set(tbl, o);
+        }
+      }
+    }
+    for (const t of tables) {
+      if (t.occupied && t.orders[0] && !map.has(t.tableNumber)) {
+        map.set(t.tableNumber, t.orders[0]);
+      }
+    }
+    return map;
+  }, [orders, tables]);
+
   // Auto-clear selected table in POS Billing if it becomes running (unless editing that resumed bill)
   useEffect(() => {
     if (
@@ -602,8 +637,7 @@ export function CashierPortal({
     () =>
       orders.filter((o) => {
         if (!isGenuineOnlineOrder(o)) return false;
-        const tk = String(o.ticket_status || '').toUpperCase();
-        if (tk === 'HOLD') return false;
+        if (isActiveHoldOrder(o)) return false;
         const st = String(o.status || '').toLowerCase().trim();
         return st === 'pending' || st === 'new';
       }),
@@ -625,11 +659,7 @@ export function CashierPortal({
   }, [canOnlineOrders, pendingOnlineCount, playOrderAlertChime]);
 
   const visibleTabs = useMemo(() => {
-    const holdCount = orders.filter(
-      (o) =>
-        String(o.ticket_status || '').toUpperCase() === 'HOLD' ||
-        String(o.status || '').toLowerCase() === 'hold',
-    ).length;
+    const holdCount = orders.filter((o) => isActiveHoldOrder(o)).length;
 
     const tabDefs: Record<
       CashierTabKey,
@@ -1311,21 +1341,24 @@ export function CashierPortal({
       }
       if (orderType === 'dine_in') {
         if (tableNumber === '') {
-          showToast('Select an available table (1–19) for Dine-In billing.', 'error');
+          setTableSelectError(true);
+          showToast('Select an available table (T1–T19) first to Hold / KOT / Settle.', 'error');
           return;
         }
         const isEditingSameResumedTable = Boolean(
           resumedOrderId && resumedTableNumber === tableNumber,
         );
         if (!isEditingSameResumedTable && runningTableNumbers.has(tableNumber)) {
+          setTableSelectError(true);
           showToast(
-            `Table T${tableNumber} is currently running — settle or edit it from Held Bills / Tables first.`,
+            `Table T${tableNumber} is currently running — tap it in Hold Orders / Tables to resume or settle.`,
             'error',
           );
           setTableNumber('');
           return;
         }
       }
+      setTableSelectError(false);
 
       const resolvedTableNumber = orderType === 'dine_in' && tableNumber !== '' ? tableNumber : null;
 
@@ -1348,10 +1381,11 @@ export function CashierPortal({
         unit_price: c.unit_price,
         gst_applicable: c.gst_applicable,
       }));
-      const isResumedPatch = Boolean(resumedOrderId && (mode === 'settle' || mode === 'hold'));
+      const isResumedPatch = Boolean(resumedOrderId);
       const resumedSettlePayload = resumedOrderId
         ? {
             id: resumedOrderId,
+            table_number: resolvedTableNumber,
             status: 'delivered',
             ticket_status: 'CLOSED',
             payment_status: 'paid',
@@ -1366,6 +1400,7 @@ export function CashierPortal({
       const resumedHoldPayload = resumedOrderId
         ? {
             id: resumedOrderId,
+            table_number: resolvedTableNumber,
             status: 'hold',
             ticket_status: 'HOLD',
             discount_pct: clampedDiscountPct,
@@ -1406,12 +1441,44 @@ export function CashierPortal({
           savedOrder = await apiPatch<OrderRecord>('/api/orders', resumedSettlePayload, {
             idempotencyKey,
           });
-        } else if (isResumedPatch && mode === 'hold' && resumedHoldPayload) {
+        } else if (isResumedPatch && (mode === 'hold' || mode === 'kot') && resumedHoldPayload) {
           savedOrder = await apiPatch<OrderRecord>('/api/orders', resumedHoldPayload, {
             idempotencyKey,
           });
         } else {
           savedOrder = await apiPost<OrderRecord>('/api/orders', payload, { idempotencyKey });
+        }
+
+        const savedItemsForState: OrderItemRecord[] =
+          savedOrder.items ??
+          cart.map((c) => ({
+            item_name: c.name,
+            quantity: c.quantity,
+            unit_price: c.unit_price,
+            line_total: c.quantity * c.unit_price,
+            gst_applicable: c.gst_applicable,
+          }));
+
+        const mergedSavedOrder: OrderRecord = {
+          ...savedOrder,
+          table_number: savedOrder.table_number ?? resolvedTableNumber,
+          order_type: savedOrder.order_type ?? payload.order_type,
+          status: savedOrder.status ?? (isHold ? 'hold' : 'delivered'),
+          ticket_status: savedOrder.ticket_status ?? (isHold ? 'HOLD' : 'CLOSED'),
+          payment_method: isHold ? 'pay_later' : posPayMethod,
+          payment_status: isHold ? 'unpaid' : 'paid',
+          notes: savedOrder.notes || fullNotes,
+          items: savedItemsForState,
+        };
+
+        // Optimistically update orders list so Hold Queue badge & Table Lock reflect immediately
+        if (mergedSavedOrder.id) {
+          setOrders((prev) => {
+            const exists = prev.some((o) => o.id === mergedSavedOrder.id);
+            return exists
+              ? prev.map((o) => (o.id === mergedSavedOrder.id ? { ...o, ...mergedSavedOrder } : o))
+              : [mergedSavedOrder, ...prev];
+          });
         }
 
         const printType: PrintJobType | null =
@@ -1423,29 +1490,17 @@ export function CashierPortal({
                 : 'BILL'
               : null;
         if (printType) {
-          await dispatchOrPreviewPrint(
-            {
-              ...savedOrder,
-              payment_method: isHold ? 'pay_later' : posPayMethod,
-              payment_status: isHold ? 'unpaid' : 'paid',
-            },
-            savedOrder.items ??
-              cart.map((c) => ({
-                item_name: c.name,
-                quantity: c.quantity,
-                unit_price: c.unit_price,
-                line_total: c.quantity * c.unit_price,
-                gst_applicable: c.gst_applicable,
-              })),
-            { type: printType },
-          ).catch(() => {});
+          await dispatchOrPreviewPrint(mergedSavedOrder, savedItemsForState, {
+            type: printType,
+          }).catch(() => {});
         }
 
+        const tableTag = resolvedTableNumber ? ` (Table T${resolvedTableNumber})` : '';
         showToast(
           mode === 'hold'
-            ? `Order #${savedOrder.order_number || ''} placed on Hold`
+            ? `Order #${savedOrder.order_number || ''}${tableTag} placed on Hold`
             : mode === 'kot'
-              ? `KOT sent to kitchen (#${savedOrder.order_number || ''})`
+              ? `KOT sent to kitchen (#${savedOrder.order_number || ''}${tableTag})`
               : printType === 'KOT_AND_BILL'
                 ? `Settled via ${posPayMethod.toUpperCase()} (#${savedOrder.order_number || ''}) — KOT & Bill sent`
                 : `Bill settled via ${posPayMethod.toUpperCase()} (#${savedOrder.order_number || ''})`,
@@ -1667,12 +1722,7 @@ export function CashierPortal({
   };
 
   const holdOrders = useMemo(
-    () =>
-      orders.filter(
-        (o) =>
-          String(o.ticket_status || '').toUpperCase() === 'HOLD' ||
-          String(o.status || '').toLowerCase() === 'hold',
-      ),
+    () => orders.filter((o) => isActiveHoldOrder(o)),
     [orders],
   );
 
@@ -1681,8 +1731,7 @@ export function CashierPortal({
     return orders
       .filter((o) => {
         if (!isGenuineOnlineOrder(o)) return false;
-        const tk = String(o.ticket_status || '').toUpperCase();
-        if (tk === 'HOLD') return false;
+        if (isActiveHoldOrder(o)) return false;
         const orderDay = toIstDateKey(o.created_at || o.updated_at);
         return orderDay === todayKey;
       })
@@ -1699,8 +1748,7 @@ export function CashierPortal({
       orders
         .filter((o) => {
           if (!isGenuineOnlineOrder(o)) return false;
-          const tk = String(o.ticket_status || '').toUpperCase();
-          if (tk === 'HOLD') return false;
+          if (isActiveHoldOrder(o)) return false;
           const st = String(o.status || '').toLowerCase().trim();
           return ['pending', 'new', 'confirmed', 'accepted', 'preparing', 'ready'].includes(st);
         })
@@ -2278,26 +2326,43 @@ export function CashierPortal({
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
                       <label className="block text-[11px] font-bold text-slate-600">
-                        Select Available Table (1–{TABLE_COUNT})
+                        Select Table (1–{TABLE_COUNT})
                       </label>
-                      <span className="text-[10px] font-semibold text-slate-500">
+                      <span
+                        className={`text-[10px] font-semibold ${
+                          tableSelectError && tableNumber === ''
+                            ? 'text-amber-700 font-extrabold'
+                            : 'text-slate-500'
+                        }`}
+                      >
                         {tableNumber !== ''
                           ? `Selected: T${tableNumber}`
-                          : runningTableNumbers.size > 0
-                            ? `${runningTableNumbers.size} running locked`
-                            : 'Tap a free table'}
+                          : tableSelectError
+                            ? 'Pick a table to Hold / Settle'
+                            : runningTableNumbers.size > 0
+                              ? `${runningTableNumbers.size} active · tap free or resume`
+                              : 'Tap a free table'}
                       </span>
                     </div>
                     <div
                       role="group"
                       aria-label="Dine-in table selector"
-                      className="grid grid-cols-5 gap-1.5 max-h-40 overflow-y-auto p-1 rounded-xl border border-slate-200 bg-[#f8fafc]"
+                      className={`grid grid-cols-5 gap-1.5 max-h-40 overflow-y-auto p-1 rounded-xl border transition-colors ${
+                        tableSelectError && tableNumber === ''
+                          ? 'border-amber-400 bg-amber-50/70 ring-2 ring-amber-200'
+                          : 'border-slate-200 bg-[#f8fafc]'
+                      }`}
                     >
                       {Array.from({ length: TABLE_COUNT }, (_, idx) => idx + 1).map((n) => {
                         const runningLabel = runningTableStatusMap.get(n) ?? null;
+                        const activeOrderForTable = activeTableOrderMap.get(n) ?? null;
                         const isSameResumed = Boolean(resumedOrderId && resumedTableNumber === n);
-                        const isRunningLocked = Boolean(runningLabel && !isSameResumed);
+                        const canQuickResume = Boolean(
+                          runningLabel && !isSameResumed && activeOrderForTable && cart.length === 0,
+                        );
+                        const isRunningLocked = Boolean(runningLabel && !isSameResumed && !canQuickResume);
                         const isSelected = tableNumber === n;
+                        const isHeld = runningLabel === 'Held';
                         return (
                           <button
                             key={n}
@@ -2306,20 +2371,34 @@ export function CashierPortal({
                             aria-disabled={isRunningLocked ? 'true' : undefined}
                             aria-pressed={isSelected}
                             title={
-                              isRunningLocked
-                                ? `Table T${n} is ${runningLabel} — settle or edit from Hold Orders / Tables`
-                                : `Table ${n} (${n <= 12 ? 'Indoor' : 'Outdoor'})`
+                              canQuickResume
+                                ? `Table T${n} is ${runningLabel} — tap to resume into POS`
+                                : isRunningLocked
+                                  ? `Table T${n} is ${runningLabel} — clear cart or open Hold Orders / Tables to resume`
+                                  : `Table ${n} (${n <= 12 ? 'Indoor' : 'Outdoor'})`
                             }
                             onClick={() => {
+                              if (canQuickResume && activeOrderForTable) {
+                                setTableSelectError(false);
+                                resumeOrderIntoPos(activeOrderForTable);
+                                return;
+                              }
                               if (isRunningLocked) return;
+                              setTableSelectError(false);
                               setTableNumber(n);
                             }}
                             className={`rounded-lg border px-1.5 py-1.5 text-center transition-colors flex flex-col items-center justify-center ${
-                              isRunningLocked
-                                ? 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-75'
-                                : isSelected
-                                  ? 'bg-[#0c831f] border-[#0c831f] text-white shadow-2xs cursor-pointer'
-                                  : 'bg-white border-slate-200 text-slate-800 hover:border-[#0c831f] hover:bg-[#f0fdf4] cursor-pointer'
+                              isSelected
+                                ? 'bg-[#0c831f] border-[#0c831f] text-white shadow-2xs cursor-pointer'
+                                : canQuickResume
+                                  ? isHeld
+                                    ? 'bg-amber-50 border-amber-300 text-amber-900 hover:bg-amber-100 cursor-pointer'
+                                    : 'bg-sky-50 border-sky-300 text-sky-900 hover:bg-sky-100 cursor-pointer'
+                                  : isRunningLocked
+                                    ? isHeld
+                                      ? 'bg-amber-50/60 border-amber-200 text-amber-700/75 cursor-not-allowed opacity-80'
+                                      : 'bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed opacity-75'
+                                    : 'bg-white border-slate-200 text-slate-800 hover:border-[#0c831f] hover:bg-[#f0fdf4] cursor-pointer'
                             }`}
                           >
                             <span className="text-[11px] font-extrabold leading-tight inline-flex items-center gap-0.5">
@@ -2328,17 +2407,21 @@ export function CashierPortal({
                             </span>
                             <span
                               className={`text-[9px] font-bold leading-tight mt-0.5 ${
-                                isRunningLocked
-                                  ? 'text-slate-400'
-                                  : isSelected
-                                    ? 'text-emerald-100'
-                                    : 'text-slate-400'
+                                isSelected
+                                  ? 'text-emerald-100'
+                                  : isHeld
+                                    ? 'text-amber-700'
+                                    : runningLabel
+                                      ? 'text-sky-700'
+                                      : 'text-slate-400'
                               }`}
                             >
-                              {isRunningLocked
-                                ? runningLabel
-                                : isSameResumed
-                                  ? 'Editing'
+                              {isSameResumed
+                                ? 'Editing'
+                                : runningLabel
+                                  ? canQuickResume
+                                    ? `${runningLabel} ↺`
+                                    : runningLabel
                                   : n <= 12
                                     ? 'In'
                                     : 'Out'}
@@ -3021,12 +3104,15 @@ export function CashierPortal({
                     }))
                 ).map((tbl) => {
                   const primaryOrder = tbl.orders[0] ?? null;
+                  const isTableHeld = Boolean(primaryOrder && isActiveHoldOrder(primaryOrder));
                   return (
                     <div
                       key={tbl.tableNumber}
                       className={`rounded-2xl border p-4 shadow-xs flex flex-col justify-between gap-3 ${
                         tbl.occupied
-                          ? 'bg-[#f0fdf4] border-[#0c831f]'
+                          ? isTableHeld
+                            ? 'bg-amber-50/70 border-amber-400'
+                            : 'bg-[#f0fdf4] border-[#0c831f]'
                           : 'bg-white border-slate-200'
                       }`}
                     >
@@ -3037,11 +3123,13 @@ export function CashierPortal({
                         <span
                           className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
                             tbl.occupied
-                              ? 'bg-[#0c831f] text-white'
+                              ? isTableHeld
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-[#0c831f] text-white'
                               : 'bg-slate-100 text-slate-600'
                           }`}
                         >
-                          {tbl.occupied ? 'Occupied' : 'Free'}
+                          {tbl.occupied ? (isTableHeld ? 'Held' : 'Occupied') : 'Free'}
                         </span>
                       </div>
                       <div>
@@ -3054,26 +3142,47 @@ export function CashierPortal({
                       </div>
                       {tbl.occupied && primaryOrder ? (
                         <div className="space-y-1.5">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              if (tbl.orders.length > 1) {
-                                const mergedItems = tbl.orders.flatMap((o) => getOrderLineItems(o));
-                                setDetailOrder({
-                                  ...primaryOrder,
-                                  items: mergedItems,
-                                  order_items: mergedItems,
-                                  total_amount: tbl.runningTotal,
-                                });
-                              } else {
-                                setDetailOrder(primaryOrder);
-                              }
-                            }}
-                            className="w-full py-1.5 rounded-xl border border-[#bbf7d0] bg-white hover:bg-slate-50 text-[#0c831f] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
-                          >
-                            <Eye className="w-3 h-3" />
-                            Details
-                          </button>
+                          <div className="flex gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (tbl.orders.length > 1) {
+                                  const mergedItems = tbl.orders.flatMap((o) => getOrderLineItems(o));
+                                  setDetailOrder({
+                                    ...primaryOrder,
+                                    items: mergedItems,
+                                    order_items: mergedItems,
+                                    total_amount: tbl.runningTotal,
+                                  });
+                                } else {
+                                  setDetailOrder(primaryOrder);
+                                }
+                              }}
+                              className="flex-1 py-1.5 rounded-xl border border-[#bbf7d0] bg-white hover:bg-slate-50 text-[#0c831f] text-[11px] font-bold inline-flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Eye className="w-3 h-3" />
+                              Details
+                            </button>
+                            {can('cashier.hold_orders') && !isTableHeld && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void updateOrderStage(
+                                    primaryOrder,
+                                    {
+                                      status: 'hold',
+                                      ticket_status: 'HOLD',
+                                      notes: `${String(primaryOrder.notes || '').trim()} [HOLD_ORDER]`.trim(),
+                                    },
+                                    `Table T${tbl.tableNumber} placed on Hold`,
+                                  )
+                                }
+                                className="flex-1 py-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-extrabold cursor-pointer"
+                              >
+                                Hold
+                              </button>
+                            )}
+                          </div>
                           <div className="flex gap-1.5">
                             <button
                               type="button"
