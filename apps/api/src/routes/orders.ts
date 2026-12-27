@@ -782,6 +782,9 @@ app.openapi(postOrderRoute, async (c) => {
 
   const isHoldStatus = String(body["status"] || "").toLowerCase() === "hold" ||
     String(body["ticket_status"] || "").toUpperCase() === "HOLD";
+  if (isHoldStatus && !rawNotes.includes("[HOLD_ORDER]")) {
+    rawNotes = `${rawNotes} [HOLD_ORDER]`.trim();
+  }
   const initialTicketStatus = isHoldStatus ? "HOLD" : cleanPayStatus === "paid" ? "CLOSED" : "OPEN";
   const initialInvoiceNumber =
     cleanPayStatus === "paid" && isSandboxActive()
@@ -870,24 +873,70 @@ app.openapi(postOrderRoute, async (c) => {
   };
 
   let initialInsert = await supabase.from("orders").insert([orderInsertPayload]).select();
-  if (initialInsert.error && initialInsert.error.code === "PGRST204") {
-    for (const optCol of [
-      "sac_code",
-      "invoice_number",
-      "gstin",
-      "fssai",
-      "ticket_status",
-      "idempotency_key",
-      "distance_km",
-      "late_night_fee",
-      "delivery_address",
-      "location_verified",
-      "assigned_delivery_partner_id",
-      "delivery_status",
-      "delivery_assigned_at",
-    ]) {
-      delete orderInsertPayload[optCol];
+  const fallbackOptionalCols = [
+    "sac_code",
+    "invoice_number",
+    "gstin",
+    "fssai",
+    "idempotency_key",
+    "distance_km",
+    "late_night_fee",
+    "delivery_address",
+    "location_verified",
+    "assigned_delivery_partner_id",
+    "delivery_status",
+    "delivery_assigned_at",
+    "subtotal_amount",
+    "discount_pct",
+    "discount_amount",
+    "taxable_amount",
+    "cgst_amount",
+    "sgst_amount",
+    "packaging_fee",
+    "round_off_amount",
+    "consolidated_into_order_id",
+    "settled_at",
+    "ticket_status",
+  ];
+  for (let attempt = 0; attempt < 16 && initialInsert.error; attempt++) {
+    const errCode = String(initialInsert.error.code || "");
+    const errMsg = String(initialInsert.error.message || "");
+    let mutated = false;
+
+    // 1. Live DB orders_status_check may not include 'hold' yet — fall back to 'pending' while preserving ticket_status='HOLD' & [HOLD_ORDER]
+    if (
+      (errCode === "23514" || /orders_status_check|check constraint/i.test(errMsg)) &&
+      /status/i.test(errMsg) &&
+      orderInsertPayload["status"] === "hold"
+    ) {
+      orderInsertPayload["status"] = "pending";
+      mutated = true;
+    } else if (
+      (errCode === "23514" || /check constraint/i.test(errMsg)) &&
+      /payment_method/i.test(errMsg) &&
+      orderInsertPayload["payment_method"] === "pay_later"
+    ) {
+      orderInsertPayload["payment_method"] = "cod";
+      mutated = true;
+    } else if (errCode === "PGRST204" || /schema cache|does not exist/i.test(errMsg)) {
+      const colMatch =
+        errMsg.match(/'([a-zA-Z0-9_]+)'\s+column/i) ||
+        errMsg.match(/column\s+"?([a-zA-Z0-9_]+)"?/i);
+      const missingCol = colMatch?.[1];
+      if (missingCol && Object.prototype.hasOwnProperty.call(orderInsertPayload, missingCol)) {
+        delete orderInsertPayload[missingCol];
+        mutated = true;
+      } else {
+        for (const optCol of fallbackOptionalCols) {
+          if (Object.prototype.hasOwnProperty.call(orderInsertPayload, optCol)) {
+            delete orderInsertPayload[optCol];
+            mutated = true;
+          }
+        }
+      }
     }
+
+    if (!mutated) break;
     initialInsert = await supabase.from("orders").insert([orderInsertPayload]).select();
   }
   if (initialInsert.error) {
@@ -1129,6 +1178,8 @@ app.openapi(getOrdersRoute, async (c) => {
       const s = String(status).toLowerCase().trim();
       if (s === "closed" || s === "settled") {
         query = query.or("status.in.(delivered,completed,closed,cancelled),payment_status.eq.paid");
+      } else if (s === "hold") {
+        query = query.or("status.eq.hold,ticket_status.eq.HOLD,notes.ilike.%[HOLD_ORDER]%");
       } else {
         query = query.eq("status", sanitizeOrderStatus(s));
       }
@@ -1491,7 +1542,9 @@ async function handlePatchOrder(c: Context<AppEnv>) {
   // HOLD -> CLOSED/PAID MUST include payment_method in ['cash','upi','card','mixed'] AND payment_confirmed_by_cashier === true
   const currentIsHold =
     String(currentOrder["ticket_status"] || "").toUpperCase() === "HOLD" ||
-    String(currentOrder["status"] || "").toLowerCase() === "hold";
+    String(currentOrder["status"] || "").toLowerCase() === "hold" ||
+    (String(currentOrder["payment_status"] || "").toLowerCase() !== "paid" &&
+      String(currentOrder["notes"] || "").includes("[HOLD_ORDER]"));
   const targetTicketUpper = String(ticket_status || "").toUpperCase().trim();
   const targetPaySanitized = payment_status ? sanitizePaymentStatus(payment_status) : "";
   const isHoldSettlement =
@@ -1945,6 +1998,20 @@ async function handlePatchOrder(c: Context<AppEnv>) {
     updatePayload["txn_ref"] = String(body["txn_ref"]).trim();
   }
   if (notes !== undefined) updatePayload["notes"] = notes;
+  if (
+    (updatePayload["status"] === "hold" || targetTicketUpper === "HOLD") &&
+    !String(updatePayload["notes"] ?? currentOrder["notes"] ?? "").includes("[HOLD_ORDER]")
+  ) {
+    updatePayload["notes"] = `${String(updatePayload["notes"] ?? currentOrder["notes"] ?? "").trim()} [HOLD_ORDER]`.trim();
+  }
+  if (body["table_number"] !== undefined && userRole !== "kitchen") {
+    const parsedTbl = body["table_number"] === null || body["table_number"] === ""
+      ? null
+      : parseInt(String(body["table_number"]), 10);
+    if (parsedTbl === null || (Number.isInteger(parsedTbl) && parsedTbl >= 1 && parsedTbl <= 19)) {
+      updatePayload["table_number"] = parsedTbl;
+    }
+  }
   if (ticket_status && userRole !== "kitchen") {
     updatePayload["ticket_status"] = targetTicketUpper;
     if (targetTicketUpper === "BILLED" && !currentOrder["invoice_number"]) {
@@ -1965,15 +2032,58 @@ async function handlePatchOrder(c: Context<AppEnv>) {
   }
   if (reqIdempotencyKey) updatePayload["idempotency_key"] = reqIdempotencyKey;
 
-  let q = supabase.from("orders").update(updatePayload);
-  if (id) {
-    q = isUuidLookup ? q.eq("id", id) : q.eq("order_number", Number(id) || 0);
-  } else {
-    q = q.eq("order_number", Number(order_number) || 0);
-  }
-  const { data: updated, error: updErr } = await q.select("*, items:order_items(*)");
+  const runOrderPatch = async () => {
+    let q = supabase.from("orders").update(updatePayload);
+    if (id) {
+      q = isUuidLookup ? q.eq("id", id) : q.eq("order_number", Number(id) || 0);
+    } else {
+      q = q.eq("order_number", Number(order_number) || 0);
+    }
+    return q.select("*, items:order_items(*)");
+  };
 
-  if (updErr || !Array.isArray(updated) || !updated[0]) {
+  let patchRes = await runOrderPatch();
+  for (let attempt = 0; attempt < 12 && patchRes.error; attempt++) {
+    const errCode = String(patchRes.error.code || "");
+    const errMsg = String(patchRes.error.message || "");
+    let mutated = false;
+
+    if (
+      (errCode === "23514" || /orders_status_check|check constraint/i.test(errMsg)) &&
+      /status/i.test(errMsg) &&
+      updatePayload["status"] === "hold"
+    ) {
+      updatePayload["status"] =
+        String(currentOrder["status"] || "pending").toLowerCase() === "hold"
+          ? "pending"
+          : String(currentOrder["status"] || "pending").toLowerCase();
+      mutated = true;
+    } else if (errCode === "PGRST204" || /schema cache|does not exist/i.test(errMsg)) {
+      const colMatch =
+        errMsg.match(/'([a-zA-Z0-9_]+)'\s+column/i) ||
+        errMsg.match(/column\s+"?([a-zA-Z0-9_]+)"?/i);
+      const missingCol = colMatch?.[1];
+      if (missingCol && Object.prototype.hasOwnProperty.call(updatePayload, missingCol)) {
+        delete updatePayload[missingCol];
+        mutated = true;
+      }
+    }
+
+    if (!mutated) break;
+    patchRes = await runOrderPatch();
+  }
+
+  const { data: updated, error: updErr } = patchRes;
+
+  if (updErr) {
+    return jsonError(c, {
+      status: 500,
+      code: "ORDER_UPDATE_FAILED",
+      message: updErr.message || "Failed to update order.",
+    });
+  }
+
+  if (!Array.isArray(updated) || !updated[0]) {
     return jsonError(c, {
       status: 404,
       code: "ORDER_NOT_FOUND",

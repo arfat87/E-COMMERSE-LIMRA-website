@@ -74,7 +74,7 @@ app.openapi(getTablesRoute, async (c) => {
   const { data: activeOrders, error } = await supabase
     .from("orders")
     .select("id, order_number, table_number, table_zone, status, ticket_status, payment_status, total_amount, notes, created_at, items:order_items(*)")
-    .eq("order_type", "table")
+    .in("order_type", ["table", "dine_in"])
     .in("status", ["pending", "confirmed", "preparing", "ready", "hold"])
     .order("created_at", { ascending: true });
 
@@ -89,13 +89,14 @@ app.openapi(getTablesRoute, async (c) => {
 
   const list = (Array.isArray(activeOrders) ? activeOrders : []) as Array<Record<string, unknown>>;
   for (let t = 1; t <= TABLE_COUNT; t++) {
-    const tableOrders = list.filter(
-      (o) =>
-        Number(o["table_number"]) === t &&
-        String(o["ticket_status"] || "").toUpperCase() !== "BILLED" &&
-        String(o["ticket_status"] || "").toUpperCase() !== "CLOSED" &&
-        String(o["ticket_status"] || "").toUpperCase() !== "CANCELLED"
-    );
+    const tableOrders = list.filter((o) => {
+      if (Number(o["table_number"]) !== t) return false;
+      const tk = String(o["ticket_status"] || "").toUpperCase();
+      if (tk === "BILLED" || tk === "CLOSED" || tk === "CANCELLED") return false;
+      const ps = String(o["payment_status"] || "").toLowerCase();
+      if (ps === "paid" && tk !== "HOLD") return false;
+      return true;
+    });
     const runningTotal = tableOrders.reduce(
       (sum, o) => sum + (Number(o["total_amount"]) || 0),
       0

@@ -449,11 +449,11 @@ export function isValidFulfillmentTransition(
     case "confirmed":
       return ["preparing", "hold", "ready", "delivered", "cancelled"].includes(tgt);
     case "preparing":
-      return ["ready", "delivered", "cancelled"].includes(tgt);
+      return ["ready", "hold", "delivered", "cancelled"].includes(tgt);
     case "ready":
-      return ["delivered", "cancelled"].includes(tgt);
+      return ["hold", "delivered", "cancelled"].includes(tgt);
     case "hold":
-      return ["confirmed", "preparing", "delivered", "cancelled"].includes(tgt);
+      return ["pending", "confirmed", "preparing", "ready", "delivered", "cancelled"].includes(tgt);
     default:
       return false;
   }
