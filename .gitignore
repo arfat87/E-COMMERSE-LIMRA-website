@@ -36,7 +36,8 @@ release/**
 # InsForge & AI agent skills
 .insforge
 .agent
-.agents
+.agents/*
+!.agents/environment.json
 .augment
 .claude
 .cline
