@@ -70,8 +70,17 @@ import type {
   OrderItemRecord,
   OrderRecord,
   PrinterSettingsRecord,
+  PrintJobType,
   StaffAccessProfile,
 } from '../../core/module-types.js';
+import {
+  buildResolvedCategoryDirectory,
+  getCategoryDisplayLabel,
+  matchesMenuSearch,
+  mergeMenuCatalog,
+  normalizeCategorySlug,
+  type CustomCategoryMeta,
+} from '../../core/menu-catalog.js';
 import { generateIdempotencyKey } from '../../core/offline-db.js';
 import {
   buildKotHtml,
@@ -508,10 +517,27 @@ export function AdminPanel({
     null,
   );
 
-  // Core data
+  // Core data (seeded with full merged catalog for 100% Website & Table QR parity)
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [loadingOrders, setLoadingOrders] = useState(true);
-  const [menu, setMenu] = useState<AdminMenuItem[]>([]);
+  const [menu, setMenu] = useState<AdminMenuItem[]>(() =>
+    mergeMenuCatalog([]).map((item, idx) => ({
+      id: Number.isFinite(Number(item.id)) ? Number(item.id) : idx + 1,
+      name: item.name,
+      category: item.category || 'biryani',
+      diet: item.diet || 'veg',
+      price: Number(item.price || 0),
+      mrp: item.mrp ?? null,
+      description: item.description || '',
+      image: item.image || MISSING_ITEM_PLACEHOLDER_URL,
+      available: item.available !== false,
+      featured: item.featured === true,
+      gst_applicable: item.gst_applicable !== false,
+      sac_code: item.sac_code || '996331',
+      is_combo: item.is_combo === true,
+    })),
+  );
+  const [customCategories, setCustomCategories] = useState<CustomCategoryMeta[]>([]);
   const [tables, setTables] = useState<TableFloorRow[]>([]);
   const [lowStockCount, setLowStockCount] = useState<number>(0);
   const [printerSettings, setPrinterSettings] = useState<PrinterSettingsRecord>(() => ({
@@ -532,6 +558,7 @@ export function AdminPanel({
 
   // Compact POS Billing Workstation
   const [posSearch, setPosSearch] = useState('');
+  const [posCategory, setPosCategory] = useState<string>('all');
   const debouncedPosSearch = useLocalDebouncedValue(posSearch, 250);
   const [posType, setPosType] = useState<'dine_in' | 'takeaway' | 'delivery'>('dine_in');
   const [posTable, setPosTable] = useState<number | ''>('');
@@ -620,16 +647,23 @@ export function AdminPanel({
     async (
       order: OrderRecord,
       items: OrderItemRecord[],
-      opts: { type: 'BILL' | 'KOT'; isReprint?: boolean },
+      opts: { type: PrintJobType; isReprint?: boolean },
     ) => {
       if (printerSettings.auto_silent_print === false) {
         const html =
           opts.type === 'KOT'
             ? buildKotHtml(order, items, printerSettings, { isReprint: opts.isReprint })
             : await buildReceiptHtmlWithQr(order, items, printerSettings, {
+                type: opts.type,
                 isReprint: opts.isReprint,
               });
-        const label = `${opts.type === 'KOT' ? 'KOT' : 'Tax Invoice'} #${order.order_number || order.id.slice(0, 6)}`;
+        const slipTitle =
+          opts.type === 'KOT'
+            ? 'KOT'
+            : opts.type === 'KOT_AND_BILL'
+              ? 'KOT + Tax Invoice'
+              : 'Tax Invoice';
+        const label = `${slipTitle} #${order.order_number || order.id.slice(0, 6)}`;
         triggerReceiptPreviewPopup(html, `Print Preview — ${label}`, async () => {
           const res = await printOrderBill(order, items, printerSettings, opts);
           if (!res.success) {
@@ -668,21 +702,35 @@ export function AdminPanel({
 
   const loadMenu = useCallback(async () => {
     try {
-      const rows = await apiGet<AdminMenuItem[]>('/api/menu', { auth: false });
-      if (Array.isArray(rows)) {
-        setMenu(
-          rows.map((r) => ({
-            ...r,
-            price: Number(r.price || 0),
-            available: r.available !== false,
-            category: r.category || 'General',
-            diet: r.diet || 'veg',
-            image: r.image || MISSING_ITEM_PLACEHOLDER_URL,
-          })),
-        );
+      const [rows, catRes] = await Promise.all([
+        apiGet<Array<Record<string, unknown>>>('/api/menu', { auth: false }),
+        apiGet<CustomCategoryMeta[]>('/api/cms/categories', {
+          query: { includeHidden: 'true' },
+        }).catch(() => []),
+      ]);
+      if (Array.isArray(catRes)) {
+        setCustomCategories(catRes);
       }
+      const merged = mergeMenuCatalog(Array.isArray(rows) ? rows : []);
+      setMenu(
+        merged.map((item, idx) => ({
+          id: Number.isFinite(Number(item.id)) ? Number(item.id) : idx + 1,
+          name: item.name,
+          category: item.category || 'biryani',
+          diet: item.diet || 'veg',
+          price: Number(item.price || 0),
+          mrp: item.mrp ?? null,
+          description: item.description || '',
+          image: item.image || MISSING_ITEM_PLACEHOLDER_URL,
+          available: item.available !== false,
+          featured: item.featured === true,
+          gst_applicable: item.gst_applicable !== false,
+          sac_code: item.sac_code || '996331',
+          is_combo: item.is_combo === true,
+        })),
+      );
     } catch {
-      // Non-fatal
+      // Keep merged base catalog if offline
     }
   }, []);
 
@@ -981,7 +1029,7 @@ export function AdminPanel({
               line_total: c.qty * c.price,
             }));
           await dispatchPrintRespectingMode(printOrder, printItems, {
-            type: mode === 'kot' ? 'KOT' : 'BILL',
+            type: mode === 'kot' ? 'KOT' : 'KOT_AND_BILL',
           });
         }
 
@@ -990,7 +1038,7 @@ export function AdminPanel({
             ? `Order #${created.order_number || ''} held.`
             : mode === 'kot'
               ? `KOT sent (#${created.order_number || ''}).`
-              : `Settled #${created.order_number || ''} via ${posPayMethod.toUpperCase()}.`,
+              : `Settled #${created.order_number || ''} via ${posPayMethod.toUpperCase()} — KOT & Bill sent.`,
           'success',
         );
         setPosCart([]);
@@ -1093,12 +1141,23 @@ export function AdminPanel({
     [orders],
   );
 
+  const posCategories = useMemo(
+    () => buildResolvedCategoryDirectory(menu, customCategories),
+    [menu, customCategories],
+  );
+
   const filteredPosMenu = useMemo(() => {
-    const q = debouncedPosSearch.trim().toLowerCase();
-    return menu
-      .filter((m) => (!q ? true : m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q)))
-      .slice(0, 60);
-  }, [menu, debouncedPosSearch]);
+    const q = debouncedPosSearch.trim();
+    const targetSlug =
+      posCategory === 'all' ? 'all' : normalizeCategorySlug(posCategory).toLowerCase();
+    return menu.filter((m) => {
+      if (targetSlug !== 'all' && normalizeCategorySlug(m.category).toLowerCase() !== targetSlug) {
+        return false;
+      }
+      if (!q) return true;
+      return matchesMenuSearch(m, q, getCategoryDisplayLabel(m.category, customCategories));
+    });
+  }, [menu, debouncedPosSearch, posCategory, customCategories]);
 
   const filteredHubOrders = useMemo(() => {
     const q = debouncedOrdersSearch.trim().toLowerCase();
@@ -1770,62 +1829,95 @@ export function AdminPanel({
           {section === 'pos' && (
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
               <div className="lg:col-span-7 space-y-4">
-                <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="relative flex-1 min-w-[200px]">
-                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={posSearch}
-                      onChange={(e) => setPosSearch(e.target.value)}
-                      placeholder="Search menu item or category…"
-                      className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#0c831f]"
-                    />
+                <div className="bg-white border border-slate-200/80 rounded-xl p-3.5 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="relative flex-1 min-w-[200px]">
+                      <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={posSearch}
+                        onChange={(e) => setPosSearch(e.target.value)}
+                        placeholder="Search menu item or category…"
+                        className="w-full pl-9 pr-3 py-2 rounded-lg border border-slate-200 text-xs focus:outline-none focus:border-[#0c831f]"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updatePosConfig({
+                            show_item_pictures: !posConfig.show_item_pictures,
+                          })
+                        }
+                        className={`px-3 py-1.5 rounded-lg border font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
+                          posConfig.show_item_pictures
+                            ? 'bg-emerald-50/80 border-emerald-200 text-[#0c831f]'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                        }`}
+                      >
+                        <ImageIcon className="w-3.5 h-3.5" />
+                        Pictures: {posConfig.show_item_pictures ? 'ON' : 'OFF'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updatePosConfig({
+                            grid_density:
+                              posConfig.grid_density === 'compact' ? 'comfortable' : 'compact',
+                          })
+                        }
+                        className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        {posConfig.grid_density === 'compact' ? (
+                          <>
+                            <List className="w-3.5 h-3.5" /> Compact
+                          </>
+                        ) : (
+                          <>
+                            <LayoutGrid className="w-3.5 h-3.5" /> Card Grid
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-1.5 text-xs">
+
+                  {/* Category Filter Pills (Full Website & Table QR parity) */}
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                     <button
                       type="button"
-                      onClick={() =>
-                        void updatePosConfig({
-                          show_item_pictures: !posConfig.show_item_pictures,
-                        })
-                      }
-                      className={`px-3 py-1.5 rounded-lg border font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
-                        posConfig.show_item_pictures
-                          ? 'bg-emerald-50/80 border-emerald-200 text-[#0c831f]'
-                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      onClick={() => setPosCategory('all')}
+                      className={`px-2.5 py-1 rounded-full font-bold shrink-0 cursor-pointer transition-colors ${
+                        posCategory === 'all'
+                          ? 'bg-[#0c831f] text-white'
+                          : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      <ImageIcon className="w-3.5 h-3.5" />
-                      Pictures: {posConfig.show_item_pictures ? 'ON' : 'OFF'}
+                      All ({menu.length})
                     </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void updatePosConfig({
-                          grid_density:
-                            posConfig.grid_density === 'compact' ? 'comfortable' : 'compact',
-                        })
-                      }
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-medium inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      {posConfig.grid_density === 'compact' ? (
-                        <>
-                          <List className="w-3.5 h-3.5" /> Compact
-                        </>
-                      ) : (
-                        <>
-                          <LayoutGrid className="w-3.5 h-3.5" /> Card Grid
-                        </>
-                      )}
-                    </button>
+                    {posCategories.map((cat) => (
+                      <button
+                        key={cat.slug}
+                        type="button"
+                        onClick={() => setPosCategory(cat.slug)}
+                        className={`px-2.5 py-1 rounded-full font-bold shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1 ${
+                          posCategory === cat.slug
+                            ? 'bg-[#0c831f] text-white'
+                            : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                        }`}
+                      >
+                        <span>{cat.emoji}</span>
+                        <span>{cat.label}</span>
+                        <span className="text-[10px] opacity-80">({cat.itemCount})</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
 
                 <div
                   className={
                     posConfig.grid_density === 'compact'
-                      ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5'
-                      : 'grid grid-cols-2 sm:grid-cols-3 gap-3'
+                      ? 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2.5 max-h-[680px] overflow-y-auto pr-0.5'
+                      : 'grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[680px] overflow-y-auto pr-0.5'
                   }
                 >
                   {filteredPosMenu.map((item) => (
@@ -1878,6 +1970,9 @@ export function AdminPanel({
                       <p className="text-xs font-semibold text-slate-900 line-clamp-2">
                         {item.name}
                       </p>
+                      <p className="text-[10px] text-slate-500 truncate mt-0.5">
+                        {getCategoryDisplayLabel(item.category, customCategories)}
+                      </p>
                       <div className="flex items-center justify-between mt-1">
                         <p className="text-sm font-semibold text-[#0c831f] tabular-nums">
                           ₹{item.price}
@@ -1888,6 +1983,21 @@ export function AdminPanel({
                       </div>
                     </button>
                   ))}
+                  {filteredPosMenu.length === 0 && (
+                    <div className="col-span-full bg-white border border-slate-200 rounded-xl p-8 text-center text-xs text-slate-500 space-y-2">
+                      <p>No dishes match the selected category or search.</p>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPosSearch('');
+                          setPosCategory('all');
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#f0fdf4] border border-emerald-200 text-[#0c831f] font-bold cursor-pointer"
+                      >
+                        Show All Dishes
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
