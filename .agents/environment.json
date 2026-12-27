@@ -1,0 +1,9 @@
+{
+  "install": "sed -i '/case \\$- in/,/esac/d' ~/.bashrc 2>/dev/null || true && (grep -qxF 'export TZ=Asia/Kolkata' ~/.bashrc || echo 'export TZ=Asia/Kolkata' >> ~/.bashrc) && ELECTRON_SKIP_BINARY_DOWNLOAD=1 npm install --no-fund --no-audit --package-lock=false && npm run cap:sync",
+  "terminals": [
+    {
+      "name": "LIMRA Dev Stack",
+      "command": "npm run dev"
+    }
+  ]
+}
