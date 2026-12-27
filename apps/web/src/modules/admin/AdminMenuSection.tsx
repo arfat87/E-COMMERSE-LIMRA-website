@@ -7,6 +7,8 @@ import {
 import {
   Camera,
   Check,
+  ChevronDown,
+  ChevronRight,
   Edit3,
   Layers,
   LayoutGrid,
@@ -21,6 +23,12 @@ import {
 } from 'lucide-react';
 import { apiDelete, apiGet, apiPatch, apiPost } from '../../core/api-client.js';
 import { compressImageForUpload } from '../../core/image-compress.js';
+import {
+  buildResolvedCategoryDirectory,
+  getCategoryDisplayLabel,
+  matchesMenuSearch,
+  normalizeCategorySlug,
+} from '../../core/menu-catalog.js';
 import { supabase } from '../../core/supabase.js';
 import { AdminImageField, AdminMediaPickerModal } from './AdminMediaPickerModal.js';
 import type {
@@ -82,6 +90,8 @@ export function AdminMenuSection({
   const [catLabel, setCatLabel] = useState('');
   const [catEmoji, setCatEmoji] = useState('🍛');
   const [catOrder, setCatOrder] = useState('50');
+  const [catSearch, setCatSearch] = useState('');
+  const [expandedCatSlugs, setExpandedCatSlugs] = useState<Record<string, boolean>>({});
 
   // Dish Form (MUST use type="text" for image URL so relative paths /media/items/*.jpg & /uploads/* work!)
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -145,23 +155,34 @@ export function AdminMenuSection({
     void loadAuxTables();
   }, [loadAuxTables]);
 
-  const menuCategories = useMemo(() => {
-    const set = new Set<string>();
-    for (const m of menu) {
-      if (m.category) set.add(m.category);
-    }
-    return Array.from(set).sort((a, b) => a.localeCompare(b));
-  }, [menu]);
+  const resolvedCategories = useMemo(
+    () => buildResolvedCategoryDirectory(menu, categories),
+    [menu, categories],
+  );
+
+  const filteredCategoryDirectory = useMemo(() => {
+    const q = catSearch.trim().toLowerCase();
+    if (!q) return resolvedCategories;
+    return resolvedCategories.filter(
+      (cat) =>
+        cat.label.toLowerCase().includes(q) ||
+        cat.slug.toLowerCase().includes(q) ||
+        cat.items.some((item) => matchesMenuSearch(item, q, cat.label)),
+    );
+  }, [resolvedCategories, catSearch]);
 
   const filteredDishes = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
+    const targetSlug =
+      selectedCategory === 'all' ? 'all' : normalizeCategorySlug(selectedCategory).toLowerCase();
     return menu.filter((m) => {
-      if (selectedCategory !== 'all' && m.category !== selectedCategory) return false;
+      const itemCatSlug = normalizeCategorySlug(m.category).toLowerCase();
+      if (targetSlug !== 'all' && itemCatSlug !== targetSlug) return false;
       if (dietFilter !== 'all' && String(m.diet || 'veg').toLowerCase() !== dietFilter) return false;
       if (!q) return true;
-      return m.name.toLowerCase().includes(q) || m.category.toLowerCase().includes(q);
+      return matchesMenuSearch(m, q, getCategoryDisplayLabel(m.category, categories));
     });
-  }, [menu, search, selectedCategory, dietFilter]);
+  }, [menu, search, selectedCategory, dietFilter, categories]);
 
   const missingPhotoCount = useMemo(
     () =>
@@ -517,7 +538,7 @@ export function AdminMenuSection({
         <div className="flex flex-wrap gap-1">
           {[
             { k: 'dishes', label: `Dishes & Live Photos (${menu.length})`, icon: Utensils },
-            { k: 'categories', label: `Categories (${categories.length})`, icon: Layers },
+            { k: 'categories', label: `Categories (${resolvedCategories.length})`, icon: Layers },
             { k: 'combos', label: `Combos (${combos.length})`, icon: Plus },
             { k: 'coupons', label: `Coupons (${coupons.length})`, icon: Tag },
             { k: 'zones', label: `Delivery Zones (${zones.length})`, icon: MapPin },
@@ -602,14 +623,26 @@ export function AdminMenuSection({
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold focus:outline-none focus:border-[#0c831f]"
             />
             <div className="grid grid-cols-2 gap-2">
-              <input
-                type="text"
+              <select
                 required
                 value={dishCategory}
                 onChange={(e) => setDishCategory(e.target.value)}
-                placeholder="Category (e.g. biryani)"
-                className="px-3 py-2 rounded-xl border border-slate-300 text-xs focus:outline-none focus:border-[#0c831f]"
-              />
+                className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white font-semibold focus:outline-none focus:border-[#0c831f]"
+              >
+                {resolvedCategories.map((cat) => (
+                  <option key={cat.slug} value={cat.slug}>
+                    {cat.emoji} {cat.label} ({cat.itemCount})
+                  </option>
+                ))}
+                {dishCategory &&
+                  !resolvedCategories.some(
+                    (c) => c.slug === normalizeCategorySlug(dishCategory).toLowerCase(),
+                  ) && (
+                    <option value={dishCategory}>
+                      {getCategoryDisplayLabel(dishCategory, categories)}
+                    </option>
+                  )}
+              </select>
               <select
                 value={dishDiet}
                 onChange={(e) => setDishDiet(e.target.value)}
@@ -760,8 +793,8 @@ export function AdminMenuSection({
                 </div>
               </div>
 
-              {/* Category Filter Pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 text-[11px]">
+              {/* Category Filter Pills (Website & Table QR parity) */}
+              <div className="flex flex-wrap items-center gap-1.5 pb-0.5 text-[11px]">
                 <button
                   type="button"
                   onClick={() => setSelectedCategory('all')}
@@ -773,18 +806,20 @@ export function AdminMenuSection({
                 >
                   All Categories ({menu.length})
                 </button>
-                {menuCategories.map((cat) => (
+                {resolvedCategories.map((cat) => (
                   <button
-                    key={cat}
+                    key={cat.slug}
                     type="button"
-                    onClick={() => setSelectedCategory(cat)}
-                    className={`px-2.5 py-1 rounded-full font-bold capitalize shrink-0 cursor-pointer transition-colors ${
-                      selectedCategory === cat
+                    onClick={() => setSelectedCategory(cat.slug)}
+                    className={`px-2.5 py-1 rounded-full font-bold shrink-0 cursor-pointer transition-colors inline-flex items-center gap-1 ${
+                      selectedCategory === cat.slug
                         ? 'bg-[#f0fdf4] border border-emerald-200 text-[#0c831f]'
                         : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                     }`}
                   >
-                    {cat}
+                    <span>{cat.emoji}</span>
+                    <span>{cat.label}</span>
+                    <span className="text-[10px] opacity-75">({cat.itemCount})</span>
                   </button>
                 ))}
               </div>
@@ -840,8 +875,8 @@ export function AdminMenuSection({
                                 <div className="font-extrabold text-slate-900 leading-snug">
                                   {item.name}
                                 </div>
-                                <div className="text-[11px] text-slate-500 capitalize">
-                                  {item.category}
+                                <div className="text-[11px] text-slate-500">
+                                  {getCategoryDisplayLabel(item.category, categories)}
                                 </div>
                                 <button
                                   type="button"
@@ -1024,7 +1059,9 @@ export function AdminMenuSection({
                         <div className="flex items-start justify-between gap-2">
                           <div className="min-w-0">
                             <p className="font-extrabold text-slate-900 line-clamp-1">{item.name}</p>
-                            <p className="text-[11px] text-slate-500 capitalize">{item.category}</p>
+                            <p className="text-[11px] text-slate-500">
+                              {getCategoryDisplayLabel(item.category, categories)}
+                            </p>
                           </div>
                           <span className="font-black text-sm text-[#0c831f] tabular-nums shrink-0">
                             ₹{Number(item.price).toFixed(0)}
@@ -1374,38 +1411,219 @@ export function AdminMenuSection({
               Save Category
             </button>
           </form>
-          <div className="lg:col-span-8 bg-white border border-slate-200/80 rounded-xl p-5 space-y-3 space-y-2">
-            <h3 className="text-sm font-extrabold text-slate-900">
-              Custom Menu Categories ({categories.length})
-            </h3>
-            <p className="text-xs text-slate-500">
-              Override built-in category labels or create new categories for Website &amp; Table QR.
-            </p>
-            {categories.map((cat) => (
-              <div
-                key={cat.slug}
-                className="flex items-center justify-between p-3 rounded-xl border border-slate-200 text-xs"
-              >
-                <div>
-                  <span className="text-base mr-1.5">{cat.emoji}</span>
-                  <span className="font-extrabold text-slate-900">{cat.label}</span>
-                  <span className="ml-2 font-mono text-slate-400">({cat.slug})</span>
-                  <span className="ml-2 text-slate-500">Order #{cat.sort_order}</span>
-                </div>
+          <div className="lg:col-span-8 bg-white border border-slate-200/80 rounded-xl p-5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-extrabold text-slate-900">
+                  All Menu Categories ({resolvedCategories.length}) · {menu.length} Dishes
+                </h3>
+                <p className="text-xs text-slate-500">
+                  Every Website &amp; Table QR category with all dishes inside. Click any category to inspect or edit items.
+                </p>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs">
                 <button
                   type="button"
-                  onClick={() => void handleDeleteCategory(cat)}
-                  className="p-1.5 rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                  onClick={() => {
+                    const allOpen =
+                      resolvedCategories.length > 0 &&
+                      resolvedCategories.every((c) => expandedCatSlugs[c.slug]);
+                    if (allOpen) {
+                      setExpandedCatSlugs({});
+                    } else {
+                      const next: Record<string, boolean> = {};
+                      for (const c of resolvedCategories) next[c.slug] = true;
+                      setExpandedCatSlugs(next);
+                    }
+                  }}
+                  className="px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-semibold cursor-pointer"
                 >
-                  <Trash2 className="w-3.5 h-3.5" />
+                  {resolvedCategories.length > 0 &&
+                  resolvedCategories.every((c) => expandedCatSlugs[c.slug])
+                    ? 'Collapse All'
+                    : 'Expand All'}
                 </button>
               </div>
-            ))}
-            {categories.length === 0 && (
-              <p className="text-xs text-slate-400 py-3">
-                Using built-in menu categories. Add one on the left to customize labels or order.
-              </p>
-            )}
+            </div>
+
+            <div className="relative">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={catSearch}
+                onChange={(e) => setCatSearch(e.target.value)}
+                placeholder="Search category or dish name…"
+                className="w-full pl-9 pr-3 py-2 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#0c831f]"
+              />
+            </div>
+
+            <div className="space-y-2.5 max-h-[680px] overflow-y-auto pr-0.5">
+              {filteredCategoryDirectory.map((cat) => {
+                const isExpanded = Boolean(expandedCatSlugs[cat.slug]) || Boolean(catSearch.trim());
+                return (
+                  <div
+                    key={cat.slug}
+                    className="rounded-xl border border-slate-200 overflow-hidden bg-white"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 bg-slate-50/70">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedCatSlugs((prev) => ({
+                            ...prev,
+                            [cat.slug]: !prev[cat.slug],
+                          }))
+                        }
+                        className="flex items-center gap-2 text-left cursor-pointer min-w-0 flex-1"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="w-4 h-4 text-slate-500 shrink-0" />
+                        ) : (
+                          <ChevronRight className="w-4 h-4 text-slate-500 shrink-0" />
+                        )}
+                        <span className="text-base shrink-0">{cat.emoji}</span>
+                        <span className="font-extrabold text-slate-900 text-xs truncate">
+                          {cat.label}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[#0c831f] text-[10px] font-bold shrink-0">
+                          {cat.itemCount} {cat.itemCount === 1 ? 'item' : 'items'}
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400 hidden sm:inline">
+                          ({cat.slug})
+                        </span>
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0 ${
+                            cat.isCustom
+                              ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                              : 'bg-slate-100 text-slate-500'
+                          }`}
+                        >
+                          {cat.isCustom ? 'Custom' : 'Built-in'}
+                        </span>
+                      </button>
+
+                      <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCategory(cat.slug);
+                            setSubTab('dishes');
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-[#f0fdf4] border border-emerald-200 text-[#0c831f] hover:bg-emerald-100/80 font-bold cursor-pointer"
+                        >
+                          View Dishes
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCatSlug(cat.slug);
+                            setCatLabel(cat.label);
+                            setCatEmoji(cat.emoji);
+                            setCatOrder(String(cat.sort_order));
+                          }}
+                          title="Edit label / emoji / order"
+                          className="p-1.5 rounded-lg border border-slate-200 bg-white text-slate-700 hover:bg-slate-50 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                        {cat.isCustom && cat.customRecord && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleDeleteCategory(cat.customRecord as MenuCategoryRecord)
+                            }
+                            title="Delete custom category override"
+                            className="p-1.5 rounded-lg border border-red-200 bg-white text-red-600 hover:bg-red-50 cursor-pointer"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {isExpanded && (
+                      <div className="p-3 border-t border-slate-100 bg-white">
+                        {cat.items.length === 0 ? (
+                          <p className="text-xs text-slate-400 italic py-1">
+                            No dishes assigned to this category yet.
+                          </p>
+                        ) : (
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            {cat.items.map((item) => {
+                              const isVeg = String(item.diet || 'veg').toLowerCase() === 'veg';
+                              const isEgg = String(item.diet || '').toLowerCase() === 'egg';
+                              return (
+                                <div
+                                  key={item.id}
+                                  className="flex items-center justify-between gap-2 p-2 rounded-lg border border-slate-100 hover:border-emerald-200 bg-slate-50/40 text-xs"
+                                >
+                                  <div className="flex items-center gap-2.5 min-w-0">
+                                    <img
+                                      src={item.image || MISSING_ITEM_PLACEHOLDER_URL}
+                                      alt={item.name}
+                                      loading="lazy"
+                                      onError={(e) => {
+                                        (e.currentTarget as HTMLImageElement).src =
+                                          MISSING_ITEM_PLACEHOLDER_URL;
+                                      }}
+                                      className="w-9 h-9 rounded-lg object-cover border border-slate-200 shrink-0 bg-slate-100"
+                                    />
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-slate-900 truncate">
+                                        {item.name}
+                                      </p>
+                                      <div className="flex items-center gap-1.5 text-[10px]">
+                                        <span
+                                          className={`font-extrabold uppercase ${
+                                            isVeg
+                                              ? 'text-[#0c831f]'
+                                              : isEgg
+                                                ? 'text-amber-700'
+                                                : 'text-red-600'
+                                          }`}
+                                        >
+                                          {item.diet || 'veg'}
+                                        </span>
+                                        <span className="text-slate-300">·</span>
+                                        <span className="font-extrabold text-slate-900 tabular-nums">
+                                          ₹{Number(item.price).toFixed(0)}
+                                        </span>
+                                        {!item.available && (
+                                          <span className="px-1.5 py-0.2 rounded bg-red-50 text-red-700 font-bold">
+                                            OOS
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      handleEditDish(item);
+                                      setSelectedCategory(cat.slug);
+                                      setSubTab('dishes');
+                                    }}
+                                    className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-[10px] font-bold shrink-0 cursor-pointer"
+                                  >
+                                    Edit
+                                  </button>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {filteredCategoryDirectory.length === 0 && (
+                <p className="text-xs text-slate-400 py-4 text-center">
+                  No categories match &ldquo;{catSearch}&rdquo;.
+                </p>
+              )}
+            </div>
           </div>
         </div>
       )}

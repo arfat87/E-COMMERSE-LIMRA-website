@@ -60,8 +60,17 @@ import type {
   OrderItemRecord,
   OrderRecord,
   PrinterSettingsRecord,
+  PrintJobType,
   StaffAccessProfile,
 } from '../../core/module-types.js';
+import {
+  buildResolvedCategoryDirectory,
+  getCategoryDisplayLabel,
+  matchesMenuSearch,
+  mergeMenuCatalog,
+  normalizeCategorySlug,
+  type CustomCategoryMeta,
+} from '../../core/menu-catalog.js';
 import {
   clearCartDraft,
   enqueueMutation,
@@ -375,8 +384,25 @@ export function CashierPortal({
     null,
   );
 
-  // Core Data
-  const [menu, setMenu] = useState<MenuCatalogItem[]>([]);
+  // Core Data (seeded with full merged catalog for Website & Admin parity)
+  const [menu, setMenu] = useState<MenuCatalogItem[]>(() =>
+    mergeMenuCatalog([]).map((item, idx) => ({
+      id: Number.isFinite(Number(item.id)) ? Number(item.id) : idx + 1,
+      name: item.name,
+      category: item.category || 'biryani',
+      diet: item.diet || 'veg',
+      price: Number(item.price || 0),
+      mrp: item.mrp ?? null,
+      description: item.description || '',
+      image: item.image || MISSING_ITEM_PLACEHOLDER_URL,
+      available: item.available !== false,
+      featured: item.featured === true,
+      gst_applicable: item.gst_applicable !== false,
+      sac_code: item.sac_code || '996331',
+      is_combo: item.is_combo === true,
+    })),
+  );
+  const [customCategories, setCustomCategories] = useState<CustomCategoryMeta[]>([]);
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [tables, setTables] = useState<FloorTableState[]>([]);
   const [deliveryData, setDeliveryData] = useState<DeliveryPayload>({
@@ -809,7 +835,7 @@ export function CashierPortal({
     async (
       order: OrderRecord,
       items: OrderItemRecord[],
-      options: { type: 'BILL' | 'KOT'; isReprint?: boolean },
+      options: { type: PrintJobType; isReprint?: boolean },
     ) => {
       const effectiveItems = items.length > 0 ? items : getOrderLineItems(order);
       if (printerSettings?.auto_silent_print === false) {
@@ -817,7 +843,13 @@ export function CashierPortal({
           options.type === 'KOT'
             ? buildKotHtml(order, effectiveItems, printerSettings, options)
             : await buildReceiptHtmlWithQr(order, effectiveItems, printerSettings, options);
-        const title = `${options.type === 'KOT' ? 'KOT' : 'Tax Invoice'} Preview #${
+        const slipTitle =
+          options.type === 'KOT'
+            ? 'KOT'
+            : options.type === 'KOT_AND_BILL'
+              ? 'KOT + Tax Invoice'
+              : 'Tax Invoice';
+        const title = `${slipTitle} Preview #${
           order.order_number || String(order.id).slice(0, 6)
         }`;
         triggerReceiptPreviewPopup(html, title, async () => {
@@ -855,20 +887,35 @@ export function CashierPortal({
 
   const loadMenu = useCallback(async () => {
     try {
-      const rows = await apiGet<MenuCatalogItem[]>('/api/menu', { auth: false });
-      if (Array.isArray(rows)) {
-        setMenu(
-          rows.map((r) => ({
-            ...r,
-            price: Number(r.price || 0),
-            available: r.available !== false,
-            category: r.category || 'General',
-            diet: r.diet || 'veg',
-          })),
-        );
+      const [rows, catRes] = await Promise.all([
+        apiGet<Array<Record<string, unknown>>>('/api/menu', { auth: false }),
+        apiGet<CustomCategoryMeta[]>('/api/cms/categories', {
+          query: { includeHidden: 'true' },
+        }).catch(() => []),
+      ]);
+      if (Array.isArray(catRes)) {
+        setCustomCategories(catRes);
       }
+      const merged = mergeMenuCatalog(Array.isArray(rows) ? rows : []);
+      setMenu(
+        merged.map((item, idx) => ({
+          id: Number.isFinite(Number(item.id)) ? Number(item.id) : idx + 1,
+          name: item.name,
+          category: item.category || 'biryani',
+          diet: item.diet || 'veg',
+          price: Number(item.price || 0),
+          mrp: item.mrp ?? null,
+          description: item.description || '',
+          image: item.image || MISSING_ITEM_PLACEHOLDER_URL,
+          available: item.available !== false,
+          featured: item.featured === true,
+          gst_applicable: item.gst_applicable !== false,
+          sac_code: item.sac_code || '996331',
+          is_combo: item.is_combo === true,
+        })),
+      );
     } catch {
-      // Keep cached menu if offline
+      // Keep cached merged menu if offline
     }
   }, []);
 
@@ -1111,13 +1158,10 @@ export function CashierPortal({
     }
   }, [customerPhone, customerName, deliveryAddress, orders, can]);
 
-  const categories = useMemo(() => {
-    const set = new Set<string>(['ALL']);
-    for (const item of menu) {
-      if (item.category) set.add(item.category);
-    }
-    return Array.from(set);
-  }, [menu]);
+  const resolvedCategories = useMemo(
+    () => buildResolvedCategoryDirectory(menu, customCategories),
+    [menu, customCategories],
+  );
 
   const getItemBilledCount = useCallback(
     (item: MenuCatalogItem): number => {
@@ -1131,15 +1175,17 @@ export function CashierPortal({
   const isAllCategory = selectedCategory.toUpperCase() === 'ALL';
 
   const filteredMenu = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const q = searchQuery.trim();
+    const targetSlug = isAllCategory ? 'all' : normalizeCategorySlug(selectedCategory).toLowerCase();
     const indexed = menu
       .map((item, idx) => ({ item, idx }))
       .filter(({ item }) => {
-        if (!isAllCategory && item.category !== selectedCategory) return false;
+        if (!isAllCategory && normalizeCategorySlug(item.category).toLowerCase() !== targetSlug) {
+          return false;
+        }
         if (!q) return true;
         return (
-          item.name.toLowerCase().includes(q) ||
-          item.category.toLowerCase().includes(q) ||
+          matchesMenuSearch(item, q, getCategoryDisplayLabel(item.category, customCategories)) ||
           String(item.id).includes(q)
         );
       });
@@ -1368,7 +1414,14 @@ export function CashierPortal({
           savedOrder = await apiPost<OrderRecord>('/api/orders', payload, { idempotencyKey });
         }
 
-        const printType = mode === 'kot' ? 'KOT' : mode === 'settle' ? 'BILL' : null;
+        const printType: PrintJobType | null =
+          mode === 'kot'
+            ? 'KOT'
+            : mode === 'settle'
+              ? !isResumedPatch && can('cashier.kot_print')
+                ? 'KOT_AND_BILL'
+                : 'BILL'
+              : null;
         if (printType) {
           await dispatchOrPreviewPrint(
             {
@@ -1393,7 +1446,9 @@ export function CashierPortal({
             ? `Order #${savedOrder.order_number || ''} placed on Hold`
             : mode === 'kot'
               ? `KOT sent to kitchen (#${savedOrder.order_number || ''})`
-              : `Bill settled via ${posPayMethod.toUpperCase()} (#${savedOrder.order_number || ''})`,
+              : printType === 'KOT_AND_BILL'
+                ? `Settled via ${posPayMethod.toUpperCase()} (#${savedOrder.order_number || ''}) — KOT & Bill sent`
+                : `Bill settled via ${posPayMethod.toUpperCase()} (#${savedOrder.order_number || ''})`,
           'success',
         );
         recordBilledItemsFrequency(cart, savedOrder?.id);
@@ -2057,19 +2112,32 @@ export function CashierPortal({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1">
-                  {categories.map((cat) => (
+                <div className="flex flex-wrap items-center gap-1.5 pb-1">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedCategory('ALL')}
+                    className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
+                      isAllCategory
+                        ? 'bg-[#0c831f] text-white border-[#0c831f]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
+                  >
+                    All ({menu.length})
+                  </button>
+                  {resolvedCategories.map((cat) => (
                     <button
-                      key={cat}
+                      key={cat.slug}
                       type="button"
-                      onClick={() => setSelectedCategory(cat)}
-                      className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer ${
-                        selectedCategory === cat
+                      onClick={() => setSelectedCategory(cat.slug)}
+                      className={`shrink-0 px-3 py-1.5 rounded-full text-xs font-bold border transition-colors cursor-pointer inline-flex items-center gap-1 ${
+                        selectedCategory === cat.slug
                           ? 'bg-[#0c831f] text-white border-[#0c831f]'
                           : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                       }`}
                     >
-                      {cat === 'ALL' ? 'All' : cat}
+                      <span>{cat.emoji}</span>
+                      <span>{cat.label}</span>
+                      <span className="text-[10px] opacity-80">({cat.itemCount})</span>
                     </button>
                   ))}
                 </div>
@@ -2126,7 +2194,7 @@ export function CashierPortal({
                               }`}
                             />
                             <span className="text-[10px] font-semibold text-slate-400 uppercase truncate">
-                              {item.category}
+                              {getCategoryDisplayLabel(item.category, customCategories)}
                             </span>
                           </div>
                           <h3

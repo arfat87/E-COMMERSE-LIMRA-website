@@ -869,6 +869,7 @@ export interface DispatchPrintPayload {
   paperWidth?: number;
   jobId?: string;
   isReprint?: boolean;
+  skipBrowserFallback?: boolean;
 }
 
 export interface DispatchPrintResult {
@@ -878,6 +879,10 @@ export interface DispatchPrintResult {
   jobId: string;
   deviceName?: string;
   error?: string;
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function sendViaWebSocketBridge(payload: {
@@ -979,16 +984,30 @@ function triggerBrowserPrintFallback(html: string, paperWidth: number | string =
     doc.write(ensurePrintableDocument(html, paperWidth));
     doc.close();
 
+    const removeIframe = () => {
+      try {
+        iframe.remove();
+      } catch {
+        // Ignore cleanup errors
+      }
+    };
+
     setTimeout(() => {
       try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
+        const win = iframe.contentWindow;
+        if (win) {
+          win.addEventListener('afterprint', removeIframe, { once: true });
+          win.focus();
+          win.print();
+        } else {
+          window.print();
+        }
       } catch {
         window.print();
       } finally {
-        setTimeout(() => iframe.remove(), 1500);
+        setTimeout(removeIframe, 6000);
       }
-    }, 100);
+    }, 120);
     return true;
   } catch {
     window.print();
@@ -1118,6 +1137,20 @@ export async function dispatchPrintJob(input: DispatchPrintPayload): Promise<Dis
   }
 
   // 4. Browser window.print() calibrated iframe fallback
+  if (input.skipBrowserFallback) {
+    await updatePrintJob(queued.id, {
+      status: 'failed',
+      error: 'Silent thermal print channels unavailable',
+    });
+    return {
+      success: false,
+      channel: 'browser',
+      hardwareConfirmed: false,
+      jobId,
+      error: 'Silent thermal print channels unavailable',
+    };
+  }
+
   const browserOk = triggerBrowserPrintFallback(fullDocumentHtml, paperWidth);
   await updatePrintJob(queued.id, {
     status: browserOk ? 'printed' : 'failed',
@@ -1132,6 +1165,35 @@ export async function dispatchPrintJob(input: DispatchPrintPayload): Promise<Dis
   };
 }
 
+export async function buildCombinedKotAndBillHtml(
+  order: OrderRecord,
+  items: OrderItemRecord[] = [],
+  settings: PrinterSettingsRecord = {},
+  options: ReceiptBuildOptions = {},
+): Promise<string> {
+  const effectiveItems = resolveOrderItems(order, items);
+  const kotCopies = clampInt(settings.kot_copies, 1, 1, 5);
+  const billCopies = clampInt(settings.bill_copies, 1, 1, 5);
+
+  const kotHtml = buildKotHtml(order, effectiveItems, settings, { ...options, type: 'KOT' });
+  const billHtml = await buildReceiptHtmlWithQr(order, effectiveItems, settings, {
+    ...options,
+    type: 'BILL',
+  });
+
+  const slips: string[] = [];
+  for (let i = 0; i < kotCopies; i++) {
+    slips.push(kotHtml);
+  }
+  for (let i = 0; i < billCopies; i++) {
+    slips.push(billHtml);
+  }
+
+  const pageBreak =
+    '<div style="page-break-after:always;break-after:page;height:0;margin:0;padding:0;overflow:hidden;"></div>';
+  return slips.join(pageBreak);
+}
+
 export async function buildReceiptHtmlWithQr(
   order: OrderRecord,
   items: OrderItemRecord[] = [],
@@ -1140,6 +1202,9 @@ export async function buildReceiptHtmlWithQr(
 ): Promise<string> {
   if (options.type === 'KOT') {
     return buildKotHtml(order, items, settings, options);
+  }
+  if (options.type === 'KOT_AND_BILL') {
+    return buildCombinedKotAndBillHtml(order, items, settings, options);
   }
 
   const effectiveItems = resolveOrderItems(order, items);
@@ -1249,7 +1314,7 @@ export function triggerReceiptPreviewPopup(
   iframe.title = title;
   iframe.style.cssText =
     'width:100%;min-height:380px;max-height:62vh;border:1px solid #cbd5e1;border-radius:10px;background:#ffffff;';
-  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:10px;display:flex;justify-content:center;background:#ffffff;">${html}</body></html>`;
+  iframe.srcdoc = `<!doctype html><html><body style="margin:0;padding:10px;display:flex;flex-direction:column;align-items:center;gap:14px;background:#ffffff;">${html}</body></html>`;
   body.appendChild(iframe);
 
   const footer = document.createElement('div');
@@ -1315,10 +1380,109 @@ export async function printOrderBill(
   const effectiveItems = resolveOrderItems(order, items);
   const type: PrintJobType = options.type || 'BILL';
 
-  // Separate Bill + KOT dispatch so the thermal printer auto-cuts cleanly between slips
+  // Dual KOT + BILL dispatch:
+  // - On silent thermal hardware (Electron / WS / HTTP bridge): dispatch KOT first, wait 300ms for cutter,
+  //   then dispatch BILL as a separate job so the thermal printer auto-cuts cleanly between slips.
+  // - On browser fallback (no silent bridge reachable): print ONE combined HTML document with an explicit
+  //   page-break between KOT and BILL so two window.print() dialogs never collide and drop one slip.
   if (type === 'KOT_AND_BILL') {
-    await printOrderBill(order, effectiveItems, settings, { ...options, type: 'KOT' });
-    return printOrderBill(order, effectiveItems, settings, { ...options, type: 'BILL' });
+    const stamp = Date.now();
+    const kotCopies = clampInt(settings.kot_copies, 1, 1, 5);
+    const billCopies = clampInt(settings.bill_copies, 1, 1, 5);
+    const kotPaperWidth = Number(settings.kot_paper_width || 80);
+    const billPaperWidth = Number(settings.bill_paper_width || 80);
+
+    const kotHtml = buildKotHtml(order, effectiveItems, settings, { ...options, type: 'KOT' });
+    const kotEscPos = buildEscPosKot(order, effectiveItems, settings, { ...options, type: 'KOT' });
+
+    let hardwareChannelActive = false;
+    let kotLastRes: DispatchPrintResult | null = null;
+
+    for (let copyIdx = 1; copyIdx <= kotCopies; copyIdx++) {
+      const kotJobId = `${order.id}-KOT-${stamp}-c${copyIdx}`;
+      kotLastRes = await dispatchPrintJob({
+        orderId: order.id,
+        orderNumber: order.order_number ? String(order.order_number) : undefined,
+        type: 'KOT',
+        html: kotHtml,
+        escposText: kotEscPos,
+        printerName: settings.kot_printer_name,
+        paperWidth: kotPaperWidth,
+        jobId: kotJobId,
+        isReprint: options.isReprint || copyIdx > 1,
+        skipBrowserFallback: true,
+      });
+      if (kotLastRes.success && kotLastRes.channel !== 'browser') {
+        hardwareChannelActive = true;
+      } else {
+        break;
+      }
+      if (copyIdx < kotCopies) {
+        await sleepMs(250);
+      }
+    }
+
+    if (hardwareChannelActive) {
+      // Allow TVS thermal cutter/spooler to finish cutting KOT before sending Tax Invoice Bill
+      await sleepMs(300);
+
+      const billHtml = await buildReceiptHtmlWithQr(order, effectiveItems, settings, {
+        ...options,
+        type: 'BILL',
+      });
+      const billEscPos = buildEscPosReceipt(order, effectiveItems, settings, {
+        ...options,
+        type: 'BILL',
+      });
+
+      let billLastRes: DispatchPrintResult = kotLastRes!;
+      for (let copyIdx = 1; copyIdx <= billCopies; copyIdx++) {
+        const billJobId = `${order.id}-BILL-${stamp + 1}-c${copyIdx}`;
+        billLastRes = await dispatchPrintJob({
+          orderId: order.id,
+          orderNumber: order.order_number ? String(order.order_number) : undefined,
+          type: 'BILL',
+          html: billHtml,
+          escposText: billEscPos,
+          printerName: settings.bill_printer_name,
+          paperWidth: billPaperWidth,
+          jobId: billJobId,
+          isReprint: options.isReprint || copyIdx > 1,
+        });
+        if (copyIdx < billCopies) {
+          await sleepMs(250);
+        }
+      }
+      return billLastRes;
+    }
+
+    // No silent hardware bridge available — single combined browser print job with thermal page-break
+    const combinedHtml = await buildCombinedKotAndBillHtml(order, effectiveItems, settings, options);
+    const combinedJobId = `${order.id}-KOT_AND_BILL-${stamp}`;
+    const fullCombinedDoc = ensurePrintableDocument(combinedHtml, billPaperWidth);
+    const queued = await enqueuePrintJob({
+      id: combinedJobId,
+      orderId: String(order.id || 'manual'),
+      orderNumber: String(order.order_number || '—'),
+      type: 'KOT_AND_BILL',
+      paperWidth: billPaperWidth,
+      maxRetries: 3,
+      isReprint: Boolean(options.isReprint),
+      roundNumber: 1,
+      payload: { jobId: combinedJobId, type: 'KOT_AND_BILL' },
+    });
+    const browserOk = triggerBrowserPrintFallback(fullCombinedDoc, billPaperWidth);
+    await updatePrintJob(queued.id, {
+      status: browserOk ? 'printed' : 'failed',
+      error: browserOk ? null : 'Browser print failed for KOT + Bill',
+    });
+    return {
+      success: browserOk,
+      channel: 'browser',
+      hardwareConfirmed: false,
+      jobId: combinedJobId,
+      error: browserOk ? undefined : 'Print failed',
+    };
   }
 
   const rawCopies = type === 'KOT' ? settings.kot_copies : settings.bill_copies;
@@ -1359,6 +1523,9 @@ export async function printOrderBill(
       jobId: uniqueJobId,
       isReprint: options.isReprint || copyIdx > 1,
     });
+    if (copyIdx < copies && lastResult.channel !== 'browser') {
+      await sleepMs(250);
+    }
   }
 
   return lastResult;
