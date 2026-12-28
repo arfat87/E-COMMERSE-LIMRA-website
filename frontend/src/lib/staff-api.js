@@ -24,11 +24,7 @@ export function portalPathForRole(role) {
 export async function getAccessToken() {
   try {
     const { data } = await supabase.auth.getSession();
-    const token = data?.session?.access_token;
-    if (token && typeof token === 'string' && token.trim()) {
-      return token.trim();
-    }
-    return null;
+    return data?.session?.access_token || null;
   } catch {
     return null;
   }
@@ -39,76 +35,32 @@ export function apiUrl(url) {
   return resolveApiUrl(url);
 }
 
-function buildStaffApiError(message, { status = 500, code = null, details = null, payload = null } = {}) {
-  const err = new Error(String(message || `Request failed (${status})`));
-  err.status = status;
-  err.code = code;
-  err.details = details;
-  err.payload = payload;
-  err.isAuthError = status === 401 || status === 403;
-  return err;
-}
-
-function notifyAuthError(err) {
-  if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-    try {
-      window.dispatchEvent(new CustomEvent('limra:staff-auth-error', {
-        detail: { status: err.status, code: err.code, message: err.message }
-      }));
-    } catch {}
-  }
-}
-
-export async function staffFetch(url, { method = 'GET', body, query, headers: extraHeaders = {}, onAuthError = null } = {}) {
+export async function staffFetch(url, { method = 'GET', body, query } = {}) {
   const token = await getAccessToken();
   if (!token) {
-    const err = buildStaffApiError('Not signed in.', { status: 401, code: 'UNAUTHORIZED' });
-    notifyAuthError(err);
-    if (typeof onAuthError === 'function') onAuthError(err);
+    const err = new Error('Not signed in.');
+    err.status = 401;
     throw err;
   }
   const qs = query ? `?${new URLSearchParams(query).toString()}` : '';
-  const headers = {
-    Accept: 'application/json',
-    ...extraHeaders,
-    Authorization: `Bearer ${token}`
-  };
-  if (body !== undefined && !headers['Content-Type']) {
-    headers['Content-Type'] = 'application/json';
-  }
-
   const res = await fetch(`${apiUrl(url)}${qs}`, {
     method,
-    headers,
-    ...(body !== undefined ? { body: typeof body === 'string' ? body : JSON.stringify(body) } : {})
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`
+    },
+    ...(body !== undefined ? { body: JSON.stringify(body) } : {})
   });
-
   let json = null;
-  let rawText = '';
   try {
-    rawText = await res.text();
-    json = rawText ? JSON.parse(rawText) : null;
+    json = await res.json();
   } catch {
     json = null;
   }
-
   if (!res.ok || json?.success === false) {
-    const errMessage =
-      json?.error?.message ||
-      (typeof json?.error === 'string' ? json.error : null) ||
-      json?.message ||
-      (rawText && rawText.length < 200 ? rawText : null) ||
-      `Request failed (${res.status})`;
-    const err = buildStaffApiError(errMessage, {
-      status: res.status,
-      code: json?.error?.code || (res.status === 401 ? 'UNAUTHORIZED' : res.status === 403 ? 'FORBIDDEN' : null),
-      details: json?.error?.details ?? null,
-      payload: json
-    });
-    if (err.isAuthError) {
-      notifyAuthError(err);
-      if (typeof onAuthError === 'function') onAuthError(err);
-    }
+    const err = new Error(json?.error?.message || json?.message || json?.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.code = json?.error?.code || null;
     throw err;
   }
   // /api/orders returns { success, data: [...] }, rbac/delivery return an envelope with data.

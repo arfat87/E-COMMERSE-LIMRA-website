@@ -113,10 +113,7 @@ export function createTestDatabaseSandbox(initialData = {}) {
     notifications: [],
     payment_history: [],
     sync_queue: [],
-    menu_items: [],
-    rider_locations: [],
-    invoice_sequences: [],
-    printer_settings: [{ id: "default", printer_type: "thermal_80mm", sac_code: "996331" }],
+    printer_settings: [{ id: "default", printer_type: "thermal_80mm" }],
     ...initialData
   };
 
@@ -166,14 +163,6 @@ export function createTestDatabaseSandbox(initialData = {}) {
       },
       neq(col, val) {
         filters.push(row => row[col] !== val && String(row[col]) !== String(val));
-        return builder;
-      },
-      is(col, val) {
-        if (val === null) {
-          filters.push(row => row[col] === null || row[col] === undefined);
-        } else {
-          filters.push(row => row[col] === val);
-        }
         return builder;
       },
       in(col, vals) {
@@ -233,13 +222,7 @@ export function createTestDatabaseSandbox(initialData = {}) {
           // 2. Process Upsert
           if (pendingUpsert) {
             const upserted = pendingUpsert.map(item => {
-              const matchIdx = table.findIndex(r =>
-                (item.id && r.id === item.id) ||
-                (item.utr && r.utr === item.utr) ||
-                (item.rider_id && r.rider_id === item.rider_id) ||
-                (item.fy_code && r.fy_code === item.fy_code) ||
-                (item.phone && r.phone === item.phone)
-              );
+              const matchIdx = table.findIndex(r => (item.id && r.id === item.id) || (item.utr && r.utr === item.utr));
               if (matchIdx !== -1) {
                 table[matchIdx] = { ...table[matchIdx], ...item, updated_at: new Date().toISOString() };
                 return { ...table[matchIdx] };
@@ -272,16 +255,7 @@ export function createTestDatabaseSandbox(initialData = {}) {
             for (const row of matched) {
               Object.assign(row, pendingUpdate, { updated_at: new Date().toISOString() });
             }
-            if (isSingle) {
-              if (matched.length === 0) {
-                return resolve({ data: null, error: { message: "Row not found", code: "PGRST116" } });
-              }
-              return resolve({ data: { ...matched[0] }, error: null });
-            }
-            if (isMaybeSingle) {
-              return resolve({ data: matched.length > 0 ? { ...matched[0] } : null, error: null });
-            }
-            return resolve({ data: matched.map(r => ({ ...r })), error: null });
+            return resolve({ data: matched, error: null });
           }
 
           // 5. Process Select
@@ -339,44 +313,16 @@ export function createTestDatabaseSandbox(initialData = {}) {
     if (fnName === "settle_order_atomic") {
       const orderId = params.p_order_id;
       const order = (store.orders || []).find(o => o.id === orderId);
-      const istMs = Date.now() + 330 * 60 * 1000;
-      const istDate = new Date(istMs);
-      const yr = istDate.getUTCFullYear();
-      const mo = istDate.getUTCMonth() + 1;
-      const fyStart = mo >= 4 ? yr : yr - 1;
-      const fyCode = `${String(fyStart % 100).padStart(2, "0")}-${String((fyStart + 1) % 100).padStart(2, "0")}`;
-      let seqRow = (store.invoice_sequences || []).find(s => s.fy_code === fyCode);
-      if (!seqRow) {
-        seqRow = { fy_code: fyCode, last_seq: 0, updated_at: new Date().toISOString() };
-        store.invoice_sequences.push(seqRow);
-      }
-      const nextInvoiceNumber = order?.invoice_number || (() => {
-        seqRow.last_seq += 1;
-        seqRow.updated_at = new Date().toISOString();
-        return `LIM/${fyCode}/${String(seqRow.last_seq).padStart(4, "0")}`;
-      })();
-
       if (order) {
         order.payment_status = "paid";
         order.status = "delivered";
-        order.ticket_status = "CLOSED";
         order.payment_method = params.p_payment_method || "cash";
-        order.payment_confirmed_by_cashier = true;
-        order.sac_code = order.sac_code || "996331";
-        order.invoice_number = nextInvoiceNumber;
-        order.settled_at = order.settled_at || new Date().toISOString();
-        if (params.p_idempotency_key) {
-          order.idempotency_key = params.p_idempotency_key;
-        }
       }
       return {
         data: {
           success: true,
           order_id: orderId,
-          ticket_status: "CLOSED",
-          sac_code: order?.sac_code || "996331",
-          invoice_number: nextInvoiceNumber,
-          payment_method: params.p_payment_method || "cash"
+          payment_method: params.p_payment_method
         },
         error: null
       };

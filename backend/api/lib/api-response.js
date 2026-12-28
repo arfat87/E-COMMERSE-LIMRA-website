@@ -1,52 +1,18 @@
 import crypto from "crypto";
 
 /**
- * Strict CORS origin allowlist evaluation.
- * Permits explicitly configured ALLOWED_ORIGINS, Vercel production/preview deployments,
- * local loopback dev servers, and Capacitor/Electron shells. Never reflects arbitrary origins.
- */
-export function isAllowedCorsOrigin(origin) {
-  if (!origin || typeof origin !== "string") return false;
-  const clean = origin.trim().replace(/\/+$/, "");
-  if (!clean) return false;
-
-  const envList = String(process.env.ALLOWED_ORIGINS || "")
-    .split(",")
-    .map((o) => o.trim().replace(/\/+$/, ""))
-    .filter(Boolean);
-
-  if (envList.includes(clean)) return true;
-
-  const vercelUrl = String(process.env.VERCEL_URL || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  if (vercelUrl && clean === `https://${vercelUrl}`) return true;
-
-  const vercelProdUrl = String(process.env.VERCEL_PROJECT_PRODUCTION_URL || "").trim().replace(/^https?:\/\//i, "").replace(/\/+$/, "");
-  if (vercelProdUrl && clean === `https://${vercelProdUrl}`) return true;
-
-  for (const envUrl of [process.env.PUBLIC_APP_URL, process.env.APP_URL, process.env.SITE_URL]) {
-    const normalized = String(envUrl || "").trim().replace(/\/+$/, "");
-    if (normalized && clean === normalized) return true;
-  }
-
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(clean)) return true;
-  if (/^(capacitor|ionic):\/\/localhost$/i.test(clean)) return true;
-  if (/^https:\/\/(www\.)?limraresturent\.in$/i.test(clean)) return true;
-  if (/^https:\/\/[a-z0-9-]*limra[a-z0-9-]*\.vercel\.app$/i.test(clean)) return true;
-
-  return false;
-}
-
-/**
- * Sets strict allowlisted CORS headers safely without assuming Node http.ServerResponse methods in unit-test mocks.
+ * Sets permissive CORS headers matching the caller origin (supporting Capacitor/Electron shells)
+ * safely without assuming Node http.ServerResponse methods in unit-test mocks.
  */
 export function applyCorsHeaders(req, res) {
   if (!res || typeof res.setHeader !== "function") return;
   try {
     const reqOrigin = req?.headers?.origin || req?.headers?.Origin;
-    res.setHeader("Vary", "Origin");
-    if (reqOrigin && isAllowedCorsOrigin(String(reqOrigin))) {
-      res.setHeader("Access-Control-Allow-Origin", String(reqOrigin).trim());
+    if (reqOrigin) {
+      res.setHeader("Access-Control-Allow-Origin", String(reqOrigin));
       res.setHeader("Access-Control-Allow-Credentials", "true");
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
     }
     res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
     res.setHeader(

@@ -1,4 +1,4 @@
-import { supabase, IS_DATABASE_SANDBOX_ACTIVE } from "./lib/supabase.js";
+import { supabase } from "./lib/supabase.js";
 import { authenticateUser, isStaffBackendRole, normalizeBackendRole } from "./lib/auth-middleware.js";
 import { applyCorsAndHandleOptions } from "./lib/api-response.js";
 import { checkRateLimit } from "./lib/rate-limiter.js";
@@ -16,144 +16,12 @@ import {
   checkAndTriggerLowStockAlerts
 } from "./lib/alert-engine.js";
 import {
-  DEFAULT_DELIVERY_PRICING,
   getDeliveryPricingAndMedia,
-  computeDistanceDeliveryFee,
-  evaluateDistanceMinimumOrder
+  computeDistanceDeliveryFee
 } from "./lib/delivery-pricing.js";
-import { menuItems as legacyMenuItems } from "../../frontend/src/data/menu.js";
-
-const BASE_MENU_PRICE_MAP = new Map();
-if (Array.isArray(legacyMenuItems)) {
-  for (const item of legacyMenuItems) {
-    if (item && item.id !== undefined && item.price !== undefined) {
-      BASE_MENU_PRICE_MAP.set(Number(item.id), Number(item.price));
-    }
-  }
-}
-
-const BILLING_SETTLE_ROLES = new Set(["owner", "admin", "manager", "cashier"]);
-const VALID_DELIVERY_STATUSES = new Set(["assigned", "accepted", "picked_up", "out_for_delivery", "delivered"]);
-const HOLD_SETTLE_PAYMENT_METHODS = new Set(["cash", "upi", "card", "mixed"]);
-const SAC_RESTAURANT_SERVICE = "996331";
-let legacyInvoiceSeq = 0;
-
-function formatLegacyFyInvoiceNumber(date = new Date()) {
-  const ist = new Date(date.getTime() + 330 * 60 * 1000);
-  const year = ist.getUTCFullYear();
-  const month = ist.getUTCMonth() + 1;
-  const fyStart = month >= 4 ? year : year - 1;
-  const fy = `${String(fyStart % 100).padStart(2, "0")}-${String((fyStart + 1) % 100).padStart(2, "0")}`;
-  legacyInvoiceSeq += 1;
-  return `LIM/${fy}/${String(legacyInvoiceSeq).padStart(4, "0")}`;
-}
 
 function generateOrderNumber() {
-  return Math.floor(100000 + Math.random() * 900000);
-}
-
-async function getAuthoritativeStoreTaxRates() {
-  try {
-    const query = supabase.from("printer_settings").select("cgst_rate, sgst_rate, gst_enabled");
-    const res = typeof query?.limit === "function" ? await query.limit(1) : await query;
-    const row = Array.isArray(res?.data) ? res.data[0] : res?.data;
-    if (row) {
-      if (row.gst_enabled === false) {
-        return { cgstRate: 0, sgstRate: 0, isInterstate: false };
-      }
-      const cgst = Number(row.cgst_rate);
-      const sgst = Number(row.sgst_rate);
-      return {
-        cgstRate: Number.isFinite(cgst) && cgst >= 0 && cgst <= 28 ? cgst : 2.5,
-        sgstRate: Number.isFinite(sgst) && sgst >= 0 && sgst <= 28 ? sgst : 2.5,
-        isInterstate: false
-      };
-    }
-  } catch {}
-  return { cgstRate: 2.5, sgstRate: 2.5, isInterstate: false };
-}
-
-async function insertCustomerOrderNotification(order, { prevStatus, prevTicketStatus, prevDeliveryStatus } = {}) {
-  if (!order || !order.id) return;
-  const nextStatus = String(order.status || "").toLowerCase();
-  const nextTicket = String(order.ticket_status || "").toUpperCase();
-  const nextDelivery = String(order.delivery_status || "").toLowerCase();
-
-  const statusChanged = nextStatus && nextStatus !== String(prevStatus || "").toLowerCase();
-  const ticketChanged = nextTicket && nextTicket !== String(prevTicketStatus || "").toUpperCase();
-  const deliveryChanged = nextDelivery && nextDelivery !== String(prevDeliveryStatus || "").toLowerCase();
-
-  if (!statusChanged && !ticketChanged && !deliveryChanged) return;
-
-  const orderNum = order.order_number || String(order.id).slice(0, 6);
-  let title = `Order #${orderNum} Updated`;
-  let message = `Your order #${orderNum} status is now ${nextStatus || nextTicket}.`;
-  let notifType = "order_status";
-
-  if (deliveryChanged && nextDelivery) {
-    if (nextDelivery === "assigned" || nextDelivery === "accepted") {
-      title = `Rider Assigned — #${orderNum}`;
-      message = `A delivery partner has been assigned to your order #${orderNum}.`;
-    } else if (nextDelivery === "picked_up" || nextDelivery === "out_for_delivery") {
-      title = `Out for Delivery — #${orderNum}`;
-      message = `Your order #${orderNum} is on the way!`;
-    } else if (nextDelivery === "delivered") {
-      title = `Order Delivered — #${orderNum}`;
-      message = `Your order #${orderNum} has been delivered. Enjoy your meal!`;
-    }
-  } else if (statusChanged) {
-    switch (nextStatus) {
-      case "confirmed":
-        title = `Order Confirmed — #${orderNum}`;
-        message = `Your order #${orderNum} has been confirmed by the restaurant.`;
-        notifType = "order_confirmed";
-        break;
-      case "preparing":
-        title = `Preparing Your Order — #${orderNum}`;
-        message = `The kitchen is now preparing your order #${orderNum}.`;
-        notifType = "order_preparing";
-        break;
-      case "ready":
-        title = `Order Ready — #${orderNum}`;
-        message = `Your order #${orderNum} is ready!`;
-        notifType = "order_ready";
-        break;
-      case "delivered":
-        title = `Order Completed — #${orderNum}`;
-        message = `Your order #${orderNum} has been completed.`;
-        notifType = "order_delivered";
-        break;
-      case "cancelled":
-        title = `Order Cancelled — #${orderNum}`;
-        message = `Your order #${orderNum} has been cancelled.`;
-        notifType = "order_rejected";
-        break;
-    }
-  } else if (ticketChanged && nextTicket === "CLOSED") {
-    title = `Bill Settled — #${orderNum}`;
-    message = `Your bill for order #${orderNum} has been settled. Thank you!`;
-  }
-
-  try {
-    const payload = {
-      id: crypto.randomUUID(),
-      type: notifType,
-      title,
-      message,
-      description: message,
-      is_read: false,
-      user_id: order.user_id || null,
-      customer_phone: order.customer_phone || null,
-      order_id: order.id
-    };
-    const { error } = await supabase.from("notifications").insert([payload]);
-    if (error && (error.code === "PGRST204" || String(error.message || "").includes("user_id"))) {
-      delete payload.user_id;
-      await supabase.from("notifications").insert([payload]);
-    }
-  } catch (notifErr) {
-    console.warn("[Customer Order Notification Warning]:", notifErr.message);
-  }
+  return Math.floor(1000 + Math.random() * 9000);
 }
 
 function sanitizeOrderStatus(status) {
@@ -327,8 +195,6 @@ export default async function handler(req, res) {
         landmark = null,
         deliveryNotes = null,
         delivery_notes = null,
-        deliveryAddress = null,
-        delivery_address = null,
         locationVerified = undefined,
         location_verified = undefined,
         orderType = "delivery",
@@ -354,8 +220,6 @@ export default async function handler(req, res) {
             ? Number(gpsTagMatch[2])
             : null;
       const resolvedDeliveryNotes = deliveryNotes ?? delivery_notes ?? null;
-      const resolvedDeliveryAddress = (delivery_address ?? deliveryAddress ?? null);
-      const cleanDeliveryAddress = resolvedDeliveryAddress ? String(resolvedDeliveryAddress).trim().slice(0, 400) : null;
       const resolvedLocationVerified =
         location_verified !== undefined
           ? Boolean(location_verified)
@@ -393,8 +257,8 @@ export default async function handler(req, res) {
       const comboIds = items
         .map(it => {
           if (it.combo_id) return Number(it.combo_id);
-          if (typeof it.id === 'string' && (it.id.startsWith('combo-') || it.id.startsWith('custom_'))) {
-            const parsed = parseInt(it.id.replace(/^(combo-|custom_)/, ''), 10);
+          if (typeof it.id === 'string' && it.id.startsWith('combo-')) {
+            const parsed = parseInt(it.id.replace('combo-', ''), 10);
             return !isNaN(parsed) ? parsed : null;
           }
           return null;
@@ -444,10 +308,10 @@ export default async function handler(req, res) {
           : 1;
         let price = Math.max(0, Number(item.price || item.unit_price) || 0);
         const mId = item.menu_item_id ? Number(item.menu_item_id) : (item.id && !isNaN(Number(item.id)) && Number(item.id) < 9000 ? Number(item.id) : null);
-        const cId = item.combo_id ? Number(item.combo_id) : (typeof item.id === 'string' && (item.id.startsWith('combo-') || item.id.startsWith('custom_')) ? parseInt(item.id.replace(/^(combo-|custom_)/, ''), 10) : null);
+        const cId = item.combo_id ? Number(item.combo_id) : (typeof item.id === 'string' && item.id.startsWith('combo-') ? parseInt(item.id.replace('combo-', ''), 10) : null);
         const itemName = String(item.name || item.item_name || "Item").slice(0, 100);
 
-        // Server-side authoritative catalog price & availability enforcement
+        // Check menu item availability and authoritative price
         if (mId && overridesMap.has(mId)) {
           const ov = overridesMap.get(mId);
           if (ov.available === false) {
@@ -455,19 +319,10 @@ export default async function handler(req, res) {
           }
           if (ov.price !== undefined && ov.price !== null) {
             price = Number(ov.price);
-          } else if (BASE_MENU_PRICE_MAP.has(mId)) {
-            price = BASE_MENU_PRICE_MAP.get(mId);
-          }
-        } else if (mId && BASE_MENU_PRICE_MAP.has(mId)) {
-          // Enforce authoritative base catalog price even when no menu_overrides row exists
-          if (!isStaff) {
-            price = BASE_MENU_PRICE_MAP.get(mId);
-          } else if (price <= 0) {
-            price = BASE_MENU_PRICE_MAP.get(mId);
           }
         }
 
-        // Check combo / custom dish availability and authoritative price
+        // Check combo availability and authoritative price
         if (cId && combosMap.has(cId)) {
           const cb = combosMap.get(cId);
           if (cb.available === false) {
@@ -512,17 +367,11 @@ export default async function handler(req, res) {
       let computedDistanceKm = null;
       let computedLateNightFee = 0;
       let reqDeliveryFee = 0;
-      let activeDeliveryPricing = DEFAULT_DELIVERY_PRICING;
-      const authoritativeItemsSubtotal = Math.round(
-        orderItems.reduce((s, i) => s + (Number(i.line_total) || 0), 0) * 100
-      ) / 100;
-
       if (cleanType === "delivery") {
         const explicitBodyFee = req.body?.delivery_fee ?? req.body?.deliveryFee;
-        const staffExplicitFee =
-          isStaff &&
-          ((explicitBodyFee !== undefined && explicitBodyFee !== null && explicitBodyFee !== "") ||
-            Number(parsedMeta.deliveryFee) > 0);
+        const clientHasExplicitFee =
+          (explicitBodyFee !== undefined && explicitBodyFee !== null && explicitBodyFee !== "") ||
+          Number(parsedMeta.deliveryFee) > 0;
         const parsedClientFee = safeNum(explicitBodyFee ?? parsedMeta.deliveryFee, 0);
         const rawClientDist = req.body?.distance_km ?? req.body?.distanceKm;
         const hasCoords =
@@ -530,69 +379,38 @@ export default async function handler(req, res) {
           resolvedLng !== null &&
           Number.isFinite(resolvedLat) &&
           Number.isFinite(resolvedLng);
-        const hasClientDist =
-          rawClientDist !== undefined &&
-          rawClientDist !== null &&
-          rawClientDist !== "" &&
-          Number.isFinite(Number(rawClientDist)) &&
-          Number(rawClientDist) >= 0;
 
-        const hasDistanceInput = hasCoords || hasClientDist;
-
-        if (hasDistanceInput) {
+        if (hasCoords || (rawClientDist !== undefined && rawClientDist !== null && Number.isFinite(Number(rawClientDist)))) {
           try {
             const { deliveryPricing } = await getDeliveryPricingAndMedia(supabase);
-            if (deliveryPricing) activeDeliveryPricing = deliveryPricing;
-          } catch {}
-
-          const feeBreakdown = computeDistanceDeliveryFee({
-            latitude: hasCoords ? resolvedLat : null,
-            longitude: hasCoords ? resolvedLng : null,
-            distanceKm: hasCoords ? null : Number(rawClientDist),
-            subtotal: authoritativeItemsSubtotal,
-            config: activeDeliveryPricing
-          });
-          computedDistanceKm = feeBreakdown.distanceKm;
-          computedLateNightFee = feeBreakdown.lateNightFee;
-          // Server-side delivery fee authority: never let customers spoof delivery_fee: 0
-          reqDeliveryFee = staffExplicitFee ? parsedClientFee : feeBreakdown.totalDeliveryFee;
-
-          if (computedDistanceKm !== null && computedDistanceKm > 5) {
-            const minOrderCheck = evaluateDistanceMinimumOrder({
-              distanceKm: computedDistanceKm,
-              foodSubtotal: authoritativeItemsSubtotal,
-              config: activeDeliveryPricing
+            const preSubtotal = orderItems.reduce((s, i) => s + (Number(i.line_total) || 0), 0);
+            const feeBreakdown = computeDistanceDeliveryFee({
+              latitude: hasCoords ? resolvedLat : null,
+              longitude: hasCoords ? resolvedLng : null,
+              distanceKm: rawClientDist !== undefined && rawClientDist !== null ? Number(rawClientDist) : null,
+              subtotal: preSubtotal,
+              config: deliveryPricing
             });
-            if (!minOrderCheck.allowed) {
-              return res.status(400).json({
-                success: false,
-                code: "MIN_ORDER_DISTANCE_NOT_MET",
-                error: `Minimum food order of ₹${minOrderCheck.requiredMin} (excluding delivery charge) is required for delivery beyond ${minOrderCheck.distanceKm > 10 ? 10 : 5} km. Add ₹${minOrderCheck.shortfall} more.`,
-                details: {
-                  distanceKm: minOrderCheck.distanceKm,
-                  requiredMin: minOrderCheck.requiredMin,
-                  currentSubtotal: minOrderCheck.foodSubtotal,
-                  shortfall: minOrderCheck.shortfall
-                }
-              });
-            }
+            computedDistanceKm = feeBreakdown.distanceKm;
+            computedLateNightFee = feeBreakdown.lateNightFee;
+            reqDeliveryFee = clientHasExplicitFee ? parsedClientFee : feeBreakdown.totalDeliveryFee;
+          } catch {
+            reqDeliveryFee = parsedClientFee;
           }
         } else {
-          reqDeliveryFee = Math.max(0, parsedClientFee);
+          reqDeliveryFee = parsedClientFee;
         }
       }
 
-      // Server-side GST authority: ignore customer-supplied GST strings inside notes
-      const storeTax = await getAuthoritativeStoreTaxRates();
       const billing = calculateOrderBilling({
         items: orderItems,
         deliveryFee: reqDeliveryFee,
         coupon: verifiedCoupon,
         discountPct: verifiedCoupon ? verifiedCoupon.discount_pct : (isStaff ? parsedMeta.discountPct : 0),
         discountAmt: isStaff && !verifiedCoupon ? parsedMeta.discountAmt : 0,
-        cgstRate: isStaff ? (parsedMeta.cgstRate ?? storeTax.cgstRate) : storeTax.cgstRate,
-        sgstRate: isStaff ? (parsedMeta.sgstRate ?? storeTax.sgstRate) : storeTax.sgstRate,
-        isInterstate: isStaff ? parsedMeta.isInterstate : storeTax.isInterstate
+        cgstRate: parsedMeta.cgstRate ?? 2.5,
+        sgstRate: parsedMeta.sgstRate ?? 2.5,
+        isInterstate: parsedMeta.isInterstate
       });
 
       const serverCalculatedSubtotal = billing.subtotal;
@@ -704,9 +522,6 @@ export default async function handler(req, res) {
 
       const assignedOrderNumber = (isSubsequentRound && activeParentOrder) ? activeParentOrder.order_number : orderNumber;
 
-      const initialInvoiceNumber =
-        cleanPayStatus === "paid" && IS_DATABASE_SANDBOX_ACTIVE ? formatLegacyFyInvoiceNumber() : null;
-
       const orderInsertPayload = {
         id: orderUuid,
         order_number: assignedOrderNumber,
@@ -719,8 +534,6 @@ export default async function handler(req, res) {
         taxable_amount: billing.taxableAmount,
         cgst_amount: billing.cgstAmt,
         sgst_amount: billing.sgstAmt,
-        sac_code: SAC_RESTAURANT_SERVICE,
-        ...(initialInvoiceNumber ? { invoice_number: initialInvoiceNumber } : {}),
         delivery_fee: billing.deliveryFee,
         distance_km: computedDistanceKm,
         late_night_fee: computedLateNightFee,
@@ -738,7 +551,6 @@ export default async function handler(req, res) {
         longitude: resolvedLng,
         location_verified: resolvedLocationVerified,
         landmark: landmark ? String(landmark).slice(0, 100) : null,
-        delivery_address: cleanDeliveryAddress,
         delivery_notes: resolvedDeliveryNotes ? String(resolvedDeliveryNotes).slice(0, 200) : null,
         txn_ref: txnRef || null,
         user_id: currentUser ? currentUser.id : null,
@@ -760,19 +572,13 @@ export default async function handler(req, res) {
           ordErr.message.includes("idempotency_key") ||
           ordErr.message.includes("distance_km") ||
           ordErr.message.includes("late_night_fee") ||
-          ordErr.message.includes("delivery_address") ||
           ordErr.message.includes("location_verified") ||
-          ordErr.message.includes("sac_code") ||
-          ordErr.message.includes("invoice_number") ||
           ordErr.code === "PGRST204")
       ) {
         if (ordErr.message.includes("ticket_status")) delete orderInsertPayload.ticket_status;
         if (ordErr.message.includes("idempotency_key")) delete orderInsertPayload.idempotency_key;
         if (ordErr.message.includes("distance_km") || ordErr.code === "PGRST204") delete orderInsertPayload.distance_km;
         if (ordErr.message.includes("late_night_fee") || ordErr.code === "PGRST204") delete orderInsertPayload.late_night_fee;
-        if (ordErr.message.includes("delivery_address") || ordErr.code === "PGRST204") delete orderInsertPayload.delivery_address;
-        if (ordErr.message.includes("sac_code") || ordErr.code === "PGRST204") delete orderInsertPayload.sac_code;
-        if (ordErr.message.includes("invoice_number") || ordErr.code === "PGRST204") delete orderInsertPayload.invoice_number;
         if (ordErr.message.includes("location_verified")) delete orderInsertPayload.location_verified;
         const retryInsert = await supabase.from("orders").insert([orderInsertPayload]).select();
         ordData = retryInsert.data;
@@ -883,8 +689,6 @@ export default async function handler(req, res) {
         data: {
           id: orderUuid,
           order_number: assignedOrderNumber,
-          invoice_number: (Array.isArray(ordData) && ordData[0]?.invoice_number) || initialInvoiceNumber,
-          sac_code: SAC_RESTAURANT_SERVICE,
           customer_name: finalCustomerName,
           customer_phone: finalCustomerPhone,
           order_type: cleanType,
@@ -900,9 +704,7 @@ export default async function handler(req, res) {
           longitude: resolvedLng,
           location_verified: resolvedLocationVerified,
           landmark: landmark ? String(landmark).slice(0, 100) : null,
-          delivery_address: cleanDeliveryAddress,
           delivery_notes: resolvedDeliveryNotes ? String(resolvedDeliveryNotes).slice(0, 200) : null,
-          user_id: currentUser ? currentUser.id : null,
           items: orderItems,
           status: "pending",
           payment_status: cleanPayStatus,
@@ -913,82 +715,9 @@ export default async function handler(req, res) {
     }
 
     // ─────────────────────────────────────────────────────────────
-    // 2. GET: Retrieve Orders (Public RLS-Safe Live Tracking OR Authenticated Staff/Owner)
+    // 2. GET: Retrieve Orders (Staff or Customer Owner)
     // ─────────────────────────────────────────────────────────────
     if (req.method === "GET") {
-      // 2a. Public / Guest-Safe Live Order Tracking (requires BOTH UUID trackId AND matching 10-digit phone)
-      const rawTrackId = String(req.query?.trackId || "").trim();
-      const rawTrackPhone = String(req.query?.phone || "").trim();
-      if (rawTrackId && rawTrackPhone) {
-        const trackRate = checkRateLimit(req, { windowMs: 60000, maxRequests: 60, keyPrefix: "order-track" });
-        if (!trackRate.allowed) {
-          return res.status(429).json({
-            success: false,
-            error: `Too many tracking requests. Please wait ${trackRate.resetInSeconds} seconds.`
-          });
-        }
-
-        const isValidTrackUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(rawTrackId);
-        const cleanReqPhone = rawTrackPhone.replace(/\D/g, "").slice(-10);
-        if (!isValidTrackUuid || !/^\d{10}$/.test(cleanReqPhone)) {
-          return res.status(404).json({ success: false, error: "Order not found." });
-        }
-
-        let trackRows = null;
-        let trackErr = null;
-        const fullTrackRes = await supabase
-          .from("orders")
-          .select("id, order_number, status, delivery_status, payment_status, ticket_status, order_type, accepted_at, updated_at, created_at, customer_phone")
-          .eq("id", rawTrackId)
-          .limit(1);
-        trackRows = fullTrackRes.data;
-        trackErr = fullTrackRes.error;
-
-        if (
-          trackErr &&
-          (trackErr.code === "PGRST204" ||
-            /delivery_status|ticket_status|accepted_at|schema cache|does not exist/i.test(String(trackErr.message || "")))
-        ) {
-          const fallbackRes = await supabase
-            .from("orders")
-            .select("id, order_number, status, payment_status, order_type, updated_at, created_at, customer_phone")
-            .eq("id", rawTrackId)
-            .limit(1);
-          trackRows = fallbackRes.data;
-          trackErr = fallbackRes.error;
-        }
-
-        if (trackErr) {
-          throw new Error(trackErr.message);
-        }
-
-        const trackedOrder = Array.isArray(trackRows) && trackRows.length > 0 ? trackRows[0] : null;
-        const orderPhone10 = trackedOrder
-          ? String(trackedOrder.customer_phone || "").replace(/\D/g, "").slice(-10)
-          : "";
-
-        if (!trackedOrder || orderPhone10.length !== 10 || orderPhone10 !== cleanReqPhone) {
-          return res.status(404).json({ success: false, error: "Order not found." });
-        }
-
-        res.setHeader("Cache-Control", "no-store");
-        return res.status(200).json({
-          success: true,
-          data: {
-            id: trackedOrder.id,
-            order_number: trackedOrder.order_number,
-            status: trackedOrder.status,
-            delivery_status: trackedOrder.delivery_status ?? null,
-            payment_status: trackedOrder.payment_status ?? null,
-            ticket_status: trackedOrder.ticket_status ?? null,
-            order_type: trackedOrder.order_type ?? null,
-            accepted_at: trackedOrder.accepted_at ?? null,
-            updated_at: trackedOrder.updated_at ?? null,
-            created_at: trackedOrder.created_at ?? null
-          }
-        });
-      }
-
       if (!currentUser) {
         return res.status(401).json({
           success: false,
@@ -1085,12 +814,10 @@ export default async function handler(req, res) {
         order_number,
         status,
         payment_status,
-        delivery_status,
         notes,
         ticket_status,
         action: patchAction,
         reason: rawReason,
-        manager_pin: rawManagerPin,
         updated_items,
         updated_fields
       } = req.body || {};
@@ -1099,47 +826,19 @@ export default async function handler(req, res) {
         return res.status(400).json({ success: false, error: "Order id or order_number is required for update." });
       }
 
-      const normalizedRole = normalizeBackendRole(userRole);
       const normalizedPatchAction = String(patchAction || "").toLowerCase().trim();
       const isVoidRequest =
         normalizedPatchAction === "void" ||
         String(payment_status || "").toLowerCase().trim() === "refunded";
       const isAmendRequest = normalizedPatchAction === "amend";
 
-      // Server-side Manager / Owner / Admin Authorization (or verified Manager PIN override for Cashier)
-      let verifiedPinAuthorizer = null;
+      // Server-side Manager / Owner / Admin Authorization & Mandatory Reason Check for Void/Amendment
       if (isVoidRequest || isAmendRequest) {
-        let authorizedForVoidAmend = ["owner", "manager", "admin"].includes(normalizedRole);
-
-        if (!authorizedForVoidAmend && normalizedRole === "cashier") {
-          const candidatePin = String(rawManagerPin || req.body?.pin || req.body?.override_pin || "").trim();
-          if (candidatePin.length >= 4) {
-            try {
-              const { data: pinRes, error: pinErr } = await supabase.rpc("verify_staff_pin", {
-                p_pin: candidatePin
-              });
-              if (!pinErr && pinRes?.success && pinRes?.staff) {
-                const pinRole = normalizeBackendRole(pinRes.staff.role_name || pinRes.staff.role || "");
-                const hasOverridePerm =
-                  ["owner", "admin", "manager"].includes(pinRole) ||
-                  Boolean(pinRes.pos_permissions?.void_discount) ||
-                  Boolean(pinRes.backoffice_permissions?.void_discount);
-                if (hasOverridePerm) {
-                  authorizedForVoidAmend = true;
-                  verifiedPinAuthorizer = pinRes.staff;
-                }
-              }
-            } catch (pinCheckErr) {
-              console.warn("[Orders Manager PIN Verification Warning]:", pinCheckErr.message);
-            }
-          }
-        }
-
-        if (!authorizedForVoidAmend) {
+        if (!["owner", "manager", "admin"].includes(userRole)) {
           return res.status(403).json({
             success: false,
             code: "FORBIDDEN",
-            error: `Forbidden. Role '${userRole}' is not authorized to ${isVoidRequest ? "void" : "amend"} closed financial invoices. Manager authorization or valid Manager PIN required.`
+            error: `Forbidden. Role '${userRole}' is not authorized to ${isVoidRequest ? "void" : "amend"} closed financial invoices. Manager authorization required.`
           });
         }
 
@@ -1161,37 +860,26 @@ export default async function handler(req, res) {
         }
       }
 
-      // Fetch current order state (including idempotency_key & customer fields)
-      const isUuidLookup = Boolean(id && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(id));
-      const buildOrderCheckQuery = (columns) => {
-        let q = supabase.from("orders").select(columns);
-        if (id) {
-          if (isUuidLookup) q = q.eq("id", id);
-          else q = q.eq("order_number", Number(id) || 0);
-        } else {
-          q = q.eq("order_number", Number(order_number) || 0);
-        }
-        if (!isUuidLookup && typeof q.order === "function") {
-          q = q.order("created_at", { ascending: false });
-        }
-        return q;
-      };
-
-      let checkQ = buildOrderCheckQuery(
-        "id, order_number, payment_status, status, ticket_status, delivery_status, payment_method, notes, idempotency_key, user_id, customer_name, customer_phone"
-      );
+      // Fetch current order state to enforce state transition validation and concurrency protection
+      let checkQ = supabase.from("orders").select("id, order_number, payment_status, status, ticket_status, payment_method, notes");
+      if (id) {
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(id);
+        if (isUuid) checkQ = checkQ.eq("id", id);
+        else checkQ = checkQ.eq("order_number", Number(id) || 0);
+      } else {
+        checkQ = checkQ.eq("order_number", Number(order_number) || 0);
+      }
       let { data: currentOrders, error: checkErr } = await checkQ.limit(1);
 
-      if (
-        checkErr &&
-        (checkErr.code === "PGRST204" ||
-          (checkErr.message || "").includes("ticket_status") ||
-          (checkErr.message || "").includes("idempotency_key") ||
-          (checkErr.message || "").includes("delivery_status"))
-      ) {
-        const legacyQ = buildOrderCheckQuery(
-          "id, order_number, payment_status, status, payment_method, notes, user_id, customer_name, customer_phone"
-        );
+      if (checkErr && (checkErr.message || "").includes("ticket_status")) {
+        let legacyQ = supabase.from("orders").select("id, order_number, payment_status, status, payment_method, notes");
+        if (id) {
+          const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(id);
+          if (isUuid) legacyQ = legacyQ.eq("id", id);
+          else legacyQ = legacyQ.eq("order_number", Number(id) || 0);
+        } else {
+          legacyQ = legacyQ.eq("order_number", Number(order_number) || 0);
+        }
         const legacyRes = await legacyQ.limit(1);
         currentOrders = legacyRes.data;
       }
@@ -1233,13 +921,9 @@ export default async function handler(req, res) {
           });
         }
 
-        const auditReason = verifiedPinAuthorizer
-          ? `${cleanReason} [PIN_AUTH: ${verifiedPinAuthorizer.name || verifiedPinAuthorizer.id}]`
-          : cleanReason;
-
         const { data: voidRes, error: voidErr } = await supabase.rpc("void_closed_order_atomic", {
           p_order_id: currentOrder.id,
-          p_reason: auditReason,
+          p_reason: cleanReason,
           p_idempotency_key: reqIdempotencyKey
         });
 
@@ -1297,36 +981,18 @@ export default async function handler(req, res) {
         });
       }
 
-      // Role enforcement on PATCH /api/orders:
-      // Only owner, admin, manager, cashier can mark orders paid/refunded or CLOSED/PAID
-      if (!BILLING_SETTLE_ROLES.has(normalizedRole)) {
-        const targetPay = payment_status ? sanitizePaymentStatus(payment_status) : "";
-        const targetTicket = ticket_status ? String(ticket_status).toUpperCase().trim() : "";
-
-        if (normalizedRole === "kitchen") {
-          if (payment_status || ticket_status) {
-            return res.status(403).json({
-              success: false,
-              code: "FORBIDDEN",
-              error: "Forbidden. Kitchen staff cannot alter payment or ticket billing status."
-            });
-          }
-          if (status && !["preparing", "ready", "delivered"].includes(sanitizeOrderStatus(status))) {
-            return res.status(403).json({
-              success: false,
-              code: "FORBIDDEN",
-              error: "Forbidden. Kitchen staff can only transition orders to preparing, ready, or delivered."
-            });
-          }
-        } else if (
-          normalizedRole === "data_user" ||
-          ["paid", "refunded"].includes(targetPay) ||
-          ["CLOSED", "PAID"].includes(targetTicket)
-        ) {
+      // Kitchen role enforcement: kitchen staff can only update preparation status
+      if (userRole === "kitchen") {
+        if (payment_status || ticket_status) {
           return res.status(403).json({
             success: false,
-            code: "FORBIDDEN",
-            error: `Forbidden. Role '${normalizedRole}' is not authorized to mark orders paid or close bills.`
+            error: "Forbidden. Kitchen staff cannot alter payment or ticket billing status."
+          });
+        }
+        if (status && !["preparing", "ready", "delivered"].includes(sanitizeOrderStatus(status))) {
+          return res.status(403).json({
+            success: false,
+            error: "Forbidden. Kitchen staff can only transition orders to preparing, ready, or delivered."
           });
         }
       }
@@ -1384,33 +1050,9 @@ export default async function handler(req, res) {
         }
       }
 
-      // Mandatory Hold-Bill Cash vs Online/UPI Gate:
-      // HOLD -> CLOSED/PAID MUST explicitly provide payment_method in ['cash','upi','card','mixed'] AND payment_confirmed_by_cashier === true
-      const currentIsHold =
-        String(currentOrder.ticket_status || "").toUpperCase() === "HOLD" ||
-        String(currentOrder.status || "").toLowerCase() === "hold";
-      const targetTicketUpper = String(ticket_status || "").toUpperCase().trim();
-      const targetPayClean = payment_status ? sanitizePaymentStatus(payment_status) : "";
-      const isHoldSettlement =
-        currentIsHold &&
-        (targetTicketUpper === "CLOSED" || targetTicketUpper === "PAID" || targetPayClean === "paid");
-
-      if (isHoldSettlement) {
-        const rawPm = String(req.body?.payment_method || "").toLowerCase().trim();
-        const normPm = rawPm === "online" ? "upi" : rawPm;
-        if (!HOLD_SETTLE_PAYMENT_METHODS.has(normPm) || req.body?.payment_confirmed_by_cashier !== true) {
-          return res.status(400).json({
-            success: false,
-            code: "PAYMENT_CONFIRMATION_REQUIRED",
-            error:
-              "Cashier must explicitly select payment_method (cash, upi, card, or mixed) and set payment_confirmed_by_cashier: true to settle a held order."
-          });
-        }
-      }
-
       // Concurrency Control for Final Bill Settlement (Prevents two cashiers from settling the same order)
-      const isSettling = (targetTicketUpper === "CLOSED" || targetTicketUpper === "PAID" || targetPayClean === "paid") &&
-                         (status === "delivered" || currentOrder.status === "delivered" || targetTicketUpper === "CLOSED" || targetTicketUpper === "PAID");
+      const isSettling = (ticket_status === "CLOSED" || sanitizePaymentStatus(payment_status) === "paid") &&
+                         (status === "delivered" || currentOrder.status === "delivered" || ticket_status === "CLOSED");
 
       if (isSettling) {
         if (currentOrder.status === "cancelled" || currentOrder.ticket_status === "CANCELLED") {
@@ -1455,17 +1097,6 @@ export default async function handler(req, res) {
               .limit(1);
 
             const settledRecord = refreshed && refreshed.length > 0 ? refreshed[0] : currentOrder;
-            if (!settledRecord.invoice_number && settleRes.invoice_number) {
-              settledRecord.invoice_number = settleRes.invoice_number;
-            }
-            if (!settledRecord.sac_code) {
-              settledRecord.sac_code = settleRes.sac_code || SAC_RESTAURANT_SERVICE;
-            }
-            await insertCustomerOrderNotification(settledRecord, {
-              prevStatus: currentOrder.status,
-              prevTicketStatus: currentOrder.ticket_status,
-              prevDeliveryStatus: currentOrder.delivery_status
-            });
             const settledItemNames = Array.isArray(settledRecord?.items)
               ? settledRecord.items.map((it) => it.item_name || it.name).filter(Boolean)
               : [];
@@ -1564,12 +1195,6 @@ export default async function handler(req, res) {
           updatePayload.status = "cancelled";
         }
       }
-      if (delivery_status) {
-        const cleanDelStatus = String(delivery_status).toLowerCase().trim();
-        if (VALID_DELIVERY_STATUSES.has(cleanDelStatus)) {
-          updatePayload.delivery_status = cleanDelStatus;
-        }
-      }
       if (reqIdempotencyKey) updatePayload.idempotency_key = reqIdempotencyKey;
 
       const runUpdate = (payload) => {
@@ -1614,13 +1239,6 @@ export default async function handler(req, res) {
       }
 
       const updatedOrder = updated[0];
-
-      // Insert customer notification whenever status, ticket_status, or delivery_status changes
-      await insertCustomerOrderNotification(updatedOrder, {
-        prevStatus: currentOrder.status,
-        prevTicketStatus: currentOrder.ticket_status,
-        prevDeliveryStatus: currentOrder.delivery_status
-      });
 
       if (updatedOrder.status === "delivered" || updatedOrder.status === "confirmed") {
         await processOrderInventoryDeduction(updatedOrder);
@@ -1739,16 +1357,13 @@ export default async function handler(req, res) {
       }
 
       // Inspect target order first to prevent hard deletion of closed/paid financial invoices
-      const isDelUuid = Boolean(targetId && /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(targetId));
-      let lookupQ = supabase.from("orders").select("id, order_number, status, payment_status, ticket_status, notes, idempotency_key");
+      let lookupQ = supabase.from("orders").select("id, order_number, status, payment_status, ticket_status, notes");
       if (targetId) {
-        if (isDelUuid) lookupQ = lookupQ.eq("id", targetId);
+        const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}/i.test(targetId);
+        if (isUuid) lookupQ = lookupQ.eq("id", targetId);
         else lookupQ = lookupQ.eq("order_number", Number(targetId) || 0);
       } else {
         lookupQ = lookupQ.eq("order_number", Number(targetNum) || 0);
-      }
-      if (!isDelUuid && typeof lookupQ.order === "function") {
-        lookupQ = lookupQ.order("created_at", { ascending: false });
       }
 
       const { data: existingRows } = await lookupQ.limit(1);

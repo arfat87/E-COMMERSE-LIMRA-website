@@ -11,7 +11,7 @@
  * - Full 72mm / 576-dot physical printable thermal width support
  */
 
-import { execFile, spawn } from 'node:child_process';
+import { exec, execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -59,82 +59,15 @@ let _cachedPrintersTime = Date.now();
 let _isRefreshingPrinters = false;
 const PRINTER_CACHE_TTL = 300000; // 5 minutes
 
-// Strict allowlist for Windows printer names (prevents shell / PowerShell injection)
-export const SAFE_PRINTER_NAME_REGEX = /^[a-zA-Z0-9 _\-().]+$/;
-
-export function sanitizePrinterName(printerName) {
-  const cleaned = String(printerName || '').trim();
-  if (!cleaned || cleaned.length > 160 || !SAFE_PRINTER_NAME_REGEX.test(cleaned)) {
-    throw new Error('Invalid printerName: contains disallowed characters.');
-  }
-  return cleaned;
-}
-
-function isLoopbackAddress(addr) {
-  if (!addr) return true;
-  const s = String(addr).trim();
-  return s === '127.0.0.1' || s === '::1' || s === '::ffff:127.0.0.1' || s === 'localhost';
-}
-
-function isLocalOrigin(origin) {
-  if (!origin) return true;
-  const s = String(origin).trim();
-  if (s === 'null' || s.startsWith('file://')) return true;
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(s)) return true;
-  const extra = String(process.env.ALLOWED_ORIGINS || '')
-    .split(',')
-    .map((o) => o.trim())
-    .filter(Boolean);
-  return extra.includes(s);
-}
-
-/**
- * Requires either a localhost/loopback origin OR a valid local shared print token.
- */
-export function isAuthorizedLocalPrintRequest(req) {
-  // Allow direct in-process unit test invocations with minimal mockReq
-  if (process.env.NODE_ENV === 'test' && (!req?.headers || Object.keys(req.headers).length === 0)) {
-    return true;
-  }
-
-  const configuredToken = String(process.env.LIMRA_PRINT_TOKEN || process.env.LOCAL_PRINT_TOKEN || '').trim();
-  const providedToken = String(
-    req?.headers?.['x-print-token'] ||
-    req?.query?.token ||
-    req?.body?.token ||
-    ''
-  ).trim();
-
-  if (configuredToken && providedToken && providedToken === configuredToken) {
-    return true;
-  }
-
-  const remoteAddr = req?.socket?.remoteAddress || req?.connection?.remoteAddress || '';
-  if (remoteAddr && !isLoopbackAddress(remoteAddr)) {
-    return false;
-  }
-
-  const origin = req?.headers?.origin;
-  if (origin && !isLocalOrigin(origin)) {
-    return false;
-  }
-
-  return true;
-}
-
 // In-memory deduplication cache to prevent duplicate Windows spooling for retry requests
 const _recentSpoolJobs = new Map();
 
-export function isDuplicateJob(jobId, content, type = '') {
+export function isDuplicateJob(jobId, content) {
   const now = Date.now();
   for (const [k, time] of _recentSpoolJobs.entries()) {
     if (now - time > 30000) _recentSpoolJobs.delete(k);
   }
-  const typeTag = String(type || '').trim().toUpperCase();
-  const baseKey = jobId
-    ? (typeTag && !String(jobId).toUpperCase().includes(typeTag) ? `${typeTag}:${String(jobId)}` : String(jobId))
-    : (content ? `${typeTag ? typeTag + ':' : ''}${String(content).length}_${String(content).slice(0, 100)}` : null);
-  const key = baseKey;
+  const key = jobId ? String(jobId) : (content ? String(content).length + '_' + String(content).slice(0, 100) : null);
   if (!key) return false;
   if (_recentSpoolJobs.has(key) && (now - _recentSpoolJobs.get(key) < 5000)) {
     return true;
@@ -217,36 +150,27 @@ export async function getWindowsPrinters(forceRefresh = false) {
     return _cachedPrinters;
   }
 
-  // Trigger non-blocking or requested refresh using safe execFile (no shell interpolation)
+  // Trigger non-blocking or requested refresh
   if (!_isRefreshingPrinters) {
     _isRefreshingPrinters = true;
-    execFile(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Get-Printer | Select-Object Name, DriverName, PortName, PrinterStatus, Default | ConvertTo-Json -Compress'
-      ],
-      { timeout: 4000, windowsHide: true },
-      (err, stdout) => {
-        _isRefreshingPrinters = false;
-        if (!err && stdout && stdout.trim()) {
-          try {
-            const parsed = JSON.parse(stdout);
-            const list = Array.isArray(parsed) ? parsed : [parsed];
-            _cachedPrinters = list.map(p => ({
-              name: p.Name,
-              driverName: p.DriverName,
-              portName: p.PortName,
-              printerStatus: p.PrinterStatus,
-              isDefault: Boolean(p.Default)
-            }));
-            _cachedPrintersTime = Date.now();
-          } catch (parseErr) {}
-        }
+    const cmd = `powershell -NoProfile -Command "Get-Printer | Select-Object Name, DriverName, PortName, PrinterStatus, Default | ConvertTo-Json -Compress"`;
+    exec(cmd, { timeout: 4000 }, (err, stdout) => {
+      _isRefreshingPrinters = false;
+      if (!err && stdout && stdout.trim()) {
+        try {
+          const parsed = JSON.parse(stdout);
+          const list = Array.isArray(parsed) ? parsed : [parsed];
+          _cachedPrinters = list.map(p => ({
+            name: p.Name,
+            driverName: p.DriverName,
+            portName: p.PortName,
+            printerStatus: p.PrinterStatus,
+            isDefault: Boolean(p.Default)
+          }));
+          _cachedPrintersTime = Date.now();
+        } catch (parseErr) {}
       }
-    );
+    });
   }
 
   // Return existing pre-seeded cache immediately
@@ -445,15 +369,13 @@ export async function printHtmlViaWorker(html, targetPrinterName, paperWidth = 8
  * Sends printable text directly to the Windows printer spooler (fallback mode)
  */
 export async function sendToWindowsSpooler(printableText, targetPrinterName) {
-  const safePrinter = sanitizePrinterName(targetPrinterName);
-
   if (process.platform !== 'win32' || process.env.NODE_ENV === 'test' || process.env.TEST_PRINT_SIMULATE === 'true') {
-    console.log(`[Silent Print Simulation] Printed ${printableText.length} bytes to ${safePrinter}`);
+    console.log(`[Silent Print Simulation] Printed ${printableText.length} bytes to ${targetPrinterName}`);
     return {
       success: true,
       simulated: true,
       hardware_confirmed: true,
-      deviceName: safePrinter,
+      deviceName: targetPrinterName,
       spooledAt: new Date().toISOString()
     };
   }
@@ -462,41 +384,27 @@ export async function sendToWindowsSpooler(printableText, targetPrinterName) {
   await fs.promises.writeFile(tmpFile, printableText, 'utf8');
 
   return new Promise((resolve, reject) => {
-    execFile(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        'Get-Content -LiteralPath $env:LIMRA_PRINT_FILE -Raw | Out-Printer -Name $env:LIMRA_PRINTER_NAME'
-      ],
-      {
-        timeout: 6000,
-        windowsHide: true,
-        env: {
-          ...process.env,
-          LIMRA_PRINT_FILE: tmpFile,
-          LIMRA_PRINTER_NAME: safePrinter
-        }
-      },
-      async (err, stdout, stderr) => {
-        try {
-          await fs.promises.unlink(tmpFile);
-        } catch (cleanupErr) {}
+    const safePrinter = targetPrinterName.replace(/'/g, "''");
+    const safePath = tmpFile.replace(/'/g, "''");
+    const cmd = `powershell -NoProfile -Command "Get-Content -LiteralPath '${safePath}' -Raw | Out-Printer -Name '${safePrinter}'"`;
 
-        if (err) {
-          console.error(`[Silent Print Spooler Error]:`, err.message);
-          return reject(new Error(`Failed to spool to ${safePrinter}: ${err.message}`));
-        }
+    exec(cmd, { timeout: 6000 }, async (err, stdout, stderr) => {
+      try {
+        await fs.promises.unlink(tmpFile);
+      } catch (cleanupErr) {}
 
-        resolve({
-          success: true,
-          hardware_confirmed: true,
-          deviceName: safePrinter,
-          spooledAt: new Date().toISOString()
-        });
+      if (err) {
+        console.error(`[Silent Print Spooler Error]:`, err.message);
+        return reject(new Error(`Failed to spool to ${targetPrinterName}: ${err.message}`));
       }
-    );
+
+      resolve({
+        success: true,
+        hardware_confirmed: true,
+        deviceName: targetPrinterName,
+        spooledAt: new Date().toISOString()
+      });
+    });
   });
 }
 
@@ -504,18 +412,10 @@ export async function sendToWindowsSpooler(printableText, targetPrinterName) {
  * HTTP Handler for /api/print-silent
  */
 export default async function handler(req, res) {
-  if (!isAuthorizedLocalPrintRequest(req)) {
-    return res.status(403).json({
-      success: false,
-      error: 'Forbidden: /api/print-silent requires localhost origin or valid local print token.'
-    });
-  }
-
   if (req.method === 'GET') {
     try {
       const printers = await getWindowsPrinters();
-      const requested = req.query?.printer ? sanitizePrinterName(req.query.printer) : 'RP3200 plus(U) 1';
-      const resolved = resolvePrinterNameFromList(requested, printers);
+      const resolved = resolvePrinterNameFromList(req.query?.printer || 'RP3200 plus(U) 1', printers);
       return res.status(200).json({
         success: true,
         printers,
@@ -523,7 +423,7 @@ export default async function handler(req, res) {
         platform: process.platform
       });
     } catch (err) {
-      return res.status(err.message?.includes('Invalid printerName') ? 400 : 500).json({ success: false, error: err.message });
+      return res.status(500).json({ success: false, error: err.message });
     }
   }
 
@@ -531,15 +431,7 @@ export default async function handler(req, res) {
     try {
       const { html, escposText, plainText, type, printerName, paperWidth, jobId } = req.body || {};
 
-      if (printerName !== undefined && printerName !== null && String(printerName).trim() !== '') {
-        try {
-          sanitizePrinterName(printerName);
-        } catch (nameErr) {
-          return res.status(400).json({ success: false, error: nameErr.message });
-        }
-      }
-
-      if (isDuplicateJob(jobId, html || escposText || plainText, type)) {
+      if (isDuplicateJob(jobId, html || escposText || plainText)) {
         console.log(`[Print API] Duplicate job skipped for ${jobId || 'content hash'}`);
         return res.status(200).json({
           success: true,
@@ -551,9 +443,7 @@ export default async function handler(req, res) {
       }
 
       const printers = await getWindowsPrinters();
-      const resolvedDevice = sanitizePrinterName(
-        resolvePrinterNameFromList(printerName || 'RP3200 plus(U) 1', printers)
-      );
+      const resolvedDevice = resolvePrinterNameFromList(printerName || 'RP3200 plus(U) 1', printers);
 
       // 1. Primary: If HTML is provided, use the high-fidelity vector Print Worker
       const electronBin = resolveElectronBinary();

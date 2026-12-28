@@ -13,8 +13,8 @@ dist-ssr
 .vite/**
 scratch
 scratch/**
-scripts/*
-!scripts/sync-dist.mjs
+scripts
+scripts/**
 migrations
 migrations/**
 *.log
